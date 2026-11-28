@@ -32,16 +32,24 @@ where
 /// If the operation remains pending until `OCR_TIMEOUT`, `wait_blocking` returns an error.
 const OCR_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The coordinates refer to the upscaled image.
+const WINRT_UPSCALE: i32 = 2;
+
+fn word_rect_to_input(x: f32, y: f32, w: f32, h: f32) -> PhysRect {
+    PhysRect { x: x as i32, y: y as i32, w: w as i32, h: h as i32 }
+        .scaled_down(WINRT_UPSCALE)
+}
+
+/// Runs WinRT OCR and maps rects to input pixels.
 pub fn recognise(engine: &OcrEngine, buf: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>> {
-    let ibuffer = CryptographicBuffer::CreateFromByteArray(buf)
+    let (scaled, sw, sh) = chibipop::text::source::upscale_by(buf, w, h, WINRT_UPSCALE);
+    let ibuffer = CryptographicBuffer::CreateFromByteArray(&scaled)
         .context("wrapping the pixel buffer")?;
     // The buffer uses 32bpp BGRA. The alpha channel has no useful data.
     let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
         &ibuffer,
         BitmapPixelFormat::Bgra8,
-        w,
-        h,
+        sw,
+        sh,
         BitmapAlphaMode::Ignore,
     )
     .context("building a SoftwareBitmap from the capture")?;
@@ -57,12 +65,7 @@ pub fn recognise(engine: &OcrEngine, buf: &[u8], w: i32, h: i32) -> Result<Vec<O
             let r = word.BoundingRect()?;
             words.push(OcrWord {
                 text: word.Text()?.to_string(),
-                rect: PhysRect {
-                    x: r.X as i32,
-                    y: r.Y as i32,
-                    w: r.Width as i32,
-                    h: r.Height as i32,
-                },
+                rect: word_rect_to_input(r.X, r.Y, r.Width, r.Height),
             });
         }
         if !words.is_empty() {
@@ -262,5 +265,13 @@ mod tests {
         assert!(tag_matches("zh-Hans-CN", "zh-Hans"));
         assert!(tag_matches("en-US", "en"));
         assert!(tag_matches("zh-Hans-CN", "zh"));
+    }
+
+    #[test]
+    fn winrt_word_rect_scales_back_to_input_pixels() {
+        assert_eq!(
+            word_rect_to_input(20.0, 40.0, 60.0, 24.0),
+            PhysRect { x: 10, y: 20, w: 30, h: 12 }
+        );
     }
 }

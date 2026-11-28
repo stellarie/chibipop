@@ -676,7 +676,7 @@ fn a_trigger_hold_copies_once_and_serves_every_lookup_from_that_copy() {
     assert!(matches!(answer(&worker).outcome, LookupOutcome::Ready { .. }));
 
     // The cursor moved. Ask for another box from the same frame.
-    worker.trigger().send(hover_at(3, PhysPoint { x: AT.x + 120, y: AT.y })).unwrap();
+    worker.trigger().send(hover_at(3, PhysPoint { x: AT.x + 300, y: AT.y })).unwrap();
     assert!(matches!(answer(&worker).outcome, LookupOutcome::Ready { .. }));
 
     let seen = events(&log_rx);

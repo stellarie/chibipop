@@ -14,10 +14,9 @@ pub use chibipop::text::{
     layout, mask, Frame, RegionCapture, SettingsSnapshot, TextSource, TextSpan,
 };
 
-/// Windows uses this capture upscale because WinRT OCR misreads small text at
-/// native resolution. Core does not hardcode this platform value.
-/// See `ARCHITECTURE.md#ocr-engine`. The Linux engine supplies 1.
-pub const UPSCALE: i32 = 2;
+/// Capture at native 1x resolution.
+/// WinRT OCR upscales internally.
+pub const UPSCALE: i32 = 1;
 
 use anyhow::Result;
 
