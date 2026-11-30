@@ -204,8 +204,8 @@ const WAIT_TIMEOUT: HRESULT = HRESULT(0x887A0027u32 as i32);
 /// desktop cannot provide a new frame, so this duration is a limit, not a target.
 const COLD_BUDGET: Duration = Duration::from_millis(50);
 
-/// Limit each warm acquire to a short wait because a retained frame remains usable.
-const WARM_ACQUIRE_MS: u32 = 4;
+/// Poll without waiting on warm captures.
+const WARM_ACQUIRE_MS: u32 = 0;
 
 /// Track whether the DXGI fallback notice already went to stderr.
 static DXGI_WARNED: AtomicBool = AtomicBool::new(false);

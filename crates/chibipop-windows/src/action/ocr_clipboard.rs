@@ -39,7 +39,7 @@ impl Action for OcrClipboardAction {
             Some(region) => region,
             None => return Ok(ActionOutcome::Cancelled),
         };
-        let cap = capture::capture_upscaled_by(region, 2)?;
+        let cap = capture::capture_upscaled_by(region, crate::text::UPSCALE)?;
         if cancellation.cancelled() { return Ok(ActionOutcome::Cancelled); }
         let (result_tx, result_rx) = mpsc::channel();
         ctx.ocr_jobs.send(OcrRequest {

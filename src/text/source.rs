@@ -128,6 +128,16 @@ struct Recognised {
 }
 
 const PIXEL_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const EDGE_MARGIN: i32 = 24;
+
+fn inset_contains(region: PhysRect, cursor: PhysPoint, margin: i32) -> bool {
+    region.w > margin * 2
+        && region.h > margin * 2
+        && cursor.x >= region.x + margin
+        && cursor.x < region.x + region.w - margin
+        && cursor.y >= region.y + margin
+        && cursor.y < region.y + region.h - margin
+}
 
 struct CaptureLog<'a> {
     frame: &'a Frame,
@@ -407,7 +417,62 @@ impl TextSource {
     /// cut glyph. The answer is the last read whose hit line does not span its box.
     /// When no read qualifies, the last read remains, with or without a hit. A failed
     /// growth grab stops the growth. The outline shows every box that this method grabs.
+    fn reuse_frozen_pass_one(&mut self, cursor: PhysPoint, mask: CaptureMask) -> Option<PassOne> {
+        if mask != CaptureMask::NONE || !matches!(self.frozen, Some(Frozen::Held(_))) {
+            return None;
+        }
+        let factor = self.settings.upscale;
+        let alnum = self.settings.scan_alphanumeric;
+        let discard_ruby = self.settings.discard_furigana;
+        let filter = |lines: Vec<OcrLine>, region: PhysRect| {
+            let lines = drop_slivers(lines, box_orientation(region));
+            if discard_ruby { discard_furigana(lines) } else { lines }
+        };
+        let try_entry = |entry: &Recognised| -> Option<PassOne> {
+            if entry.factor != factor || entry.mask != CaptureMask::NONE {
+                return None;
+            }
+            let lines = filter(entry.lines.clone(), entry.region);
+            let resolved = resolve(&lines, cursor, entry.region, alnum);
+            let usable = if resolved.is_some() {
+                !hit_is_cut(&lines, cursor, alnum, entry.region)
+            } else {
+                inset_contains(entry.region, cursor, EDGE_MARGIN)
+            };
+            usable.then(|| PassOne {
+                lines,
+                resolved,
+                region: entry.region,
+                boxes: vec![entry.region],
+            })
+        };
+        if let Some(pass) = self.recognised.iter().find_map(try_entry) {
+            return Some(pass);
+        }
+        let idx = self.previous.iter().position(|e| try_entry(e).is_some())?;
+        let pass = try_entry(&self.previous[idx])?;
+        let entry = &self.previous[idx];
+        let region = entry.region;
+        let mask = entry.mask;
+        let lines = entry.lines.clone();
+        let used: usize = self.recognised.iter()
+            .filter(|r| r.region != region || r.factor != factor || r.mask != mask)
+            .filter_map(|r| r.pixels.as_ref())
+            .map(|p| p.len()).sum();
+        let pixels = entry.pixels.as_ref()
+            .filter(|p| p.len() <= PIXEL_CACHE_BYTES.saturating_sub(used)).cloned();
+        let promoted = Recognised { region, factor, mask, lines, pixels };
+        match self.recognised.iter_mut().find(|r| r.region == region && r.factor == factor && r.mask == mask) {
+            Some(slot) => *slot = promoted,
+            None => self.recognised.push(promoted),
+        }
+        Some(pass)
+    }
+
     fn resolve_at_verbose(&mut self, cursor: PhysPoint, mask: CaptureMask) -> Result<PassOne> {
+        if let Some(pass) = self.reuse_frozen_pass_one(cursor, mask) {
+            return Ok(pass);
+        }
         let reference = self.settings.capture.short();
         let factor = self.settings.upscale;
         let alnum = self.settings.scan_alphanumeric;
@@ -709,9 +774,13 @@ impl TextSource {
         mask: CaptureMask,
         pixels: &[u8],
     ) -> Option<Vec<OcrLine>> {
-        let same =
-            |r: &&Recognised| r.region == region && r.factor == factor && r.mask == mask
-                && r.pixels.as_deref() == Some(pixels);
+        let frozen_held = matches!(self.frozen, Some(Frozen::Held(_))) && mask == CaptureMask::NONE;
+        let same = |r: &&Recognised| {
+            r.region == region
+                && r.factor == factor
+                && r.mask == mask
+                && (frozen_held || r.pixels.as_deref() == Some(pixels))
+        };
         if let Some(hit) = self.recognised.iter().find(same) {
             return Some(hit.lines.clone());
         }
@@ -1329,6 +1398,53 @@ mod tests {
         assert_eq!(OUTPUT, source.freeze(PhysPoint { x: 300, y: 200 }).expect("the freeze"));
         assert_eq!(Some(OUTPUT), source.frozen_region());
         assert_eq!(1, grabs.get(), "one press, one copy");
+    }
+
+    #[test]
+    fn frozen_small_cursor_move_reuses_cached_lines() {
+        let runs = Rc::new(std::cell::Cell::new(0));
+        let grabs = Rc::new(std::cell::Cell::new(0));
+        let mut source = TextSource::new(
+            Box::new(Moving { grabs: Rc::clone(&grabs), fails: false }),
+            Box::new(Counting { runs: Rc::clone(&runs) }),
+            SettingsSnapshot { upscale: 1, ..snap() },
+        );
+        let at = PhysPoint { x: 200, y: 200 };
+        source.freeze(at).expect("freeze");
+        source.resolve_at_tiled(at, CaptureMask::NONE).expect("first read");
+        assert_eq!(runs.get(), 1);
+
+        let nudged = PhysPoint { x: at.x + 1, y: at.y };
+        source.resolve_at_tiled(nudged, CaptureMask::NONE).expect("nudged read");
+        assert_eq!(runs.get(), 1, "1px move inside frozen region must reuse cache");
+
+        let nudged_again = PhysPoint { x: at.x + 2, y: at.y };
+        source.resolve_at_tiled(nudged_again, CaptureMask::NONE).expect("third read");
+        assert_eq!(runs.get(), 1, "promoted entry must survive next generation");
+    }
+
+    #[test]
+    fn frozen_outside_move_and_re_freeze_run_ocr_again() {
+        let runs = Rc::new(std::cell::Cell::new(0));
+        let grabs = Rc::new(std::cell::Cell::new(0));
+        let mut source = TextSource::new(
+            Box::new(Moving { grabs: Rc::clone(&grabs), fails: false }),
+            Box::new(Counting { runs: Rc::clone(&runs) }),
+            SettingsSnapshot { upscale: 1, ..snap() },
+        );
+        let at = PhysPoint { x: 100, y: 100 };
+        source.freeze(at).expect("freeze");
+        source.resolve_at_tiled(at, CaptureMask::NONE).expect("first read");
+        assert_eq!(runs.get(), 1);
+
+        let far = PhysPoint { x: 500, y: 350 };
+        source.resolve_at_tiled(far, CaptureMask::NONE).expect("outside read");
+        assert_eq!(runs.get(), 2, "cursor outside cached region must run OCR");
+
+        source.thaw();
+        source.freeze(far).expect("re-freeze");
+        source.resolve_at_tiled(far, CaptureMask::NONE).expect("post-refreeze read");
+        assert_eq!(runs.get(), 3, "thaw and re-freeze must invalidate cache");
     }
 
 }

@@ -40,21 +40,31 @@ fn interval_gap(a: i32, a_len: i32, b: i32, b_len: i32) -> i32 {
         .max(0)
 }
 
-fn contains_kanji(line: &OcrLine) -> bool {
-    line.words.iter().any(|word| {
-        word.text.chars().any(|c| {
-            matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
-        })
-    })
+fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
 }
 
-fn contains_only_kana(line: &OcrLine) -> bool {
-    let mut saw_character = false;
-    let only_kana = line.words.iter().flat_map(|word| word.text.chars()).all(|c| {
-        saw_character = true;
-        is_kana(c)
-    });
-    saw_character && only_kana
+fn contains_kanji(line: &OcrLine) -> bool {
+    line.words.iter().any(|word| word.text.chars().any(is_kanji))
+}
+
+fn is_mostly_kana(line: &OcrLine) -> bool {
+    let mut total = 0usize;
+    let mut kana = 0usize;
+    for c in line.words.iter().flat_map(|word| word.text.chars()) {
+        if is_kanji(c) {
+            return false;
+        }
+        total += 1;
+        if is_kana(c) {
+            kana += 1;
+        }
+    }
+    if kana == 0 {
+        return false;
+    }
+    let non_kana = total - kana;
+    non_kana == 0 || (total >= 3 && (non_kana == 1 || kana * 4 >= total * 3))
 }
 
 fn is_ruby_pair(ruby: PhysRect, base: PhysRect) -> bool {
@@ -81,7 +91,7 @@ pub fn discard_furigana(lines: Vec<OcrLine>) -> Vec<OcrLine> {
         .enumerate()
         .map(|(ruby_index, line)| {
             let Some(ruby) = rects[ruby_index] else { return false };
-            contains_only_kana(line)
+            is_mostly_kana(line)
                 && rects.iter().enumerate().any(|(base_index, base)| {
                     base_index != ruby_index
                         && contains_kanji(&lines[base_index])
@@ -124,7 +134,8 @@ pub fn join_lines(lines: &[OcrLine]) -> String {
 
 /// Return the word at `cursor`.
 pub fn hit_scan(lines: &[OcrLine], cursor: PhysPoint, scan_alnum: bool) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize, f64)> = None;
+    let mut best_hit: Option<(usize, usize, i64)> = None;
+    let mut best_near: Option<(usize, usize, f64)> = None;
 
     for (li, line) in lines.iter().enumerate() {
         for (wi, word) in line.words.iter().enumerate() {
@@ -132,21 +143,31 @@ pub fn hit_scan(lines: &[OcrLine], cursor: PhysPoint, scan_alnum: bool) -> Optio
                 continue;
             }
             if word.rect.contains(cursor) {
-                return Some((li, wi));
+                let area = i64::from(word.rect.w) * i64::from(word.rect.h);
+                match best_hit {
+                    Some((_, _, ba)) if area >= ba => {}
+                    _ => best_hit = Some((li, wi, area)),
+                }
+                continue;
+            }
+            if best_hit.is_some() {
+                continue;
             }
             let d = word.rect.edge_distance_to(cursor);
-            if d > (word.rect.h as f64) / 2.0 {
+            if d > (word.rect.w.min(word.rect.h) as f64) / 2.0 {
                 continue;
             }
             // The first word with the same distance wins.
-            match best {
+            match best_near {
                 Some((_, _, bd)) if d >= bd => {}
-                _ => best = Some((li, wi, d)),
+                _ => best_near = Some((li, wi, d)),
             }
         }
     }
 
-    best.map(|(li, wi, _)| (li, wi))
+    best_hit
+        .map(|(li, wi, _)| (li, wi))
+        .or_else(|| best_near.map(|(li, wi, _)| (li, wi)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,7 +383,20 @@ pub fn normalise(text: &str) -> String {
     let mut prev: Option<char> = None;
     for c in text.chars() {
         let replaced = match c {
-            '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' if prev.is_some_and(is_kana) => 'ー',
+            '-'
+            | '\u{2010}'
+            | '\u{2013}'
+            | '\u{2014}'
+            | '\u{2015}'
+            | '\u{2212}'
+            | '\u{2500}'
+            | '|'
+            | '\u{FF5C}'
+            | '\u{2502}'
+                if prev.is_some_and(is_kana) =>
+            {
+                'ー'
+            }
             other => other,
         };
         out.push(replaced);
@@ -824,6 +858,22 @@ fn same_probe_word(a: &OcrWord, b: &OcrWord) -> bool {
     overlap_area * 2 >= a_area.min(b_area)
 }
 
+fn intra_word_byte_offset(hit: &OcrWord, cursor: PhysPoint, orientation: Orientation) -> usize {
+    let char_count = hit.text.chars().count();
+    let len = orientation.len(hit.rect);
+    if char_count <= 1 || len <= 0 {
+        return 0;
+    }
+    let pos = match orientation {
+        Orientation::Horizontal => cursor.x,
+        Orientation::Vertical => cursor.y,
+    };
+    let offset = (pos - orientation.lead(hit.rect)).clamp(0, len);
+    let idx = ((i64::from(offset) * char_count as i64) / i64::from(len)) as usize;
+    let idx = idx.min(char_count - 1);
+    hit.text.char_indices().nth(idx).map_or(0, |(b, _)| b)
+}
+
 /// Resolve text and report whether a continuation line joined it.
 fn resolve_wrapped(
     lines: &[OcrLine],
@@ -843,7 +893,7 @@ fn resolve_wrapped(
     let mut cursor_byte_offset = 0usize;
     for w in &ordered {
         if std::ptr::eq(*w, hit) {
-            cursor_byte_offset = text.len();
+            cursor_byte_offset = text.len() + intra_word_byte_offset(hit, cursor, orientation);
         }
         text.push_str(&w.text);
     }
@@ -1238,5 +1288,55 @@ mod tests {
     }
 
     // -- hit-scan eligibility --
+
+    #[test]
+    fn hit_scan_picks_smallest_containing_box_and_uses_min_dim_for_vertical_edge() {
+        let lines = vec![OcrLine {
+            words: vec![
+                w("大きい", 100, 100, 100, 60),
+                w("小", 120, 110, 20, 20),
+                w("同", 120, 110, 20, 20),
+            ],
+        }];
+        assert_eq!(Some((0, 1)), hit_scan(&lines, p(125, 115), true));
+
+        let vert = vec![OcrLine { words: vec![w("縦書", 100, 100, 20, 100)] }];
+        assert_eq!(Some((0, 0)), hit_scan(&vert, p(90, 150), true));
+        assert_eq!(None, hit_scan(&vert, p(85, 150), true));
+    }
+
+    #[test]
+    fn resolve_estimates_intra_word_offset_for_multichar_words() {
+        let hline = OcrLine { words: vec![w("食べ物", 100, 100, 90, 30)] };
+        let got = resolve(&[hline], p(145, 115), wide_box(), true).unwrap();
+        assert_eq!("べ物", &got.span.text[got.span.cursor_byte_offset..]);
+
+        let vline = OcrLine { words: vec![w("食べ物", 100, 100, 30, 90)] };
+        let tall_box = PhysRect { x: 0, y: 0, w: 200, h: 600 };
+        let got = resolve(&[vline], p(115, 175), tall_box, true).unwrap();
+        assert_eq!("物", &got.span.text[got.span.cursor_byte_offset..]);
+
+        let single = OcrLine { words: vec![w("食", 100, 100, 30, 30)] };
+        let got = resolve(&[single], p(128, 115), wide_box(), true).unwrap();
+        assert_eq!(0, got.span.cursor_byte_offset);
+    }
+
+    #[test]
+    fn normalise_widens_choonpu_variants_after_kana_only() {
+        assert_eq!("カーカーカー", normalise("カ―カ−カ─"));
+        assert_eq!("カーカーカー", normalise("カ|カ｜カ│"));
+        assert_eq!("A―B−C─D|E｜F│", normalise("A―B−C─D|E｜F│"));
+    }
+
+    #[test]
+    fn discard_furigana_tolerates_single_symbol_noise_in_ruby() {
+        let lines = vec![
+            OcrLine { words: vec![w("かん.", 105, 75, 45, 12)] },
+            OcrLine { words: vec![w("漢字", 100, 90, 60, 30)] },
+        ];
+        let filtered = discard_furigana(lines);
+        assert_eq!(1, filtered.len());
+        assert_eq!("漢字", filtered[0].words[0].text);
+    }
 
 }
