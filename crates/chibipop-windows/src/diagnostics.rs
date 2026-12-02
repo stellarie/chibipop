@@ -95,6 +95,25 @@ pub(crate) fn snapshot() -> LogSnapshot {
     logs().snapshot()
 }
 
+/// Returns the recent log split into lines.
+pub fn live_log_lines() -> Vec<String> {
+    snapshot().text.lines().map(str::to_string).collect()
+}
+
+/// Clears the live log buffer.
+pub fn clear_logs() {
+    logs().clear();
+}
+
+/// Appends one line directly to the live log buffer.
+pub fn push_log_line(line: &str) {
+    if line.ends_with('\n') {
+        logs().push(line);
+    } else {
+        logs().push(&format!("{line}\n"));
+    }
+}
+
 impl Drop for CaptureGuard {
     fn drop(&mut self) {
         if self.active {
@@ -480,6 +499,12 @@ impl LogStore {
     fn push(&self, text: &str) {
         let mut buffer = self.buffer.lock().unwrap_or_else(|error| error.into_inner());
         buffer.push(text);
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        let mut buffer = self.buffer.lock().unwrap_or_else(|error| error.into_inner());
+        buffer.text.clear();
         self.revision.fetch_add(1, Ordering::Release);
     }
 }

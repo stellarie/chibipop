@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "chibipop-settings-windows"
+version = "0.9.16"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "chibipop_settings_windows_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+chibipop = { path = "../../.." }
+chibipop-windows = { path = "../../chibipop-windows" }
+rusqlite = { version = "0.40.1", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+toml = "1"

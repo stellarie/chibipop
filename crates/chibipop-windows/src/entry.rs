@@ -499,6 +499,11 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Command::Settings { dict, config, audit } => {
+            if !audit && dict.is_none() && config.is_none()
+                && chibipop_windows::app::try_launch_settings_app()
+            {
+                return Ok(());
+            }
             let dict = dict_path(dict);
             let config_path = config.unwrap_or_else(default_config_path);
             let cfg = chibipop::config::load_or_create(&config_path)

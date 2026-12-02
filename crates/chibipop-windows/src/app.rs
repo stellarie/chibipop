@@ -90,6 +90,98 @@ const WM_APP_SCREENSHOT_DONE: u32 = WM_APP + 11;
 
 /// The analysis service posts this message after it pushes a result.
 const WM_APP_ANALYSIS: u32 = WM_APP + 12;
+
+/// An embedded host posts this message to reload `chibipop.toml` live.
+const WM_APP_RELOAD_CONFIG: u32 = WM_APP + 13;
+
+/// An embedded host posts this message to stop the daemon loop cleanly.
+const WM_APP_SHUTDOWN: u32 = WM_APP + 14;
+
+/// Control handle for an in-process Windows daemon thread.
+pub struct EmbeddedDaemonHandle {
+    thread_id: u32,
+}
+
+impl EmbeddedDaemonHandle {
+    /// Signals the daemon to reload `chibipop.toml` and apply changes live.
+    pub fn reload_config(&self) {
+        // SAFETY: Posting a WM_APP message to a thread ID is safe; Windows
+        // ignores it if the thread has already exited.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_APP_RELOAD_CONFIG, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// Signals the daemon to exit its message loop cleanly.
+    pub fn shutdown(&self) {
+        // SAFETY: Posting a WM_APP message to a thread ID is safe; Windows
+        // ignores it if the thread has already exited.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+struct EmbeddedHooks {
+    on_open_settings: Arc<dyn Fn() + Send + Sync>,
+    on_quit: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Spawns the Windows hover/OCR/popup/tray daemon on a dedicated thread.
+pub fn spawn_embedded_daemon(
+    on_open_settings: Arc<dyn Fn() + Send + Sync>,
+    on_quit: Arc<dyn Fn() + Send + Sync>,
+) -> Result<EmbeddedDaemonHandle> {
+    let config_path = {
+        let beside = crate::paths::beside_exe("chibipop.toml");
+        if beside.exists() {
+            beside
+        } else {
+            let legacy = crate::paths::beside_exe("config.toml");
+            if legacy.exists() { legacy } else { beside }
+        }
+    };
+    let dict_path = {
+        let data = crate::paths::data_file("data/chibipop.sqlite");
+        if data.exists() {
+            data
+        } else {
+            let beside = crate::paths::beside_exe("chibipop.sqlite");
+            if beside.exists() { beside } else { data }
+        }
+    };
+    let cfg = crate::config::load_or_create(&config_path)
+        .with_context(|| format!("loading config from {}", config_path.display()))?;
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
+    let hooks = EmbeddedHooks {
+        on_open_settings,
+        on_quit,
+    };
+    thread::Builder::new()
+        .name("chibipop-daemon".to_string())
+        .spawn(move || {
+            let mut ready = Some(ready_tx);
+            if let Err(err) = run_inner(
+                cfg,
+                &dict_path,
+                None,
+                &config_path,
+                Some(hooks),
+                &mut ready,
+            ) {
+                if let Some(tx) = ready.take() {
+                    let _ = tx.send(Err(err));
+                } else {
+                    eprintln!("chibipop: embedded daemon exited with error: {err:#}");
+                }
+            }
+        })
+        .context("spawning embedded daemon thread")?;
+    let thread_id = ready_rx
+        .recv()
+        .map_err(|_| anyhow!("embedded daemon thread exited before signaling readiness"))??;
+    Ok(EmbeddedDaemonHandle { thread_id })
+}
 /// The interval for the cursor poll, in milliseconds.
 const DISPATCH_TICK_MS: u32 = 20;
 
@@ -386,6 +478,27 @@ impl SettingsStatus {
 
     fn matches(&self, current_gen: u64) -> bool {
         self.gen.is_none_or(|gen| gen == current_gen)
+    }
+}
+
+/// Launches `chibipop-settings-windows.exe`.
+pub fn try_launch_settings_app() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let path = dir.join("chibipop-settings-windows.exe");
+    if !path.is_file() {
+        return false;
+    }
+    match std::process::Command::new(&path).spawn() {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!("chibipop: could not launch {}: {error:#}", path.display());
+            false
+        }
     }
 }
 
@@ -1713,9 +1826,24 @@ fn worker_open(
     }
 }
 /// Runs the Windows message loop until the user quits.
-pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_path: &Path) -> Result<()> {
+pub fn run(cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_path: &Path) -> Result<()> {
+    let mut ready = None;
+    run_inner(cfg, dict_path, rules_path, config_path, None, &mut ready)
+}
+
+fn run_inner(
+    mut cfg: Config,
+    dict_path: &Path,
+    rules_path: Option<&Path>,
+    config_path: &Path,
+    embedded: Option<EmbeddedHooks>,
+    ready_tx: &mut Option<mpsc::Sender<Result<u32>>>,
+) -> Result<()> {
     // The Dictionary does not exist yet.
     if !dict_path.exists() {
+        if embedded.is_some() {
+            bail!("dictionary database not found at {}", dict_path.display());
+        }
         return settings_only(cfg, &[], config_path, dict_path);
     }
 
@@ -1967,19 +2095,23 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     let mut save_job: Option<thread::JoinHandle<()>> = None;
     // BACKLOG 7: this is the only entry point.
     let mut settings_form = form_with_library(&cfg, &dicts, &library);
-    let mut settings: Option<SettingsWindow> = match SettingsWindow::open(
-        &settings_form,
-        &settings::stale_order_entries(&cfg, &dicts),
-        ApplyMode::Live,
-    ) {
-        // A startup settings-window failure is never fatal.
-        Err(e) => {
-            eprintln!("chibipop: opening settings at startup failed: {e:#}");
-            None
-        }
-        Ok(w) => {
-            notice_drift(&w, &library, &db_path);
-            Some(w)
+    let mut settings: Option<SettingsWindow> = if embedded.is_some() {
+        None
+    } else {
+        match SettingsWindow::open(
+            &settings_form,
+            &settings::stale_order_entries(&cfg, &dicts),
+            ApplyMode::Live,
+        ) {
+            // A startup settings-window failure is never fatal.
+            Err(e) => {
+                eprintln!("chibipop: opening settings at startup failed: {e:#}");
+                None
+            }
+            Ok(w) => {
+                notice_drift(&w, &library, &db_path);
+                Some(w)
+            }
         }
     };
     // Store the active in-place edit here.
@@ -2143,6 +2275,9 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 }
             }
         });
+    }
+    if let Some(tx) = ready_tx.take() {
+        let _ = tx.send(Ok(main_tid));
     }
     let mut msg = MSG::default();
 
@@ -3142,6 +3277,30 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         } else if msg.message == WM_APP_CAPTURE_GUARD {
             // Drain every queued request on each wakeup.
             drain_capture_guard();
+        } else if msg.message == WM_APP_RELOAD_CONFIG {
+            match crate::config::load_or_create(config_path) {
+                Ok(latest) => {
+                    let previous = cfg.clone();
+                    let previous_dicts = dicts.clone();
+                    if let Err(error) = (|| -> Result<()> {
+                        install_runtime_catalog!(latest, previous, previous_dicts);
+                        crate::diagnostics::push_log_line("chibipop: config reloaded");
+                        Ok(())
+                    })() {
+                        crate::diagnostics::push_log_line(&format!(
+                            "chibipop: applying reloaded config failed: {error:#}"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    crate::diagnostics::push_log_line(&format!(
+                        "chibipop: reading config for reload failed: {error:#}"
+                    ));
+                }
+            }
+        } else if msg.message == WM_APP_SHUTDOWN {
+            // SAFETY: Posts WM_QUIT to this thread's message queue.
+            unsafe { PostQuitMessage(0) };
         } else if let Some(cmd) = tray.handle_message(msg.message, msg.lParam, || {
             // The menu consumes WM_TIMER messages.
             Hooks::set_scroll_armed(false);
@@ -3195,7 +3354,9 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     }
                 }
                 TrayCommand::ToggleLookupLog => {
-                    if let Some(w) = &settings {
+                    if let Some(ref hooks) = embedded {
+                        (hooks.on_open_settings)();
+                    } else if let Some(w) = &settings {
                         w.focus_logs_tab();
                     } else {
                         let form = form_with_library(&cfg, &dicts, &library);
@@ -3225,7 +3386,11 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 }
             }
             if std::mem::take(&mut want_settings) {
-                if let Some(w) = &settings {
+                if let Some(ref hooks) = embedded {
+                    (hooks.on_open_settings)();
+                } else if try_launch_settings_app() {
+                    // Settings app launched as a child process.
+                } else if let Some(w) = &settings {
                     w.focus();
                 } else {
                     let form = form_with_library(&cfg, &dicts, &library);
@@ -3358,6 +3523,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     if let Some(w) = &settings {
         remember_settings_position(w);
     }
+    if let Some(hooks) = embedded {
+        (hooks.on_quit)();
+        return Ok(());
+    }
     std::process::exit(0)
 }
 
@@ -3417,11 +3586,21 @@ fn open_ocr_backend(
     monitor: &OcrMonitor,
 ) -> Result<OcrBackend> {
     match resolve_engine(ocr_engine, enabled) {
-        EngineChoice::Builtin => open_builtin_backend(language, monitor),
+        EngineChoice::Builtin => {
+            let backend = open_builtin_backend(language, monitor)?;
+            crate::diagnostics::push_log_line(&format!(
+                "chibipop: OCR engine active: builtin (Windows OCR, language={})",
+                backend.language
+            ));
+            Ok(backend)
+        }
         EngineChoice::Plugin(name) => match spawn_plugin_engine(&name) {
             Ok(plugin) => {
                 let name = plugin.name.clone();
                 let language = plugin.language.clone();
+                crate::diagnostics::push_log_line(&format!(
+                    "chibipop: OCR engine active: {name} (plugin, language={language})"
+                ));
                 Ok(OcrBackend {
                     engine: Box::new((*plugin).with_monitor(monitor.clone())),
                     name,
@@ -3429,13 +3608,27 @@ fn open_ocr_backend(
                 })
             }
             Err(e) => {
-                eprintln!("chibipop: OCR plugin \"{name}\" failed, falling back to builtin: {e:#}");
-                open_builtin_backend(language, monitor)
+                crate::diagnostics::push_log_line(&format!(
+                    "chibipop: OCR plugin {name} failed: {e:#}; falling back to Windows OCR"
+                ));
+                let backend = open_builtin_backend(language, monitor)?;
+                crate::diagnostics::push_log_line(&format!(
+                    "chibipop: OCR engine active: builtin (Windows OCR, language={})",
+                    backend.language
+                ));
+                Ok(backend)
             }
         },
         EngineChoice::FellBack(name) => {
-            eprintln!("chibipop: OCR engine \"{name}\" is not enabled, falling back to builtin");
-            open_builtin_backend(language, monitor)
+            crate::diagnostics::push_log_line(&format!(
+                "chibipop: OCR engine {name} is not enabled; falling back to Windows OCR"
+            ));
+            let backend = open_builtin_backend(language, monitor)?;
+            crate::diagnostics::push_log_line(&format!(
+                "chibipop: OCR engine active: builtin (Windows OCR, language={})",
+                backend.language
+            ));
+            Ok(backend)
         }
     }
 }

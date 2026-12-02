@@ -85,6 +85,23 @@ jobs:
       - name: Build
         run: cargo build --release --workspace --exclude chibipop-linux
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Build settings frontend
+        shell: bash
+        run: |
+          pnpm --dir crates/chibipop-settings-windows install --frozen-lockfile || pnpm --dir crates/chibipop-settings-windows install
+          pnpm --dir crates/chibipop-settings-windows run build
+
+      - name: Build settings app
+        run: cargo build --release --manifest-path crates/chibipop-settings-windows/src-tauri/Cargo.toml
+
       # Everything the binary needs at runtime. The database is ~232 MiB and
       # is not ours to redistribute, so the user builds it from their own
       # Yomitan archives - in the settings window, with no toolchain.
@@ -101,6 +118,7 @@ jobs:
           cp data/ipadic/NOTICE        "dist/$name/data/ipadic/"
           cp data/ipadic/SHA256SUMS.txt "dist/$name/data/ipadic/"
           cp target/release/chibipop.exe "dist/$name/"
+          cp crates/chibipop-settings-windows/src-tauri/target/release/chibipop-settings-windows.exe "dist/$name/"
           cp README.md                  "dist/$name/"
           cp LICENSE                    "dist/$name/"
           cp -r plugins                 "dist/$name/"

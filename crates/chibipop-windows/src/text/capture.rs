@@ -44,8 +44,11 @@ use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
 /// DPI awareness keeps GDI coordinates aligned with physical pixels.
 pub fn init_dpi_awareness() -> Result<()> {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-            .context("setting per-monitor DPI awareness")?;
+        if let Err(err) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
+            if err.code() != windows::Win32::Foundation::E_ACCESSDENIED {
+                return Err(err).context("setting per-monitor DPI awareness");
+            }
+        }
     }
     Ok(())
 }

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "chibipop Settings",
+  "version": "0.9.16",
+  "identifier": "dev.chibipop.settings",
+  "build": {
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "chibipop Settings",
+        "width": 1040,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 580,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "../../chibipop-windows/assets/chibipop.ico"
+    ]
+  }
+}
