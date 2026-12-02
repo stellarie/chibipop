@@ -32,6 +32,8 @@ pub mod plugin;
 #[cfg(windows)]
 pub mod rebuild;
 #[cfg(windows)]
+pub mod settings_ipc;
+#[cfg(windows)]
 pub mod text;
 #[cfg(windows)]
 pub mod ui;
@@ -40,6 +42,7 @@ pub mod ui;
 // above can address them as `crate::…`, as they did before the workspace split.
 #[cfg(windows)]
 use chibipop::{
-    anki, config, controller, dict, geom, image, library, lookup, paths, present, settings, shot,
-    update, worker,
+    anki, config, controller, dict, geom, image, lookup, paths, present, shot, worker,
 };
+#[cfg(all(windows, test))]
+use chibipop::{library, settings};

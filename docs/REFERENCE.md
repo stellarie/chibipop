@@ -54,7 +54,6 @@ The two binaries do not share a command line. Windows first, then Linux.
 | `chibipop settings` | The settings window alone — no popup, no hooks, no OCR. |
 | `chibipop search` | Opens a dictionary search window with Japanese text input. No OCR. |
 | `chibipop search --sentence` | Opens sentence input, word selection, and dictionary candidates. |
-| `chibipop settings --audit` | Dumps the settings window's control tree as JSON and exits. No visible window; for diffing a layout change. |
 | `chibipop lookup 食べた` | Dictionary lookup only. No screen, no OCR. |
 | `chibipop probe --at 1200,400` | One point, every stage printed: capture region → OCR lines and word boxes → resolved span → ranked hits → match box. Tells apart "OCR saw nothing" from "OCR saw text but nothing near the cursor". |
 | `chibipop watch` | Follows the cursor and prints a lookup whenever the hovered word changes. Ctrl-C to stop. |
@@ -293,34 +292,25 @@ for a few seconds. Note `probe` always draws both, being the diagnostic view;
 the app on shipped defaults draws only the match box, so a real hover shows
 one box where `probe` shows several.
 
-`chibipop settings --audit` opens the settings window off-screen and hidden,
-and prints one JSON document — `{"dumps": [...]}` — instead of showing
-anything: one dump per layout tab, plus one for the tab containing the expanded field map.
-Each dump includes its tab index, stable `tab_id`, label, client size, and every control's `id`,
-`parent_id`, `class`, `text`, `rect` (`x`/`y`/`w`/`h`), `visible`, `enabled`
-and `tabstop`, plus the Tab-key ring in both directions (`tab_ring`,
-`tab_ring_reverse`). It sends no input and draws no pixel, so two builds can
-be compared with a plain line diff on their output — a clean diff after a
-change that should not move anything is the evidence, not an argument.
-`--dict` and `--config` are inherited from `settings`.
+Windows settings run in `chibipop-settings.exe`, a separate Tauri v2 + Svelte 5 process
+that communicates with `chibipop.exe` over a Windows Named Pipe. It uses ten tabs: Popup,
+General, Shortcuts, Profiles, Dictionaries, Text recognition, Anki, Extensions, Debug, and
+Logs. All shortcut controls appear together on Shortcuts. Optional shortcuts have Clear
+buttons. Escape remains reserved for closing the popup. General > Window behavior controls
+background-on-close. The setting defaults off.
 
-Windows settings use eight tabs: Popup, General, Shortcuts, Dictionaries, Text recognition,
-Anki, Extensions, and Debug. All shortcut controls appear together on Shortcuts.
-Optional shortcuts have Clear buttons. Escape remains reserved for closing the popup.
-General > Window behavior controls background-on-close. The setting defaults off.
-Enable it only after the tray menu passes physical Windows acceptance.
+Resize or maximize settings to give controls more room. Lists, fields, help text, and the
+pinned footer adapt to the window size. The footer separates Apply progress from the active
+OCR language, OCR engine, and Anki enablement. It reports successful Apply only after the
+matching save completes. Unsaved controls do not change the runtime line. Changing the OCR
+engine replaces the Worker-owned backend without a restart. The runtime line names the
+backend currently running.
 
-Resize or maximize settings to give controls more room. Lists, fields, help text, and the footer adapt to the client area.
-The footer separates Apply progress from the active OCR language, OCR engine, and Anki enablement.
-It reports successful Apply only after the matching save completes. Unsaved controls do not change the runtime line.
-Changing the OCR engine replaces the Worker-owned backend without a restart. The runtime line names the backend currently running.
-
-**Debug > Show live logs** opens a separate window with bounded recent output and live updates.
-Selecting text or reading older output pauses following. Returning to the tail resumes it.
-Closing the viewer leaves chibipop running. With background-on-close off, live Settings X
-exits after active edits finish. When enabled, X hides Settings and keeps the daemon running.
-Use tray Settings to restore it and tray Quit to exit. Standalone Settings X always exits.
-Escape retains its independent live-settings hide behavior.
+The **Logs** tab displays bounded recent output and live updates. Selecting text or scrolling
+to older output pauses following. Returning to the tail resumes it. With background-on-close
+off, live Settings X exits after active edits finish. When enabled, X hides Settings and
+keeps the daemon running. Use tray Settings to restore it and tray Quit to exit. Standalone
+Settings X always exits.
 
 **Debug > Clear lookup cache** applies to the running Windows daemon. Confirmation names cached
 OCR pixels and text, parsed definitions, dictionary styles, frequencies, and decoded dictionary
@@ -330,11 +320,6 @@ and logs unchanged.
 The next lookup recaptures text and rereads dictionary data.
 A separate Search window clears its current results.
 A future query opens a fresh `SearchService`. The standalone settings process reports that no daemon is running.
-
-The embedded `crates/chibipop-windows/assets/settings-layout.toml` controls organization
-and labels. Developers can reorder entries or move them between sections and tabs, then rebuild.
-The loader rejects unknown identifiers and incomplete layouts. Rust retains all setting behavior
-and configuration keys. This file does not change the Linux settings renderer.
 
 ### Paths
 

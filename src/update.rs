@@ -278,12 +278,15 @@ pub fn extract_release_zip(
         .is_some();
 
     let new_exe = install_dir.join("chibipop.new.exe");
+    let new_settings_exe = install_dir.join("chibipop-settings.new.exe");
     let stage_dir = install_dir.join("chibipop.update.stage");
     let _ = std::fs::remove_file(&new_exe);
+    let _ = std::fs::remove_file(&new_settings_exe);
     let _ = std::fs::remove_dir_all(&stage_dir);
 
-    let stage_result = (|| -> Result<Vec<std::path::PathBuf>> {
+    let stage_result = (|| -> Result<(Vec<std::path::PathBuf>, bool)> {
         let mut found_exe = false;
+        let mut found_settings_exe = false;
         let mut staged = Vec::new();
         for (idx, is_dir, parts) in &entries {
             if *is_dir {
@@ -306,6 +309,14 @@ pub fn extract_release_zip(
                 found_exe = true;
                 continue;
             }
+            if slice.len() == 1 && slice[0].eq_ignore_ascii_case("chibipop-settings.exe") {
+                let mut out = std::fs::File::create(&new_settings_exe)
+                    .context("creating new settings exe")?;
+                std::io::copy(&mut entry, &mut out)
+                    .context("extracting settings exe")?;
+                found_settings_exe = true;
+                continue;
+            }
             if is_preserved_user_path(&rel) && install_dir.join(&rel).exists() {
                 continue;
             }
@@ -323,36 +334,37 @@ pub fn extract_release_zip(
         if !found_exe {
             anyhow::bail!("no chibipop.exe found in the release zip");
         }
-        Ok(staged)
+        Ok((staged, found_settings_exe))
     })();
 
-    let staged = match stage_result {
-        Ok(list) => list,
+    let (staged, found_settings_exe) = match stage_result {
+        Ok(result) => result,
         Err(e) => {
             let _ = std::fs::remove_file(&new_exe);
+            let _ = std::fs::remove_file(&new_settings_exe);
             let _ = std::fs::remove_dir_all(&stage_dir);
             return Err(e);
         }
     };
 
-    let exe = install_dir.join("chibipop.exe");
-    let old_exe = install_dir.join("chibipop.old");
-    if old_exe.exists() {
-        let _ = std::fs::remove_file(&old_exe);
-    }
-    if exe.exists() {
-        std::fs::rename(&exe, &old_exe)
-            .context("renaming current exe to .old")?;
-        if let Err(e) = std::fs::rename(&new_exe, &exe) {
-            let _ = std::fs::rename(&old_exe, &exe);
-            let _ = std::fs::remove_file(&new_exe);
-            let _ = std::fs::remove_dir_all(&stage_dir);
-            return Err(e).context("replacing exe");
-        }
-    } else if let Err(e) = std::fs::rename(&new_exe, &exe) {
+    if let Err(e) = swap_exe(install_dir, "chibipop.exe", "chibipop.old", &new_exe) {
         let _ = std::fs::remove_file(&new_exe);
+        let _ = std::fs::remove_file(&new_settings_exe);
         let _ = std::fs::remove_dir_all(&stage_dir);
-        return Err(e).context("installing new exe");
+        return Err(e);
+    }
+
+    if found_settings_exe {
+        if let Err(e) = swap_exe(
+            install_dir,
+            "chibipop-settings.exe",
+            "chibipop-settings.old",
+            &new_settings_exe,
+        ) {
+            let _ = std::fs::remove_file(&new_settings_exe);
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
     }
 
     let move_res = (|| -> Result<()> {
@@ -377,12 +389,40 @@ pub fn extract_release_zip(
     move_res
 }
 
-/// Removes a stale `.old` executable.
+/// Replaces one running executable via a `.old` rename.
+#[cfg(windows)]
+fn swap_exe(
+    install_dir: &std::path::Path,
+    exe_name: &str,
+    old_name: &str,
+    new_exe: &std::path::Path,
+) -> Result<()> {
+    let exe = install_dir.join(exe_name);
+    let old_exe = install_dir.join(old_name);
+    if old_exe.exists() {
+        let _ = std::fs::remove_file(&old_exe);
+    }
+    if exe.exists() {
+        std::fs::rename(&exe, &old_exe)
+            .with_context(|| format!("renaming {exe_name} to {old_name}"))?;
+        if let Err(e) = std::fs::rename(new_exe, &exe) {
+            let _ = std::fs::rename(&old_exe, &exe);
+            return Err(e).with_context(|| format!("replacing {exe_name}"));
+        }
+    } else {
+        std::fs::rename(new_exe, &exe)
+            .with_context(|| format!("installing {exe_name}"))?;
+    }
+    Ok(())
+}
+
+/// Removes stale `.old` executables.
 #[cfg(windows)]
 pub fn cleanup_old() {
     if let Ok(exe) = std::env::current_exe() {
-        let old = exe.with_file_name("chibipop.old");
-        let _ = std::fs::remove_file(old);
+        for name in ["chibipop.old", "chibipop-settings.old"] {
+            let _ = std::fs::remove_file(exe.with_file_name(name));
+        }
     }
 }
 
@@ -489,6 +529,7 @@ mod tests {
         std::fs::create_dir_all(install.join("data/ipadic")).unwrap();
         std::fs::create_dir_all(install.join("plugins/meikiocr")).unwrap();
         std::fs::write(install.join("chibipop.exe"), b"old-exe").unwrap();
+        std::fs::write(install.join("chibipop-settings.exe"), b"old-settings").unwrap();
         std::fs::write(install.join("data/ipadic/NOTICE"), b"old-notice").unwrap();
         std::fs::write(install.join("plugins/meikiocr/adapter.py"), b"old-py").unwrap();
 
@@ -497,6 +538,7 @@ mod tests {
             &zip_path,
             &[
                 ("chibipop-v0.9.9-windows-x64/chibipop.exe", b"new-exe"),
+                ("chibipop-v0.9.9-windows-x64/chibipop-settings.exe", b"new-settings"),
                 ("chibipop-v0.9.9-windows-x64/data/ipadic/NOTICE", b"new-notice"),
                 ("chibipop-v0.9.9-windows-x64/plugins/meikiocr/adapter.py", b"new-py"),
             ],
@@ -506,6 +548,15 @@ mod tests {
 
         assert_eq!(std::fs::read(install.join("chibipop.exe")).unwrap(), b"new-exe");
         assert_eq!(std::fs::read(install.join("chibipop.old")).unwrap(), b"old-exe");
+        assert_eq!(
+            std::fs::read(install.join("chibipop-settings.exe")).unwrap(),
+            b"new-settings"
+        );
+        assert_eq!(
+            std::fs::read(install.join("chibipop-settings.old")).unwrap(),
+            b"old-settings"
+        );
+        assert!(!install.join("chibipop-settings.new.exe").exists());
         assert_eq!(
             std::fs::read(install.join("data/ipadic/NOTICE")).unwrap(),
             b"new-notice"

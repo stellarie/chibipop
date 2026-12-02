@@ -12,8 +12,8 @@ use crate::controller::{
 use chibipop::select::TextAddr;
 use crate::geom::{place_popup, PhysPoint, PhysRect, ScanDisplay};
 use crate::input::hooks::Hooks;
+#[cfg(test)]
 use crate::library::{Library, Pending, Role, Roles};
-use crate::lock::LibraryLock;
 use crate::lookup::deconj::Deconjugator;
 use crate::lookup::engine::LookupEngine;
 use crate::lookup::model::Dictionary;
@@ -23,7 +23,7 @@ use crate::plugin::manifest::Manifest;
 use crate::plugin::text::PluginText;
 use crate::plugin::{discover, host};
 use crate::present::{DictInfo, PresentConfig};
-use crate::rebuild::{self, Progress};
+#[cfg(test)]
 use crate::settings::{self, SettingsForm};
 use crate::text::capture::{CaptureGuard, CaptureGuardMsg, WinCapture, WM_APP_CAPTURE_GUARD};
 use crate::text::layout::CaptureSize;
@@ -32,20 +32,17 @@ use crate::text::ocr::{recogniser_available, WinrtOcr};
 use crate::text::runtime::{OcrMonitor, OcrRuntime};
 use crate::ui::layout::anki_button_label;
 use crate::ui::overlay::Overlay;
-use crate::ui::placement;
 use crate::ui::render::{Renderer, SceneInputs};
-use crate::ui::settings_window::{
-    ApplyMode, ApplyState, ProfileAction, SettingsClick, SettingsOutcome, SettingsWindow,
-};
+use crate::settings_ipc::{ClientToDaemon, DaemonToClient, SettingsChild, SettingsIpcServer};
 use crate::ui::static_overlay::StaticRegionOverlay;
 use crate::ui::theme::Theme;
 use crate::ui::tray::{Tray, TrayCommand};
 use crate::ui::window::{AnkiButton, CaptureExclusion, Popup};
-use crate::update;
 use crate::worker::{
     Hover, SentenceProbe, Trigger, TriggerKind, Worker, WorkerParts, WorkerResult, WorkerSettings,
 };
 use anyhow::{anyhow, bail, Context, Result};
+#[cfg(test)]
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
@@ -54,17 +51,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, GetMessageW, IsDialogMessageW, IsWindowVisible, KillTimer,
-    LoadCursorW, MessageBoxW, PostQuitMessage, PostThreadMessageW, SetCursor, SetTimer, ShowWindow,
-    TranslateMessage, IDC_HAND, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_KEYDOWN, WM_KEYUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, IDYES, MB_ICONQUESTION, MB_YESNO,
+    DispatchMessageW, GetCursorPos, GetMessageW, IsWindowVisible, KillTimer,
+    LoadCursorW, PostQuitMessage, PostThreadMessageW, SetCursor, SetTimer, ShowWindow,
+    TranslateMessage, IDC_HAND, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_TIMER,
 };
 
 /// The Worker posts this message after it pushes a result.
@@ -76,14 +71,8 @@ const WM_APP_ANKI: u32 = WM_APP + 4;
 /// The add-note operation posts this message after it finishes.
 const WM_APP_ADD_NOTE: u32 = WM_APP + 5;
 
-/// The settings operation posts this message after it finishes.
+/// The settings IPC server posts this message when a request arrives.
 const WM_APP_SETTINGS: u32 = WM_APP + 6;
-
-/// Anki deck/model detection posts this message after it finishes.
-const WM_APP_ANKI_DETECT: u32 = WM_APP + 7;
-
-/// A background save posts this message after it finishes.
-const WM_APP_SAVED: u32 = WM_APP + 9;
 
 /// The screenshot worker posts this message after it finishes.
 const WM_APP_SCREENSHOT_DONE: u32 = WM_APP + 11;
@@ -95,14 +84,6 @@ const DISPATCH_TICK_MS: u32 = 20;
 
 /// The gap from the anchor to the popup, in physical pixels.
 const POPUP_GAP: i32 = 40;
-
-/// The interval for the rebuild progress poll, in milliseconds.
-const REBUILD_TICK_MS: u32 = 100;
-
-/// The maximum delay before Apply visibly stalls.
-const APPLY_BUDGET_MS: u128 = 50;
-
-const LOOKUP_CACHE_CONFIRMATION: &str = "Clear lookup cache? This removes cached OCR pixels and text, parsed definitions, dictionary styles, frequencies, and decoded dictionary images. It closes the current popup. It does not rebuild or modify the dictionary, library, settings, or logs.";
 
 const CACHE_BUST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -221,195 +202,6 @@ struct RuntimeScreenshotResult {
     result: crate::action::ScreenshotResult,
 }
 
-enum MeikiocrInstallEvent {
-    Progress(String),
-    Succeeded(String),
-    Failed(String),
-}
-
-struct SettingsStatus {
-    gen: Option<u64>,
-    text: String,
-    restart_required: bool,
-    meikiocr_install: Option<MeikiocrInstallEvent>,
-}
-
-/// Sequence guards every snapshot. The generation identifies the Apply it can complete.
-struct SaveResult {
-    sequence: u64,
-    generation: Option<u64>,
-    result: Result<()>,
-}
-
-struct PendingApplySave {
-    generation: u64,
-    partial_failure: bool,
-    applied: Option<settings::AppliedSettings>,
-}
-
-fn saved_apply_state(pending: &mut Option<PendingApplySave>, saved: &SaveResult) -> Option<ApplyState> {
-    let current = pending.as_ref()?;
-    if saved.generation != Some(current.generation) {
-        return None;
-    }
-    let state = if saved.result.is_ok() && !current.partial_failure {
-        ApplyState::Applied
-    } else {
-        ApplyState::Failed
-    };
-    *pending = None;
-    Some(state)
-}
-
-fn finish_save(
-    mut window: Option<&mut SettingsWindow>,
-    form: &mut SettingsForm,
-    dicts: &[DictInfo],
-    pending: &mut Option<PendingApplySave>,
-    saved: SaveResult,
-    path: &Path,
-    latest_sequence: u64,
-) {
-    let latest = saved.sequence == latest_sequence;
-    let matches_apply = pending.as_ref()
-        .is_some_and(|current| saved.generation == Some(current.generation));
-    let applied = if latest && matches_apply && saved.result.is_ok() {
-        pending.as_mut().and_then(|current| current.applied.take())
-    } else {
-        None
-    };
-    let current = if latest { saved_apply_state(pending, &saved) } else { None };
-    if let Some(applied) = applied {
-        match form.accept_applied(applied, dicts) {
-            Ok(()) => {
-                if let Some(window) = window.as_deref_mut() {
-                    if let Err(error) = window.replace_form(form) {
-                        eprintln!("chibipop: refreshing applied settings failed: {error:#}");
-                    }
-                }
-            }
-            Err(error) => eprintln!("chibipop: accepting saved settings failed: {error:#}"),
-        }
-    }
-    if let Some(state) = current {
-        if let Some(window) = window.as_deref() {
-            window.set_busy(false);
-            window.set_apply_state(state);
-        }
-    }
-    if let Err(error) = saved.result {
-        eprintln!("chibipop: could not save settings to {}: {error:#}", path.display());
-        if latest {
-            if let Some(window) = window.as_deref() {
-                window.set_status(if saved.generation.is_some() {
-                    "Could not save settings. See live logs. Changes will be lost on restart."
-                } else {
-                    "Could not save the sentence area. See live logs."
-                });
-            }
-        }
-    } else if latest && saved.generation.is_none() {
-        if let Some(window) = window.as_deref() {
-            window.set_status("Sentence area saved.");
-        }
-    }
-}
-
-
-fn quit_when_idle(outcome: Option<SettingsOutcome>, working: bool, pending: &mut bool) -> bool {
-    if matches!(outcome, Some(SettingsOutcome::Quit)) {
-        *pending = true;
-    }
-    if *pending && !working {
-        *pending = false;
-        return true;
-    }
-    false
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditCloseAction {
-    Continue,
-    HideWindow,
-}
-
-fn edit_close_action(
-    outcome: Option<SettingsOutcome>,
-    background_on_close: bool,
-    quit_requested: &mut bool,
-) -> EditCloseAction {
-    match outcome {
-        Some(SettingsOutcome::Close) if background_on_close => EditCloseAction::HideWindow,
-        Some(SettingsOutcome::Close) => {
-            let _ = quit_when_idle(Some(SettingsOutcome::Quit), true, quit_requested);
-            EditCloseAction::Continue
-        }
-        outcome => {
-            let _ = quit_when_idle(outcome, true, quit_requested);
-            EditCloseAction::Continue
-        }
-    }
-}
-
-/// Stores the corner and the view.
-fn remember_settings_position(window: &SettingsWindow) {
-    let path = placement::state_path();
-    match window.placement() {
-        Some(corner) => placement::store(&path, corner),
-        None => {
-            if let Some(stored) = placement::load(&path) {
-                let show_advanced = window.show_advanced();
-                placement::store(&path, placement::Placement { show_advanced, ..stored });
-            }
-        }
-    }
-}
-
-
-impl SettingsStatus {
-    fn any(text: String) -> Self {
-        Self {
-            gen: None,
-            text,
-            restart_required: false,
-            meikiocr_install: None,
-        }
-    }
-
-    fn restart(text: String) -> Self {
-        Self {
-            gen: None,
-            text,
-            restart_required: true,
-            meikiocr_install: None,
-        }
-    }
-
-    fn anki(gen: u64, text: String) -> Self {
-        Self {
-            gen: Some(gen),
-            text,
-            restart_required: false,
-            meikiocr_install: None,
-        }
-    }
-
-    fn meikiocr(text: String, event: MeikiocrInstallEvent) -> Self {
-        Self {
-            gen: None,
-            text,
-            restart_required: false,
-            meikiocr_install: Some(event),
-        }
-    }
-
-    fn matches(&self, current_gen: u64) -> bool {
-        self.gen.is_none_or(|gen| gen == current_gen)
-    }
-}
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 static LAST_OCR_FALLBACK: Mutex<Option<String>> = Mutex::new(None);
 
 fn record_ocr_fallback(msg: String) {
@@ -437,14 +229,17 @@ fn restart_current_exe() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn venv_python_path(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join(".venv").join("Scripts").join("python.exe")
 }
 
+#[cfg(test)]
 fn venv_site_packages_path(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join(".venv").join("Lib").join("site-packages")
 }
 
+#[cfg(test)]
 fn venv_create_candidates() -> &'static [(&'static str, &'static [&'static str])] {
     &[
         ("uv", &["venv", "--seed", ".venv"]),
@@ -453,6 +248,7 @@ fn venv_create_candidates() -> &'static [(&'static str, &'static [&'static str])
     ]
 }
 
+#[cfg(test)]
 fn format_toml_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if !raw.contains('\'') {
@@ -462,6 +258,7 @@ fn format_toml_path(path: &Path) -> String {
     }
 }
 
+#[cfg(test)]
 fn update_meikiocr_config_toml(existing: &str, site_packages: &Path) -> String {
     let entry = format!("meikiocr_path = {}", format_toml_path(site_packages));
     let mut replaced = false;
@@ -492,598 +289,13 @@ fn update_meikiocr_config_toml(existing: &str, site_packages: &Path) -> String {
     out
 }
 
-fn write_meikiocr_config(plugin_dir: &Path) -> Result<()> {
-    let cfg_path = plugin_dir.join("config.toml");
-    let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
-    let site_packages = venv_site_packages_path(plugin_dir);
-    let updated = update_meikiocr_config_toml(&existing, &site_packages);
-    std::fs::write(&cfg_path, updated)
-        .with_context(|| format!("writing {}", cfg_path.display()))
-}
-
-fn run_hidden_cmd(
-    program: &str,
-    args: &[&str],
-    dir: &Path,
-    envs: &[(&str, &str)],
-) -> Result<std::process::Output> {
-    use std::os::windows::process::CommandExt;
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args)
-        .current_dir(dir)
-        .creation_flags(CREATE_NO_WINDOW);
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
-    cmd.output().with_context(|| format!("running {program}"))
-}
-
-fn run_meikiocr_install(plugin_dir: &Path, progress: impl Fn(&str)) -> Result<()> {
-    std::fs::create_dir_all(plugin_dir)
-        .with_context(|| format!("creating {}", plugin_dir.display()))?;
-    let venv_py = venv_python_path(plugin_dir);
-    if !venv_py.is_file() {
-        progress("Creating meikiocr virtual environment...");
-        for &(prog, args) in venv_create_candidates() {
-            if let Ok(out) = run_hidden_cmd(prog, args, plugin_dir, &[]) {
-                if out.status.success() && venv_py.is_file() {
-                    break;
-                }
-            }
-        }
-    }
-    if !venv_py.is_file() {
-        bail!("Could not create .venv: install Python 3 or uv and try again.");
-    }
-
-    progress("Installing meikiocr packages...");
-    let py_str = venv_py.to_string_lossy().into_owned();
-    let pkgs = ["meikiocr", "onnxruntime", "opencv-python-headless", "numpy"];
-    let installed_with_uv = {
-        let mut args = vec!["pip", "install", "--python", &py_str];
-        args.extend_from_slice(&pkgs);
-        run_hidden_cmd("uv", &args, plugin_dir, &[])
-            .is_ok_and(|out| out.status.success())
-    };
-    if !installed_with_uv {
-        let _ = run_hidden_cmd(&py_str, &["-m", "ensurepip", "--upgrade"], plugin_dir, &[]);
-        let _ = run_hidden_cmd(&py_str, &["-m", "pip", "install", "--upgrade", "pip"], plugin_dir, &[]);
-        let mut args = vec!["-m", "pip", "install"];
-        args.extend_from_slice(&pkgs);
-        let out = run_hidden_cmd(&py_str, &args, plugin_dir, &[])?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            bail!("pip install failed: {}", err.trim());
-        }
-    }
-
-    progress("Downloading meikiocr models...");
-    let hf_cache = plugin_dir.join("hf-cache");
-    std::fs::create_dir_all(&hf_cache)
-        .with_context(|| format!("creating {}", hf_cache.display()))?;
-    let hf_str = hf_cache.to_string_lossy().into_owned();
-    let warm = run_hidden_cmd(
-        &py_str,
-        &["-c", "import meikiocr; meikiocr.MeikiOCR(provider='CPUExecutionProvider')"],
-        plugin_dir,
-        &[("HF_HOME", &hf_str), ("HF_HUB_OFFLINE", "0")],
-    )?;
-    if !warm.status.success() {
-        let err = String::from_utf8_lossy(&warm.stderr);
-        bail!("meikiocr model download failed: {}", err.trim());
-    }
-
-    write_meikiocr_config(plugin_dir)?;
+/// Runs the settings window in standalone mode.
+pub fn settings_only(config_path: &Path, dict_path: &Path) -> Result<()> {
+    let _ = crate::settings_ipc::run_standalone(config_path, dict_path)?;
     Ok(())
 }
 
-/// Runs the settings window without a tray.
-pub fn settings_only(
-    cfg: Config,
-    dicts: &[DictInfo],
-    config_path: &Path,
-    dict_path: &Path,
-) -> Result<()> {
-    crate::text::capture::init_dpi_awareness()?;
-    let library = library_dir();
-    let mut form = form_with_library(&cfg, dicts, &library);
-    let stale = settings::stale_order_entries(&cfg, dicts);
-    let mut window = SettingsWindow::open(&form, &stale, ApplyMode::Standalone)
-        .context("opening the settings window")?;
-
-    window.set_runtime_status("Not scanning", "Not running", cfg.resolved(None)?.anki.enabled);
-    let mut rebuild: Option<InFlight> = None;
-    let mut quit_requested = false;
-    let mut tick = 0usize;
-    let mut css_editor_so: Option<crate::ui::editor::CssEditor> = None;
-    let mut search_windows: Vec<crate::ui::search_window::SearchWindow> = Vec::new();
-    let (settings_tx, settings_rx) = mpsc::channel::<SettingsStatus>();
-    let (detect_tx, detect_rx) = mpsc::channel::<AnkiDetect>();
-    let mut detect_gen = 0u64;
-    // SAFETY: This FFI call has no preconditions.
-    let tid = unsafe { GetCurrentThreadId() };
-
-    let mut msg = MSG::default();
-    // SAFETY: `msg` is this loop's stack storage, and `window` stays alive for
-    // the whole loop. It drops only after this function returns.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-        if let Some(editor) = &css_editor_so {
-            if !editor.is_visible() { css_editor_so = None; }
-        }
-        poll_search_windows(&mut search_windows);
-        if search_windows_handle_message(&mut search_windows, &msg) { continue; }
-        // The settings window has no hooks, so there is nothing to disarm.
-        window.pump(|| {});
-
-
-        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
-            && window.handle_capture_key(msg.wParam.0 as u16)
-        {
-            crate::input::hooks::clear_keyboard_actions();
-            continue;
-        }
-        if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)
-            && window.handle_capture_key_up(msg.wParam.0 as u16)
-        {
-            crate::input::hooks::clear_keyboard_actions();
-            continue;
-        }
-
-        if msg.message == WM_APP_SETTINGS {
-            while let Ok(status) = settings_rx.try_recv() {
-                if status.matches(detect_gen) {
-                    window.set_status(&status.text);
-                    if status.restart_required {
-                        window.set_restart_required(true);
-                    }
-                    if let Some(ev) = status.meikiocr_install {
-                        match ev {
-                            MeikiocrInstallEvent::Progress(msg) => {
-                                window.set_meikiocr_installing(true, &msg);
-                            }
-                            MeikiocrInstallEvent::Succeeded(msg) => {
-                                window.set_meikiocr_installing(false, &msg);
-                                window.auto_enable_meikiocr();
-                                window.set_status("MeikiOCR installed and selected. Click Apply to save.");
-                            }
-                            MeikiocrInstallEvent::Failed(msg) => {
-                                window.set_meikiocr_installing(false, &msg);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if msg.message == WM_APP_ANKI_DETECT {
-            while let Ok(result) = detect_rx.try_recv() {
-                apply_anki_detect(&window, detect_gen, result);
-            }
-        }
-
-        // Handle dialog keys first, as `run` does.
-        if !unsafe { IsDialogMessageW(window.hwnd(), &msg) }.as_bool() {
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        match service_settings_click(
-            &window,
-            &settings_tx,
-            &detect_tx,
-            &mut detect_gen,
-            tid,
-            &mut css_editor_so,
-        ) {
-            Some(SettingsClick::ClearLookupCache) if confirm_lookup_cache(window.hwnd()) => {
-                window.set_status("Lookup cache unchanged: Chibipop is not running.");
-            }
-            Some(SettingsClick::RestartApp) => {
-                remember_settings_position(&window);
-                crate::diagnostics::shutdown_capture();
-                match restart_current_exe() {
-                    Ok(()) => return Ok(()),
-                    Err(e) => window.set_status(&format!("Restart failed: {e:#}")),
-                }
-            }
-            _ => {}
-        }
-        if let Some(mode) = window.take_search_request() {
-            let session = crate::config::load_or_create(config_path)
-                .and_then(|latest| ProfileCatalog::new(&latest, dicts))
-                .and_then(|catalog| catalog.session(Some(&form.profile_id)));
-            match session {
-                Ok(session) => open_search_window_mode(
-                    &mut search_windows,
-                    dict_path,
-                    None,
-                    session,
-                    config_path,
-                    mode,
-                    None,
-                ),
-                Err(error) => window.set_status(&format!("Could not open Search: {error:#}")),
-            }
-        }
-
-        // A tab switch starts deck, model, and field detection.
-        if let Some(tab) = window.take_tab_change() {
-            window.switch_tab(tab);
-            if window.tab_needs_anki_detection(tab) {
-                spawn_detect(
-                    next_anki_detect_generation(&mut detect_gen),
-                    window.anki_url(),
-                    window.anki_model(),
-                    detect_tx.clone(),
-                    tid,
-                );
-            }
-        }
-        if window.take_field_map_toggle() {
-            window.toggle_field_map();
-        }
-        if window.take_anki_model_change() {
-            spawn_detect_fields(
-                next_anki_detect_generation(&mut detect_gen),
-                window.anki_url(),
-                window.anki_model(),
-                detect_tx.clone(),
-                tid,
-            );
-        }
-        if let Err(error) = apply_profile_action(&mut window, &mut form, dicts) {
-            refuse_apply(&window, &error);
-        }
-
-        if rebuild.is_some() {
-            let outcome = match window.take_outcome() {
-                Some(SettingsOutcome::Close) => Some(SettingsOutcome::Quit),
-                outcome => outcome,
-            };
-            let _ = quit_when_idle(outcome, true, &mut quit_requested);
-            // Read the result only after the child finishes.
-            let Some(built) = rebuild.as_ref().and_then(|f| pump_rebuild(&f.rx, &window)) else {
-                continue;
-            };
-            let Some(flight) = rebuild.take() else {
-                continue;
-            };
-            // SAFETY: `tick` is this loop's timer, which `SetTimer` sets below.
-            unsafe {
-                let _ = KillTimer(None, tick);
-            }
-            window.set_busy(false);
-            match built {
-                Ok(()) => {
-                    keep_apply(&flight, &window);
-                    let latest = match crate::config::load_or_create(config_path) {
-                        Ok(latest) => latest,
-                        Err(error) => {
-                            refuse_apply(&window, &error);
-                            continue;
-                        }
-                    };
-                    let applied = settings::apply_to(&form, &latest);
-                    let updated = &applied.config;
-                    if let Err(error) = updated.resolve(&applied.profile_id)
-                        .and_then(|_| updated.hotkey_warning(crate::config::Platform::Windows))
-                    {
-                        refuse_apply(&window, &error);
-                        continue;
-                    }
-                    if let Err(error) = updated.save(config_path) {
-                        refuse_apply(&window, &error);
-                        if quit_requested {
-                            remember_settings_position(&window);
-                            return Err(error);
-                        }
-                        continue;
-                    }
-                    form.staged_adds.clear();
-                    form.staged_removes.clear();
-                    form.accept_applied(applied, dicts)?;
-                    window.replace_form(&form)?;
-                    window.set_apply_state(ApplyState::Applied);
-                    println!("chibipop: rebuilt {}.", dict_path.display());
-                    println!("chibipop: settings saved to {}.", config_path.display());
-                    if quit_when_idle(None, false, &mut quit_requested) {
-                        remember_settings_position(&window);
-                        return Ok(());
-                    }
-                    match start_run(config_path, dict_path) {
-                        Ok(()) => println!("chibipop: starting."),
-                        Err(e) => {
-                            eprintln!("chibipop: could not start chibipop: {e:#}");
-                            eprintln!("chibipop: the dictionary is ready - start it yourself.");
-                        }
-                    }
-                    remember_settings_position(&window);
-                    return Ok(());
-                }
-                Err(e) => {
-                    undo_apply(&flight, &e);
-                    report_failed_rebuild(&window, &e);
-                    window.set_apply_state(ApplyState::Failed);
-                }
-            }
-            if quit_when_idle(None, false, &mut quit_requested) {
-                return Ok(());
-            }
-            continue;
-        }
-
-        match window.take_outcome() {
-            Some(SettingsOutcome::Cancel)
-            | Some(SettingsOutcome::Close)
-            | Some(SettingsOutcome::Quit) => {
-                remember_settings_position(&window);
-                return Ok(());
-            }
-            Some(SettingsOutcome::Apply) => {
-                let mut edited = window.read(&form);
-                let latest = match crate::config::load_or_create(config_path) {
-                    Ok(latest) => latest,
-                    Err(error) => {
-                        refuse_apply(&window, &error);
-                        continue;
-                    }
-                };
-                let applied = settings::apply_to(&edited, &latest);
-                let updated = &applied.config;
-                if let Err(error) = updated.resolve(&applied.profile_id)
-                    .and_then(|_| updated.hotkey_warning(crate::config::Platform::Windows))
-                {
-                    refuse_apply(&window, &error);
-                    continue;
-                }
-                // A font change does not need a rebuild.
-                if !edited.has_staged() {
-                    window.set_apply_state(ApplyState::Applying);
-                    if let Err(error) = updated.save(config_path) {
-                        refuse_apply(&window, &error);
-                        continue;
-                    }
-                    edited.accept_applied(applied, dicts)?;
-                    window.replace_form(&edited)?;
-                    window.set_apply_state(ApplyState::Applied);
-                    println!("chibipop: settings saved to {}.", config_path.display());
-                    if window.restart_required() {
-                        if let Err(e) = start_run(config_path, dict_path) {
-                            eprintln!("chibipop: could not restart chibipop: {e:#}");
-                        }
-                    } else {
-                        println!("chibipop: restart chibipop for them to take effect.");
-                    }
-                    remember_settings_position(&window);
-                    return Ok(());
-                }
-                // SAFETY: This loop owns the thread timer and kills it after the rebuild.
-                tick = unsafe { SetTimer(None, 0, REBUILD_TICK_MS, None) };
-                if tick == 0 {
-                    refuse_apply(&window, &anyhow::anyhow!("Windows could not start the rebuild timer."));
-                    continue;
-                }
-                match start_rebuild(&edited, &library, dict_path) {
-                    Err(e) => {
-                        // SAFETY: `tick` is the timer that this loop just created.
-                        unsafe { let _ = KillTimer(None, tick); }
-                        refuse_apply(&window, &e);
-                    }
-                    Ok(flight) => {
-                        begin_rebuild(&window);
-                        form = edited;
-                        rebuild = Some(flight);
-                    }
-                }
-            }
-            None => {}
-        }
-    }
-    remember_settings_position(&window);
-    Ok(())
-}
-
-/// Returns the folder that contains Dictionary archives.
-pub(crate) fn library_dir() -> PathBuf {
-    crate::paths::beside_exe("library")
-}
-
-/// Builds a `SettingsForm` with the current library entries.
-pub(crate) fn form_with_library(cfg: &Config, dicts: &[DictInfo], dir: &Path) -> SettingsForm {
-    let form = settings::from_config(cfg, dicts);
-    match Library::load(dir) {
-        Ok(lib) => settings::with_library(form, &lib),
-        Err(e) => {
-            eprintln!("chibipop: reading {} failed: {e:#}", dir.display());
-            form
-        }
-    }
-}
-
-fn apply_profile_action(
-    window: &mut SettingsWindow,
-    form: &mut SettingsForm,
-    dicts: &[DictInfo],
-) -> Result<()> {
-    let Some(action) = window.take_profile_action() else {
-        return Ok(());
-    };
-    let mut edited = window.read(form);
-    let restored = edited.clone();
-    let result = (|| {
-        match action {
-            ProfileAction::CreateFull { name } => edited.create_profile(name, None, dicts).map(|_| ())?,
-            ProfileAction::CreateDerived { name, parent } => {
-                edited.create_profile(name, Some(&parent), dicts).map(|_| ())?
-            }
-            ProfileAction::Duplicate { name } => edited.duplicate_profile(name, dicts).map(|_| ())?,
-            ProfileAction::Rename { name } => {
-                edited.save_current()?;
-                edited.rename_profile(name)?;
-            }
-            ProfileAction::Delete { id } => edited.delete_profile(&id, dicts)?,
-            ProfileAction::Select { id } => edited.select_profile(&id, dicts)?,
-            ProfileAction::SetDefault { id } => {
-                edited.save_current()?;
-                edited.set_default_profile(&id)?;
-            }
-            ProfileAction::ResetOverride { path } => edited.reset_profile_override(&path, dicts)?,
-        }
-        Ok::<_, anyhow::Error>(())
-    })();
-
-    match result {
-        Ok(()) => {
-            window.replace_form(&edited)?;
-            *form = edited;
-            Ok(())
-        }
-        Err(error) => {
-            window.replace_form(&restored)?;
-            *form = restored;
-            Err(error)
-        }
-    }
-}
-
-const STATUS_REBUILD_FAILED: &str = "The rebuild failed. Your dictionary is unchanged.";
-
-/// Stores one staged change, its progress receiver, and its library lock.
-struct InFlight {
-    pending: Pending,
-    rx: mpsc::Receiver<Progress>,
-    _lock: LibraryLock,
-}
-
-/// Acquires the library lock, stages the change, and starts the rebuild.
-fn start_rebuild(form: &SettingsForm, dir: &Path, out: &Path) -> Result<InFlight> {
-    let lock = LibraryLock::acquire(dir)?;
-    let (pending, rx) = stage_and_spawn(form, dir, out)?;
-    Ok(InFlight {
-        pending,
-        rx,
-        _lock: lock,
-    })
-}
-
-/// Stages the change, then starts the rebuild.
-fn stage_and_spawn(
-    form: &SettingsForm,
-    dir: &Path,
-    out: &Path,
-) -> Result<(Pending, mpsc::Receiver<Progress>)> {
-    let pending = settings::stage_into_library(form, dir)?;
-    match rebuild::spawn(dir, out) {
-        Ok(rx) => Ok((pending, rx)),
-        Err(e) => {
-            undo_apply_pending(&pending, &e);
-            Err(e)
-        }
-    }
-}
-
-/// Restores every archive after a failed Apply.
-fn undo_apply(flight: &InFlight, why: &anyhow::Error) {
-    undo_apply_pending(&flight.pending, why);
-}
-
-/// Restores every archive after a failed Apply.
-fn undo_apply_pending(pending: &Pending, why: &anyhow::Error) {
-    match pending.rollback() {
-        Ok(()) => eprintln!("chibipop: {why:#} - your dictionary archives were put back."),
-        Err(e) => {
-            eprintln!("chibipop: {why:#}");
-            eprintln!("chibipop: putting your archives back failed: {e:#}");
-            eprintln!("chibipop: they are in the library's .removed folder.");
-        }
-    }
-}
-
-/// Commits archive removals after a successful rebuild.
-fn keep_apply(flight: &InFlight, w: &SettingsWindow) {
-    if let Err(e) = flight.pending.commit() {
-        eprintln!("chibipop: clearing the library's .removed folder failed: {e:#}");
-    }
-    w.clear_staged();
-}
-
-/// Reads rebuild progress with a nonblocking call.
-///
-/// Returns `None` while the rebuild is active.
-fn pump_rebuild(rx: &mpsc::Receiver<Progress>, w: &SettingsWindow) -> Option<Result<()>> {
-    loop {
-        match rx.try_recv() {
-            Ok(Progress::Line(line)) => {
-                println!("chibipop: {line}");
-                // Do not print the raw .tmp line.
-                if let Some(text) = crate::dict::progress::friendly(&line) {
-                    w.set_status(&text);
-                }
-            }
-            Ok(Progress::Done(_)) => return Some(Ok(())),
-            Ok(Progress::Failed(why)) => return Some(Err(anyhow::anyhow!(why))),
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Some(Err(anyhow::anyhow!("the rebuild ended without reporting")));
-            }
-        }
-    }
-}
-
-/// Starts a rebuild and reports its status.
-fn begin_rebuild(w: &SettingsWindow) {
-    w.set_apply_state(ApplyState::Applying);
-    w.set_busy(true);
-    w.set_status("Rebuilding your dictionary. This can take a few minutes.");
-}
-
-/// Marks the settings window busy while files copy.
-fn begin_apply(w: &SettingsWindow) {
-    w.set_apply_state(ApplyState::Applying);
-    w.set_busy(true);
-    w.set_status("Applying your changes\u{2026}");
-}
-
-/// Reports why Apply did not run.
-fn refuse_apply(w: &SettingsWindow, e: &anyhow::Error) {
-    w.set_busy(false);
-    w.set_apply_state(ApplyState::Failed);
-    w.set_status(&format!("Not applied: {e}"));
-    eprintln!("chibipop: not applied: {e:#}");
-}
-
-/// Reports the active OCR engine.
-fn engine_status_line(runtime: &OcrRuntime) -> String {
-    let (language, engine) = runtime_status_labels(runtime);
-    format!("OCR: {engine}; language: {language}")
-}
-
-/// Returns recent plugin stderr lines.
-fn adapter_status_line(runtime: &OcrRuntime) -> String {
-    if runtime.engine.is_empty() || runtime.engine == "windows-ocr" {
-        return "Adapter log: no plugin engine active".to_string();
-    }
-    let log = host::engine_log_lines();
-    let start = log.len().saturating_sub(5);
-    let tail = &log[start..];
-    if tail.is_empty() {
-        "Adapter log: (no output yet)".to_string()
-    } else {
-        format!("Adapter log:\r\n{}", tail.join("\r\n"))
-    }
-}
-
-/// Reports when the library and database drift.
-fn notice_drift(w: &SettingsWindow, dir: &Path, db: &Path) {
-    match drifted(dir, db) {
-        Err(e) => eprintln!("chibipop: checking for drift failed: {e:#}"),
-        Ok(None) => {}
-        Ok(Some(text)) => w.set_status(&text),
-    }
-}
-
-/// Builds a drift notice when the library and database differ.
+#[cfg(test)]
 fn drifted(dir: &Path, db: &Path) -> Result<Option<String>> {
     let sources = read_source_hashes(db)?;
     let lib = Library::load(dir).with_context(|| format!("reading {}", dir.display()))?;
@@ -1091,6 +303,7 @@ fn drifted(dir: &Path, db: &Path) -> Result<Option<String>> {
 }
 
 /// Reads the source hashes that the database records, when present.
+#[cfg(test)]
 fn read_source_hashes(db: &Path) -> Result<Option<String>> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {} to read its source list", db.display()))?;
@@ -1102,13 +315,7 @@ fn read_source_hashes(db: &Path) -> Result<Option<String>> {
 }
 
 /// Reports that the rebuild failed and left the Dictionary unchanged.
-fn report_failed_rebuild(w: &SettingsWindow, e: &anyhow::Error) {
-    w.set_status(STATUS_REBUILD_FAILED);
-    eprintln!("chibipop: the rebuild failed: {e:#}");
-    eprintln!("chibipop: the dictionary in use was not touched.");
-}
-
-/// Stores the name, Dictionary row, archive file, and roles for one removal.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Removal {
     name: String,
@@ -1120,6 +327,7 @@ struct Removal {
 }
 
 /// Describes every edit that one Apply must do.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EditPlan {
     removals: Vec<Removal>,
@@ -1127,6 +335,7 @@ struct EditPlan {
 }
 
 /// Reports every change from one Apply.
+#[cfg(test)]
 #[derive(Debug, Default)]
 struct EditReport {
     /// Each added name keeps its Roles because configuration registration needs both values.
@@ -1140,19 +349,13 @@ struct EditReport {
 }
 
 /// Carries progress or the completed edit report.
+#[cfg(test)]
 enum EditMsg {
     Status(String),
-    Done(Result<Box<EditReport>>),
 }
 
 /// Stores an in-place edit and its library lock.
-struct EditFlight {
-    rx: mpsc::Receiver<EditMsg>,
-    _lock: LibraryLock,
-}
-
-/// Opens a read-write connection.
-/// The database must use WAL journal mode.
+#[cfg(test)]
 fn open_writer(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .with_context(|| format!("opening {} for writing", path.display()))?;
@@ -1177,24 +380,7 @@ fn open_writer(path: &Path) -> Result<Connection> {
 ///
 /// Returns the number of `term` rows that it updates. This function reports progress
 /// directly to the window because the pump thread runs the settings-only Apply.
-fn reindex_ranks(
-    db: &Path,
-    cfg: &Config,
-    w: &SettingsWindow,
-) -> Result<u64> {
-    let mut conn = open_writer(db)?;
-    let resolved = cfg.resolved(None)?;
-    let enabled = resolved.dictionaries.enabled(Role::Frequency);
-    w.set_status("Updating frequency rankings\u{2026}");
-    crate::dict::reindex::reindex(
-        &mut conn,
-        &enabled,
-        resolved.dictionaries.ranking_strategy,
-        &|text| w.set_status(text),
-    )
-}
-
-/// Lists the rows and files that Apply changes.
+#[cfg(test)]
 fn plan_edits(form: &SettingsForm, dicts: &[DictInfo], lib: &Library) -> EditPlan {
     let removals = form
         .staged_removes
@@ -1226,6 +412,7 @@ fn plan_edits(form: &SettingsForm, dicts: &[DictInfo], lib: &Library) -> EditPla
 /// Converts progress counts for one Dictionary.
 ///
 /// Builder IDs are absolute.
+#[cfg(test)]
 fn rebased(line: &str, base: i64) -> String {
     let Some(rest) = line.strip_prefix("progress") else {
         return line.to_string();
@@ -1240,43 +427,7 @@ fn rebased(line: &str, base: i64) -> String {
 }
 
 /// Summarizes the result of one edit.
-fn edit_status(report: &EditReport) -> String {
-    let mut parts = Vec::new();
-    if !report.added.is_empty() {
-        let names: Vec<&str> = report.added.iter().map(|(name, _)| name.as_str()).collect();
-        parts.push(format!("Added {}.", names.join(", ")));
-    }
-    if !report.freq_added.is_empty() {
-        parts.push(format!("Added frequency {}.", report.freq_added.join(", ")));
-    }
-    if !report.removed.is_empty() {
-        parts.push(format!("Removed {}.", report.removed.join(", ")));
-    }
-    if !report.freq_removed.is_empty() {
-        parts.push(format!(
-            "Removed frequency {}.",
-            report.freq_removed.join(", ")
-        ));
-    }
-    if !report.failed.is_empty() {
-        parts.push(format!("Not applied: {}.", report.failed.join("; ")));
-    }
-    if parts.is_empty() {
-        return "No dictionary changed.".to_string();
-    }
-    parts.join(" ")
-}
-
-/// Returns true when an archive reports only Reported frequencies.
-///
-/// A Dictionary with the Terms role or the Pitch role also owns a `dict` row for those records.
-/// A frequency-only archive stores its claims separately. The frequency pass
-/// uses those claims and does not add term or Entry rows
-/// (ARCHITECTURE.md#dictionary-and-lookup).
-///
-/// Roles replaced the old single-valued kind. This check therefore tests the
-/// full Role set. An archive with the Terms role and frequency data is a
-/// Dictionary that also reports frequencies.
+#[cfg(test)]
 fn frequency_only(roles: Roles) -> bool {
     roles == Roles::only(&[Role::Frequency])
 }
@@ -1284,6 +435,7 @@ fn frequency_only(roles: Roles) -> bool {
 /// Applies edits to the live database.
 ///
 /// Refuses before it moves any archive.
+#[cfg(test)]
 fn apply_edits(
     db: &Path,
     dir: &Path,
@@ -1338,6 +490,7 @@ fn apply_edits(
 }
 
 /// Reapplies Frequency ranks after archive edits.
+#[cfg(test)]
 fn apply_edits_with_frequencies(
     db: &Path,
     dir: &Path,
@@ -1365,6 +518,7 @@ fn apply_edits_with_frequencies(
 }
 
 /// Validates frequency archives before an Apply changes them.
+#[cfg(test)]
 fn validate_frequency_inputs(dir: &Path, form: &SettingsForm) -> Result<()> {
     let lib = Library::load(dir).with_context(|| format!("reading {}", dir.display()))?;
     let removed = settings::removed_files(form, &lib);
@@ -1388,6 +542,7 @@ fn validate_frequency_inputs(dir: &Path, form: &SettingsForm) -> Result<()> {
 }
 
 /// Removes one Dictionary from the database and the library.
+#[cfg(test)]
 fn remove_one(
     conn: &mut Connection,
     lib: &mut Library,
@@ -1418,6 +573,7 @@ fn remove_one(
 }
 
 /// Imports one archive into the database and library.
+#[cfg(test)]
 fn add_one(
     conn: &mut Connection,
     lib: &mut Library,
@@ -1460,125 +616,6 @@ fn add_one(
 ///
 /// Returns `None` while the edit continues.
 /// This function never writes progress to stdout.
-fn pump_edit(rx: &mpsc::Receiver<EditMsg>, w: &SettingsWindow) -> Option<Result<Box<EditReport>>> {
-    loop {
-        match rx.try_recv() {
-            Ok(EditMsg::Status(text)) => w.set_status(&text),
-            Ok(EditMsg::Done(done)) => return Some(done),
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Some(Err(anyhow!(
-                    "the dictionary change ended without reporting"
-                )));
-            }
-        }
-    }
-}
-
-struct AnkiDetect {
-    gen: u64,
-    url: String,
-    model: String,
-    decks: Option<Vec<String>>,
-    models: Option<Vec<String>>,
-    fields: Vec<String>,
-}
-
-impl AnkiDetect {
-    fn full(
-        gen: u64,
-        url: String,
-        model: String,
-        decks: Vec<String>,
-        models: Vec<String>,
-        fields: Vec<String>,
-    ) -> Self {
-        Self {
-            gen,
-            url,
-            model,
-            decks: Some(decks),
-            models: Some(models),
-            fields,
-        }
-    }
-
-    fn fields(gen: u64, url: String, model: String, fields: Vec<String>) -> Self {
-        Self {
-            gen,
-            url,
-            model,
-            decks: None,
-            models: None,
-            fields,
-        }
-    }
-}
-
-fn next_anki_detect_generation(gen: &mut u64) -> u64 {
-    *gen = gen.checked_add(1).unwrap_or(1);
-    *gen
-}
-
-fn anki_detect_matches(gen: u64, url: &str, model: &str, result: &AnkiDetect) -> bool {
-    result.gen == gen && result.url == url && result.model == model
-}
-
-fn reachable_message(model: &str, fields: &[String]) -> String {
-    if fields.is_empty() {
-        return "AnkiConnect is reachable.".into();
-    }
-    format!(
-        "AnkiConnect is reachable. \"{model}\" fields: {}",
-        fields.join(", "),
-    )
-}
-
-fn detect_all(gen: u64, url: String, model: String) -> AnkiDetect {
-    let deck_url = url.clone();
-    let model_url = url.clone();
-    let field_url = url.clone();
-    let requested_model = model.clone();
-    let deck_names = thread::spawn(move || anki::deck_names(&deck_url).unwrap_or_default());
-    let model_names = thread::spawn(move || anki::model_names(&model_url).unwrap_or_default());
-    let field_names =
-        thread::spawn(move || anki::model_field_names(&field_url, &model).unwrap_or_default());
-    AnkiDetect::full(
-        gen,
-        url,
-        requested_model,
-        deck_names.join().unwrap_or_default(),
-        model_names.join().unwrap_or_default(),
-        field_names.join().unwrap_or_default(),
-    )
-}
-
-fn apply_anki_detect(w: &SettingsWindow, gen: u64, result: AnkiDetect) {
-    if !anki_detect_matches(gen, &w.anki_url(), &w.anki_model(), &result) {
-        return;
-    }
-    match (result.decks, result.models) {
-        (Some(decks), Some(models)) => w.populate_combos(&decks, &models, result.fields),
-        _ => w.populate_fields(result.fields),
-    }
-}
-
-fn confirm_lookup_cache(hwnd: windows::Win32::Foundation::HWND) -> bool {
-    let text: Vec<u16> = LOOKUP_CACHE_CONFIRMATION
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: MessageBoxW copies both strings during the call.
-    unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            PCWSTR(text.as_ptr()),
-            w!("Clear lookup cache"),
-            MB_YESNO | MB_ICONQUESTION,
-        ) == IDYES
-    }
-}
-
 fn cache_bust_status(result: std::result::Result<Option<String>, String>) -> String {
     match result {
         Ok(None) => "Lookup cache cleared. The next lookup will recapture text and reread dictionary data.".to_string(),
@@ -1590,171 +627,6 @@ fn cache_bust_status(result: std::result::Result<Option<String>, String>) -> Str
 }
 
 /// Reads deck, model, and field names on a background thread.
-fn spawn_detect(gen: u64, url: String, model: String, tx: mpsc::Sender<AnkiDetect>, tid: u32) {
-    thread::spawn(move || {
-        let _ = tx.send(detect_all(gen, url, model));
-        // SAFETY: This call wakes the main loop.
-        unsafe {
-            let _ = PostThreadMessageW(tid, WM_APP_ANKI_DETECT, WPARAM(0), LPARAM(0));
-        }
-    });
-}
-
-fn spawn_detect_fields(
-    gen: u64,
-    url: String,
-    model: String,
-    tx: mpsc::Sender<AnkiDetect>,
-    tid: u32,
-) {
-    thread::spawn(move || {
-        let fields = anki::model_field_names(&url, &model).unwrap_or_default();
-        let _ = tx.send(AnkiDetect::fields(gen, url, model, fields));
-        // SAFETY: This call wakes the main loop.
-        unsafe {
-            let _ = PostThreadMessageW(tid, WM_APP_ANKI_DETECT, WPARAM(0), LPARAM(0));
-        }
-    });
-}
-
-/// Opens the CSS editor, or focuses the open one.
-fn open_css_editor(
-    slot: &mut Option<crate::ui::editor::CssEditor>,
-    open: impl FnOnce() -> Result<crate::ui::editor::CssEditor>,
-) -> Result<()> {
-    if let Some(editor) = slot.as_ref().filter(|editor| editor.is_visible()) {
-        editor.focus();
-        return Ok(());
-    }
-    *slot = Some(open()?);
-    Ok(())
-}
-
-/// Processes one settings click for Anki, update, or the CSS editor.
-fn service_settings_click(
-    w: &SettingsWindow,
-    tx: &mpsc::Sender<SettingsStatus>,
-    detect_tx: &mpsc::Sender<AnkiDetect>,
-    detect_gen: &mut u64,
-    tid: u32,
-    css_editor: &mut Option<crate::ui::editor::CssEditor>,
-) -> Option<SettingsClick> {
-    if w.take_show_logs() {
-        if let Err(error) = crate::ui::log_window::show() {
-            w.set_status(&format!("Could not open live logs: {error}"));
-        }
-    }
-    match w.take_click() {
-        Some(SettingsClick::AnkiTest) => {
-            w.set_status("Testing\u{2026}");
-            let url = w.anki_url();
-            let model = w.anki_model();
-            let gen = next_anki_detect_generation(detect_gen);
-            let tx = tx.clone();
-            let detect_tx = detect_tx.clone();
-            thread::spawn(move || {
-                let status = anki::check_connection(&url);
-                let detect = status.then(|| detect_all(gen, url.clone(), model.clone()));
-                let msg = if status {
-                    detect.as_ref().map_or_else(
-                        || "AnkiConnect is reachable.".into(),
-                        |result| reachable_message(&model, &result.fields),
-                    )
-                } else {
-                    "AnkiConnect did not respond.".into()
-                };
-                let _ = tx.send(SettingsStatus::anki(gen, msg));
-                if let Some(result) = detect {
-                    let _ = detect_tx.send(result);
-                    // SAFETY: This call wakes the main loop.
-                    unsafe {
-                        let _ = PostThreadMessageW(tid, WM_APP_ANKI_DETECT, WPARAM(0), LPARAM(0));
-                    }
-                }
-                // SAFETY: This call wakes the main loop.
-                unsafe {
-                    let _ = PostThreadMessageW(tid, WM_APP_SETTINGS, WPARAM(0), LPARAM(0));
-                }
-            });
-            None
-        }
-        Some(SettingsClick::CheckUpdate) => {
-            w.set_status("Checking\u{2026}");
-            let tx = tx.clone();
-            thread::spawn(move || {
-                let status = match update::check(env!("CARGO_PKG_VERSION")) {
-                    Ok(None) => SettingsStatus::any("You already have the latest version.".into()),
-                    Ok(Some(release)) => match update::download_and_replace(&release) {
-                        Ok(()) => SettingsStatus::restart(format!(
-                            "Updated to {}. Restart to use it.",
-                            release.tag,
-                        )),
-                        Err(e) => SettingsStatus::any(format!(
-                            "Update to {} failed: {e:#}",
-                            release.tag,
-                        )),
-                    },
-                    Err(e) => SettingsStatus::any(format!("Update check failed: {e:#}")),
-                };
-                let _ = tx.send(status);
-                // SAFETY: This call wakes the main loop.
-                unsafe {
-                    let _ = PostThreadMessageW(tid, WM_APP_SETTINGS, WPARAM(0), LPARAM(0));
-                }
-            });
-            None
-        }
-        Some(SettingsClick::CssEditor) => {
-            let css_path = crate::paths::beside_exe("popup.css");
-            let theme_name = w.read_theme_name();
-            let font = w.read_font_name();
-            let open = || crate::ui::editor::CssEditor::open(&css_path, &theme_name, &font);
-            if let Err(e) = open_css_editor(css_editor, open) {
-                eprintln!("chibipop: CSS editor: {e:#}");
-            }
-            None
-        }
-        Some(SettingsClick::ClearLookupCache) => Some(SettingsClick::ClearLookupCache),
-        Some(SettingsClick::RestartApp) => Some(SettingsClick::RestartApp),
-        Some(SettingsClick::InstallMeikiocr) => {
-            let start_msg = "Installing meikiocr (creating venv & downloading packages)...";
-            w.set_meikiocr_installing(true, start_msg);
-            w.set_status(start_msg);
-            let tx = tx.clone();
-            let plugin_dir = crate::paths::beside_exe("plugins").join("meikiocr");
-            thread::spawn(move || {
-                let notify = |status: SettingsStatus| {
-                    let _ = tx.send(status);
-                    // SAFETY: This call wakes the main loop.
-                    unsafe {
-                        let _ = PostThreadMessageW(tid, WM_APP_SETTINGS, WPARAM(0), LPARAM(0));
-                    }
-                };
-                let result = run_meikiocr_install(&plugin_dir, |step| {
-                    notify(SettingsStatus::meikiocr(
-                        step.to_string(),
-                        MeikiocrInstallEvent::Progress(step.to_string()),
-                    ));
-                });
-                match result {
-                    Ok(()) => notify(SettingsStatus::meikiocr(
-                        "MeikiOCR installed and ready.".into(),
-                        MeikiocrInstallEvent::Succeeded("Installed and ready".into()),
-                    )),
-                    Err(e) => {
-                        let msg = format!("MeikiOCR install failed: {e:#}");
-                        notify(SettingsStatus::meikiocr(
-                            msg.clone(),
-                            MeikiocrInstallEvent::Failed(msg),
-                        ));
-                    }
-                }
-            });
-            None
-        }
-        None => None,
-    }
-}
 struct WorkerUi {
     requests: mpsc::Receiver<crate::action::OcrRequest>,
     monitor: OcrMonitor,
@@ -1889,25 +761,63 @@ fn worker_serve(ui: WorkerUi, mut active: OcrSelection) -> chibipop::worker::Ser
 }
 
 fn sync_runtime_status(
-    window: Option<&SettingsWindow>,
+    ipc: &SettingsIpcServer,
     monitor: &OcrMonitor,
     anki_enabled: bool,
-    shown: &mut Option<(isize, OcrRuntime, bool)>,
+    shown: &mut Option<(OcrRuntime, bool)>,
 ) {
-    let Some(window) = window else {
+    if !ipc.is_connected() {
         *shown = None;
         return;
-    };
-    let next = (window.hwnd().0 as isize, monitor.snapshot(), anki_enabled);
-    if shown.as_ref() == Some(&next) {
+    }
+    let next = (monitor.snapshot(), anki_enabled);
+    let fallback_notice = take_ocr_fallback();
+    if shown.as_ref() == Some(&next) && fallback_notice.is_none() {
         return;
     }
-    let (language, engine) = runtime_status_labels(&next.1);
-    window.set_runtime_status(&language, &engine, anki_enabled);
-    if let Some(msg) = take_ocr_fallback() {
-        window.set_status(&msg);
+    let (scanning, ocr_backend) = runtime_status_labels(&next.0);
+    if ipc.send(&DaemonToClient::RuntimeStatus {
+        scanning,
+        ocr_backend,
+        anki_enabled,
+        fallback_notice,
+    }) {
+        *shown = Some(next);
     }
-    *shown = Some(next);
+}
+
+fn sync_logs(ipc: &SettingsIpcServer, last_rev: &mut u64, last_text: &mut String) {
+    if !ipc.is_connected() {
+        return;
+    }
+    let snap = crate::diagnostics::snapshot();
+    if snap.revision == *last_rev {
+        return;
+    }
+    let sent = if *last_rev == 0 {
+        ipc.send(&DaemonToClient::LogSnapshot {
+            revision: snap.revision,
+            text: snap.text.clone(),
+        })
+    } else if let Some(delta) = snap.text.strip_prefix(last_text.as_str()) {
+        if delta.is_empty() {
+            true
+        } else {
+            ipc.send(&DaemonToClient::LogLine {
+                revision: snap.revision,
+                text: delta.to_string(),
+            })
+        }
+    } else {
+        ipc.send(&DaemonToClient::LogSnapshot {
+            revision: snap.revision,
+            text: snap.text.clone(),
+        })
+    };
+    if sent {
+        *last_rev = snap.revision;
+        *last_text = snap.text;
+    }
 }
 
 
@@ -1967,10 +877,13 @@ fn worker_open(
 pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_path: &Path) -> Result<()> {
     // The Dictionary does not exist yet.
     if !dict_path.exists() {
-        return settings_only(cfg, &[], config_path, dict_path);
+        settings_only(config_path, dict_path)?;
+        if !dict_path.exists() {
+            return Ok(());
+        }
+        cfg = crate::config::load_or_create(config_path)?;
     }
 
-    let library = library_dir();
     let db_path = dict_path.to_path_buf();
     let rules_path = rules_path.map(Path::to_path_buf);
     // One-off OCR pixels for OCR-to-clipboard. Lookup requests use core channels.
@@ -2182,7 +1095,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     let mut pending_shots = std::collections::VecDeque::<PendingShot>::new();
     let mut pending_edits = std::collections::VecDeque::<PendingEdit>::new();
     let mut force_edit_next_add = false;
-    let mut pending_auto_apply = false;
     let mut want_settings = false;
     // Track popup pointer edges and the latest drag point.
     let mut pointer_buttons = 0u8;
@@ -2194,17 +1106,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     let sr_hwnd = static_overlay.as_ref().map(StaticRegionOverlay::hwnd);
     let (anki_tx, anki_rx) = mpsc::channel::<AnkiDupeResult>();
     let (add_tx, add_rx) = mpsc::channel::<AddNoteResult>();
-    let (settings_tx, settings_rx) = mpsc::channel::<SettingsStatus>();
     let mut cache_bust: Option<PendingCacheBust> = None;
-    let (detect_tx, detect_rx) = mpsc::channel::<AnkiDetect>();
-    let mut detect_gen = 0u64;
-    let (save_tx, save_rx) = mpsc::channel::<SaveResult>();
-    let mut apply_generation = 0u64;
-    let mut save_sequence = 0u64;
-    let mut pending_apply_save: Option<PendingApplySave> = None;
-    let mut quit_requested = false;
     let mut shown_runtime = None;
-    let mut css_editor: Option<crate::ui::editor::CssEditor> = None;
+    let mut last_log_rev = 0u64;
+    let mut last_log_text = String::new();
     let (screenshot_tx, screenshot_rx) = mpsc::channel::<(RequestId, ProfileSession, crate::action::ScreenshotCommand)>();
     let (screenshot_done_tx, screenshot_done_rx) = mpsc::channel::<RuntimeScreenshotResult>();
     let exe_dir = std::env::current_exe()
@@ -2217,29 +1122,16 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         crate::config::BindAction::OcrClipboard,
         Box::new(crate::action::ocr_clipboard::OcrClipboardAction),
     );
-    // Allow one writer at a time.
-    let mut save_job: Option<thread::JoinHandle<()>> = None;
-    // BACKLOG 7: this is the only entry point.
-    let mut settings_form = form_with_library(&cfg, &dicts, &library);
-    let mut settings: Option<SettingsWindow> = match SettingsWindow::open(
-        &settings_form,
-        &settings::stale_order_entries(&cfg, &dicts),
-        ApplyMode::Live,
+    let settings_ipc = SettingsIpcServer::start(main_tid, WM_APP_SETTINGS);
+    let mut settings_child = SettingsChild::default();
+    if let Err(e) = settings_child.ensure_running(
+        config_path,
+        &db_path,
+        settings_ipc.pipe_name(),
+        None,
     ) {
-        // A startup settings-window failure is never fatal.
-        Err(e) => {
-            eprintln!("chibipop: opening settings at startup failed: {e:#}");
-            None
-        }
-        Ok(w) => {
-            notice_drift(&w, &library, &db_path);
-            Some(w)
-        }
-    };
-    // Store the active in-place edit here.
-    let mut edit: Option<EditFlight> = None;
-    let mut edit_cfg: Option<SettingsForm> = None;
-    sync_runtime_status(settings.as_ref(), &ocr_monitor, live.anki_enabled, &mut shown_runtime);
+        eprintln!("chibipop: launching settings at startup failed: {e:#}");
+    }
 
     // I4: keep all capture-guard code in one place.
     let cancel_hidden_hover = std::cell::Cell::new(false);
@@ -2363,6 +1255,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 Some(default_session.clone());
             Hooks::set_configured_binds(&catalog.config.binds);
             tray.update_profiles(&cfg);
+            sync_static_region_overlay(static_overlay.as_ref(), &live);
             let controller_cfg = Box::new(controller_config(&live));
             if shared_resources_changed(&previous, &cfg, &previous_dicts, &dicts) {
                 drive!(Event::SharedResourcesReloaded {
@@ -2438,158 +1331,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             continue;
         }
 
-        sync_runtime_status(settings.as_ref(), &ocr_monitor, live.anki_enabled, &mut shown_runtime);
-        // Route messages for the modeless settings window.
-        if let Some(w) = settings.as_mut() {
-            // The region picker runs a nested message pump.
-            w.pump(|| {
-                Hooks::set_scroll_armed(false);
-                Hooks::set_click_armed(false);
-                drain_capture_guard();
-            });
-            join_save_if_finished(&mut save_job);
-            while let Ok(result) = save_rx.try_recv() {
-                finish_save(
-                    Some(w),
-                    &mut settings_form,
-                    &dicts,
-                    &mut pending_apply_save,
-                    result,
-                    config_path,
-                    save_sequence,
-                );
-            }
-            if let Err(error) = apply_profile_action(w, &mut settings_form, &dicts) {
-                refuse_apply(w, &error);
-            }
-
-            if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
-                && w.handle_capture_key(msg.wParam.0 as u16)
-            {
-                crate::input::hooks::clear_keyboard_actions();
-                continue;
-            }
-            if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)
-                && w.handle_capture_key_up(msg.wParam.0 as u16)
-            {
-                crate::input::hooks::clear_keyboard_actions();
-                continue;
-            }
-
-            // SAFETY: `w.hwnd()` stays live until `SettingsWindow` drops.
-            // `msg` is this loop's stack storage.
-            let handled = unsafe { IsDialogMessageW(w.hwnd(), &msg) }.as_bool();
-            let settings_click = service_settings_click(
-                w,
-                &settings_tx,
-                &detect_tx,
-                &mut detect_gen,
-                main_tid,
-                &mut css_editor,
-            );
-            if matches!(settings_click, Some(SettingsClick::RestartApp)) {
-                join_save(&mut save_job);
-                while let Ok(result) = save_rx.try_recv() {
-                    finish_save(
-                        None,
-                        &mut settings_form,
-                        &dicts,
-                        &mut pending_apply_save,
-                        result,
-                        config_path,
-                        save_sequence,
-                    );
-                }
-                remember_settings_position(w);
-                crate::diagnostics::shutdown_capture();
-                match restart_current_exe() {
-                    // SAFETY: Posts WM_QUIT to this thread's loop.
-                    Ok(()) => unsafe { PostQuitMessage(0) },
-                    Err(e) => w.set_status(&format!("Restart failed: {e:#}")),
-                }
-            }
-            if matches!(settings_click, Some(SettingsClick::ClearLookupCache))
-                && confirm_lookup_cache(w.hwnd())
-            {
-                if cache_bust.is_some() {
-                    w.set_status("Clearing lookup cache...");
-                } else {
-                    if let Some(id) = controller.active_bind_id().map(str::to_string) {
-                        drive!(Event::LookupBindUp { bind_id: id });
-                    }
-                    drive!(Event::DismissRequested);
-                    let (reply_tx, reply_rx) = mpsc::channel();
-                    let sent = worker.trigger().send(Trigger {
-                        kind: TriggerKind::CacheBust(reply_tx),
-                        id: RequestId(0),
-                    });
-                    match sent {
-                        Ok(()) => {
-                            cache_bust = Some(PendingCacheBust {
-                                rx: reply_rx,
-                                started: std::time::Instant::now(),
-                                timeout_reported: false,
-                            });
-                            w.set_status("Clearing lookup cache...");
-                        }
-                        Err(_) => w.set_status(
-                            "Lookup cache unchanged: Chibipop is not running.",
-                        ),
-                    }
-                }
-            }
-            if let Some(mode) = w.take_search_request() {
-                let session = match catalog.session(Some(&settings_form.profile_id)) {
-                    Ok(session) => session,
-                    Err(error) => {
-                        w.set_status(&format!("Cannot open Search for this profile: {error:#}"));
-                        continue;
-                    }
-                };
-                drive!(Event::DismissRequested);
-                open_search_window_mode(
-                    &mut search_windows,
-                    &db_path,
-                    rules_path.as_deref(),
-                    session,
-                    config_path,
-                    mode,
-                    None,
-                );
-                search_focused = crate::ui::search_window::is_foreground();
-            }
-            // Start deck, model, and field detection after a tab switch.
-            if let Some(tab) = w.take_tab_change() {
-                w.switch_tab(tab);
-                if w.tab_needs_anki_detection(tab) {
-                    spawn_detect(
-                        next_anki_detect_generation(&mut detect_gen),
-                        w.anki_url(),
-                        w.anki_model(),
-                        detect_tx.clone(),
-                        main_tid,
-                    );
-                }
-            }
-            if w.take_field_map_toggle() {
-                w.toggle_field_map();
-            }
-            if w.take_anki_model_change() {
-                spawn_detect_fields(
-                    next_anki_detect_generation(&mut detect_gen),
-                    w.anki_url(),
-                    w.anki_model(),
-                    detect_tx.clone(),
-                    main_tid,
-                );
-            }
-
-            if handled {
-                continue;
-            }
-        }
+        sync_runtime_status(&settings_ipc, &ocr_monitor, live.anki_enabled, &mut shown_runtime);
 
         if msg.message == WM_TIMER && msg.wParam.0 == timer_id {
+            sync_logs(&settings_ipc, &mut last_log_rev, &mut last_log_text);
             if let Some(result) = poll_cache_bust(
                 &mut cache_bust,
                 std::time::Instant::now(),
@@ -2602,28 +1347,28 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         for search in &mut search_windows {
                             search.clear_lookup_cache();
                         }
-                        if let Some(w) = &settings {
-                            w.set_status(&cache_bust_status(Ok(media_warning)));
-                        }
+                        settings_ipc.send(&DaemonToClient::Ack {
+                            ok: true,
+                            message: cache_bust_status(Ok(media_warning)),
+                        });
                     }
                     CacheBustPoll::Complete(Err(reason)) => {
-                        if let Some(w) = &settings {
-                            w.set_status(&cache_bust_status(Err(reason)));
-                        }
+                        settings_ipc.send(&DaemonToClient::Ack {
+                            ok: false,
+                            message: cache_bust_status(Err(reason)),
+                        });
                     }
                     CacheBustPoll::Disconnected => {
-                        if let Some(w) = &settings {
-                            w.set_status(
-                                "Lookup cache result unavailable: Worker stopped. Restart Chibipop.",
-                            );
-                        }
+                        settings_ipc.send(&DaemonToClient::Ack {
+                            ok: false,
+                            message: "Lookup cache result unavailable: Worker stopped. Restart Chibipop.".to_string(),
+                        });
                     }
                     CacheBustPoll::TimedOut => {
-                        if let Some(w) = &settings {
-                            w.set_status(
-                                "Lookup cache clear timed out. Final state is pending; restart before lookup.",
-                            );
-                        }
+                        settings_ipc.send(&DaemonToClient::Ack {
+                            ok: false,
+                            message: "Lookup cache clear timed out. Final state is pending; restart before lookup.".to_string(),
+                        });
                     }
                 }
             }
@@ -2754,18 +1499,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         }
                         disarm_for_selection(&popup, &mut pointer_buttons);
                         if let Some(rect) = region_selection.run() {
-                            join_save(&mut save_job);
-                            while let Ok(result) = save_rx.try_recv() {
-                                finish_save(
-                                    settings.as_mut(),
-                                    &mut settings_form,
-                                    &dicts,
-                                    &mut pending_apply_save,
-                                    result,
-                                    config_path,
-                                    save_sequence,
-                                );
-                            }
                             let previous = cfg.clone();
                             let previous_dicts = dicts.clone();
                             let mut save_failed = false;
@@ -2775,16 +1508,12 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                                 rect,
                                 |error| {
                                     save_failed = true;
-                                    if let Some(window) = &settings {
-                                        window.set_status(&format!(
-                                            "Could not save the static region: {error:#}"
-                                        ));
-                                    }
                                     eprintln!("chibipop: saving static region failed: {error:#}");
                                 },
                             );
                             if let Some(updated) = updated {
                                 install_runtime_catalog!(updated, previous, previous_dicts);
+                                settings_ipc.send(&DaemonToClient::ConfigUpdated);
                             }
                             let selected = derive_session(&session);
                             if save_failed {
@@ -3036,276 +1765,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             }
 
 
-            if let Some(ed) = &css_editor {
-                if let Some(crate::ui::editor::EditorOutcome::Applied) = ed.take_outcome() {
-                    if let Some(view) = controller.popup() {
-                        let live = derive_session(view.session);
-                        let theme = theme_from_config(&live.popup);
-                        let selection = if live.anki_enabled { controller.selection() } else { None };
-                        let scroll = view.scroll;
-                        let painted = renderer.paint(
-                            SceneInputs {
-                                presentation: view.presentation,
-                                theme: &theme,
-                                show_back: view.show_back,
-                                side_panel: live.side_panel,
-                                render: live.popup.render_settings(),
-                                selection,
-                            },
-                            scroll,
-                        );
-                        // The view borrow ends here. A drag resolves the
-                        // pointer against the repainted scene.
-                        if painted.is_ok() && pointer_buttons != 0 {
-                            if let Some(local) = last_pointer {
-                                let text = popup_text_hit(&mut renderer, local, scroll);
-                                if text != last_pointer_text {
-                                    last_pointer_text = text;
-                                    drive!(Event::PointerMoved { local, text });
-                                }
-                            }
-                        }
-                    }
-                }
-                if !ed.is_visible() {
-                    css_editor = None;
-                }
-            }
-
-            if let Some(w) = settings.as_mut() {
-                if edit.is_some() {
-                    match edit_close_action(
-                        w.take_outcome(),
-                        cfg.application.background_on_close,
-                        &mut quit_requested,
-                    ) {
-                        EditCloseAction::HideWindow => {
-                            remember_settings_position(w);
-                            w.hide();
-                        }
-                        EditCloseAction::Continue => {}
-                    }
-                    let done = edit.as_ref().and_then(|f| pump_edit(&f.rx, w));
-                    if let Some(done) = done {
-                        edit = None;
-                        match done {
-                            Err(e) => {
-                                edit_cfg = None;
-                                refuse_apply(w, &e);
-                            }
-                            Ok(report) => {
-                                let report = *report;
-                                let partial_failure = !report.failed.is_empty();
-                                let status = edit_status(&report);
-                                let mut edited = edit_cfg
-                                    .take()
-                                    .unwrap_or_else(|| settings_form.clone());
-                                let prepared = (|| {
-                                    let latest = crate::config::load_or_create(config_path)?;
-                                    let applied = settings::apply_to(&edited, &latest);
-                                    applied.config.resolve(&applied.profile_id)?;
-                                    applied.config.hotkey_warning(crate::config::Platform::Windows)?;
-                                    Ok::<_, anyhow::Error>(applied)
-                                })();
-                                let applied = match prepared {
-                                    Ok(applied) => applied,
-                                    Err(error) => {
-                                        dicts = report.dicts;
-                                        settings_form = edited;
-                                        drive!(Event::SharedResourcesReloaded {
-                                            cfg: Box::new(controller_config(&live)),
-                                            session: default_session.clone(),
-                                        });
-                                        refuse_apply(w, &error);
-                                        continue;
-                                    }
-                                };
-                                edited.staged_adds.retain(|add| {
-                                    !report.added.iter().any(|(name, _)| name == &add.name)
-                                        && !report.freq_added.contains(&add.name)
-                                });
-                                edited.staged_removes.retain(|name| {
-                                    !report.removed.contains(name)
-                                        && !report.freq_removed.contains(name)
-                                });
-                                let previous = cfg.clone();
-                                let previous_dicts = dicts.clone();
-                                dicts = report.dicts;
-                                let updated = applied.config.clone();
-                                settings_form = edited;
-                                w.replace_form(&settings_form)?;
-                                install_runtime_catalog!(updated, previous, previous_dicts);
-                                pending_apply_save = Some(PendingApplySave {
-                                    generation: apply_generation,
-                                    partial_failure,
-                                    applied: Some(applied),
-                                });
-                                save_in_background(
-                                    &mut save_job,
-                                    cfg.clone(),
-                                    config_path.to_path_buf(),
-                                    save_tx.clone(),
-                                    main_tid,
-                                    Some(apply_generation),
-                                    &mut save_sequence,
-                                );
-                                w.set_status(&status);
-                            }
-                        }
-                    }
-                } else {
-                    let outcome = if std::mem::take(&mut pending_auto_apply) {
-                        Some(SettingsOutcome::Apply)
-                    } else {
-                        w.take_outcome()
-                    };
-                    match outcome {
-                        // Keep the tray and hide only the settings window.
-                        Some(SettingsOutcome::Cancel) => {
-                            pending_apply_save = None;
-                            remember_settings_position(w);
-                            settings = None;
-                        }
-                        Some(SettingsOutcome::Close) if cfg.application.background_on_close => {
-                            remember_settings_position(w);
-                            w.hide();
-                        }
-                        Some(SettingsOutcome::Close) => drive!(Event::Quit),
-                        // The main thread handles this event directly.
-                        Some(SettingsOutcome::Quit) => drive!(Event::Quit),
-                        Some(SettingsOutcome::Apply) => {
-                            let t0 = std::time::Instant::now();
-                            let edited = w.read(&settings_form);
-                            let latest = match crate::config::load_or_create(config_path) {
-                                Ok(latest) => latest,
-                                Err(error) => {
-                                    refuse_apply(w, &error);
-                                    continue;
-                                }
-                            };
-                            let applied = settings::apply_to(&edited, &latest);
-                            let resolved = match applied.config.resolved(Some(&applied.profile_id)) {
-                                Ok(resolved) => resolved,
-                                Err(error) => {
-                                    refuse_apply(w, &error);
-                                    continue;
-                                }
-                            };
-                            if let Err(error) = applied.config
-                                .hotkey_warning(crate::config::Platform::Windows)
-                            {
-                                refuse_apply(w, &error);
-                                continue;
-                            }
-                            apply_generation = apply_generation.wrapping_add(1);
-                            begin_apply(w);
-                            if edited.has_staged() {
-                                match LibraryLock::acquire(&library) {
-                                    Err(e) => refuse_apply(w, &e),
-                                    Ok(lock) => {
-                                        begin_apply(w);
-                                        edit_cfg = Some(edited.clone());
-                                        let (etx, erx) = mpsc::channel::<EditMsg>();
-                                        edit = Some(EditFlight {
-                                            rx: erx,
-                                            _lock: lock,
-                                        });
-                                        let db = db_path.clone();
-                                        let dir = library.clone();
-                                        thread::spawn(move || {
-                                            let done = apply_edits_with_frequencies(
-                                                &db, &dir, &edited, &etx,
-                                            );
-                                            let _ = etx.send(EditMsg::Done(done));
-                                        });
-                                        let ms = t0.elapsed().as_millis();
-                                        if ms > APPLY_BUDGET_MS {
-                                            eprintln!(
-                                                "chibipop: Apply took {ms} ms \
-                                                 (budget {APPLY_BUDGET_MS})"
-                                            );
-                                        }
-                                    }
-                                }
-                            } else {
-                                let updated = applied.config.clone();
-                                let work = settings::dictionary_work(&latest, &updated);
-                                let clamped = settings::clamp_notice(&edited, &resolved);
-                                let previous = cfg.clone();
-                                let previous_dicts = dicts.clone();
-                                settings_form = edited;
-                                install_runtime_catalog!(updated, previous, previous_dicts);
-                                pending_apply_save = Some(PendingApplySave {
-                                    generation: apply_generation,
-                                    partial_failure: false,
-                                    applied: Some(applied),
-                                });
-                                save_in_background(
-                                    &mut save_job,
-                                    cfg.clone(),
-                                    config_path.to_path_buf(),
-                                    save_tx.clone(),
-                                    main_tid,
-                                    Some(apply_generation),
-                                    &mut save_sequence,
-                                );
-                                let mut status_parts = Vec::new();
-                                if let Some(notice) = &clamped {
-                                    status_parts.push(notice.clone());
-                                }
-                                // A strategy, order, or checkbox change updates stored frequency ranks.
-                                if work == settings::DictionaryWork::Reindex {
-                                    w.set_busy(true);
-                                    let done = reindex_ranks(&db_path, &cfg, w);
-                                    status_parts.push(match done {
-                                        Ok(rows) => format!("Reranked {rows} term rows."),
-                                        Err(error) => {
-                                            if let Some(pending) = &mut pending_apply_save {
-                                                pending.partial_failure = true;
-                                            }
-                                            eprintln!("chibipop: reranking failed: {error:#}");
-                                            format!("Frequency rankings not updated: {error}")
-                                        }
-                                    });
-                                }
-                                if cfg.debug.show_engine_log {
-                                    status_parts.push(engine_status_line(&ocr_monitor.snapshot()));
-                                }
-                                if cfg.debug.show_adapter_log {
-                                    status_parts.push(adapter_status_line(&ocr_monitor.snapshot()));
-                                }
-                                w.set_status(&status_parts.join("\r\n"));
-                                sync_runtime_status(Some(&*w), &ocr_monitor, live.anki_enabled, &mut shown_runtime);
-                                if w.restart_required() {
-                                    join_save(&mut save_job);
-                                    match start_run(config_path, &db_path) {
-                                        Ok(()) => {
-                                            remember_settings_position(w);
-                                            drive!(Event::Quit);
-                                        }
-                                        Err(e) => {
-                                            w.set_status(&format!("Restart failed: {e:#}"));
-                                            eprintln!("chibipop: restart failed: {e:#}");
-                                        }
-                                    }
-                                }
-                                let ms = t0.elapsed().as_millis();
-                                if ms > APPLY_BUDGET_MS {
-                                    eprintln!(
-                                        "chibipop: Apply took {ms} ms (budget {APPLY_BUDGET_MS})"
-                                    );
-                                }
-                            }
-                        }
-                        None => {}
-                    }
-                }
-            }
-
-            if quit_when_idle(None, edit.is_some(), &mut quit_requested) {
-                drive!(Event::Quit);
-            }
-
             let cursor = Hooks::take_pending().unwrap_or_else(|| {
                 let pos = cursor_now();
                 if Hooks::poll_gate(pos) {
@@ -3374,51 +1833,130 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 });
             }
         } else if msg.message == WM_APP_SETTINGS {
-            while let Ok(status) = settings_rx.try_recv() {
-                if let Some(w) = &settings {
-                    if status.matches(detect_gen) {
-                        w.set_status(&status.text);
-                        if status.restart_required {
-                            w.set_restart_required(true);
+            while let Some(ipc_msg) = settings_ipc.try_recv() {
+                match ipc_msg {
+                    ClientToDaemon::Hello => {
+                        shown_runtime = None;
+                        sync_runtime_status(
+                            &settings_ipc,
+                            &ocr_monitor,
+                            live.anki_enabled,
+                            &mut shown_runtime,
+                        );
+                        last_log_rev = 0;
+                        last_log_text.clear();
+                        sync_logs(&settings_ipc, &mut last_log_rev, &mut last_log_text);
+                    }
+                    ClientToDaemon::ReloadConfig => {
+                        let previous = cfg.clone();
+                        let previous_dicts = dicts.clone();
+                        if let Ok(updated) = crate::config::load_or_create(config_path) {
+                            install_runtime_catalog!(updated, previous, previous_dicts);
+                            sync_runtime_status(
+                                &settings_ipc,
+                                &ocr_monitor,
+                                live.anki_enabled,
+                                &mut shown_runtime,
+                            );
                         }
-                        if let Some(ev) = status.meikiocr_install {
-                            match ev {
-                                MeikiocrInstallEvent::Progress(msg) => {
-                                    w.set_meikiocr_installing(true, &msg);
+                    }
+                    ClientToDaemon::ReloadDictionary => {
+                        let previous = cfg.clone();
+                        let previous_dicts = dicts.clone();
+                        let loaded = (|| {
+                            let new_dicts = SqliteDictionary::open(&db_path)?.dicts()?;
+                            let updated = crate::config::load_or_create(config_path)?;
+                            Ok::<_, anyhow::Error>((new_dicts, updated))
+                        })();
+                        if let Ok((new_dicts, updated)) = loaded {
+                            dicts = new_dicts;
+                            let _ = renderer.replace_lookup_cache(&db_path);
+                            for search in &mut search_windows {
+                                search.clear_lookup_cache();
+                            }
+                            install_runtime_catalog!(updated, previous, previous_dicts);
+                            sync_runtime_status(
+                                &settings_ipc,
+                                &ocr_monitor,
+                                live.anki_enabled,
+                                &mut shown_runtime,
+                            );
+                        }
+                    }
+                    ClientToDaemon::ClearLookupCache => {
+                        if cache_bust.is_some() {
+                            settings_ipc.send(&DaemonToClient::Ack {
+                                ok: true,
+                                message: "Clearing lookup cache...".to_string(),
+                            });
+                        } else {
+                            if let Some(id) = controller.active_bind_id().map(str::to_string) {
+                                drive!(Event::LookupBindUp { bind_id: id });
+                            }
+                            drive!(Event::DismissRequested);
+                            let (reply_tx, reply_rx) = mpsc::channel();
+                            let sent = worker.trigger().send(Trigger {
+                                kind: TriggerKind::CacheBust(reply_tx),
+                                id: RequestId(0),
+                            });
+                            match sent {
+                                Ok(()) => {
+                                    cache_bust = Some(PendingCacheBust {
+                                        rx: reply_rx,
+                                        started: std::time::Instant::now(),
+                                        timeout_reported: false,
+                                    });
                                 }
-                                MeikiocrInstallEvent::Succeeded(msg) => {
-                                    w.set_meikiocr_installing(false, &msg);
-                                    w.auto_enable_meikiocr();
-                                    pending_auto_apply = true;
-                                }
-                                MeikiocrInstallEvent::Failed(msg) => {
-                                    w.set_meikiocr_installing(false, &msg);
+                                Err(_) => {
+                                    settings_ipc.send(&DaemonToClient::Ack {
+                                        ok: false,
+                                        message: "Lookup cache unchanged: Chibipop is not running."
+                                            .to_string(),
+                                    });
                                 }
                             }
                         }
                     }
+                    ClientToDaemon::OpenSearch { mode, profile_id } => {
+                        let search_mode = if mode == "sentence" {
+                            chibipop::search::SearchMode::Sentence
+                        } else {
+                            chibipop::search::SearchMode::Dictionary
+                        };
+                        if let Ok(session) = catalog.session(Some(&profile_id)) {
+                            drive!(Event::DismissRequested);
+                            open_search_window_mode(
+                                &mut search_windows,
+                                &db_path,
+                                rules_path.as_deref(),
+                                session,
+                                config_path,
+                                search_mode,
+                                None,
+                            );
+                            search_focused = crate::ui::search_window::is_foreground();
+                        }
+                    }
+                    ClientToDaemon::RestartApp => {
+                        settings_ipc.shutdown();
+                        crate::diagnostics::shutdown_capture();
+                        match restart_current_exe() {
+                            // SAFETY: Posts WM_QUIT to this thread's loop.
+                            Ok(()) => unsafe { PostQuitMessage(0) },
+                            Err(e) => eprintln!("chibipop: restart failed: {e:#}"),
+                        }
+                    }
+                    ClientToDaemon::QuitApp => {
+                        drive!(Event::Quit);
+                    }
                 }
             }
-            sync_runtime_status(settings.as_ref(), &ocr_monitor, live.anki_enabled, &mut shown_runtime);
-        } else if msg.message == WM_APP_ANKI_DETECT {
-            while let Ok(result) = detect_rx.try_recv() {
-                if let Some(w) = &settings {
-                    apply_anki_detect(w, detect_gen, result);
-                }
-            }
-            sync_runtime_status(settings.as_ref(), &ocr_monitor, live.anki_enabled, &mut shown_runtime);
-        } else if msg.message == WM_APP_SAVED {
-            while let Ok(result) = save_rx.try_recv() {
-                finish_save(
-                    settings.as_mut(),
-                    &mut settings_form,
-                    &dicts,
-                    &mut pending_apply_save,
-                    result,
-                    config_path,
-                    save_sequence,
-                );
-            }
+            sync_runtime_status(
+                &settings_ipc,
+                &ocr_monitor,
+                live.anki_enabled,
+                &mut shown_runtime,
+            );
         } else if msg.message == WM_APP_SCREENSHOT_DONE {
             while let Ok(result) = screenshot_done_rx.try_recv() {
                 match &result.result.filed {
@@ -3475,86 +2013,50 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     );
                 }
                 TrayCommand::SetDefaultProfile(id) => {
-                    join_save(&mut save_job);
-                    while let Ok(result) = save_rx.try_recv() {
-                        finish_save(
-                            settings.as_mut(),
-                            &mut settings_form,
-                            &dicts,
-                            &mut pending_apply_save,
-                            result,
-                            config_path,
-                            save_sequence,
-                        );
-                    }
                     let previous = cfg.clone();
                     let previous_dicts = dicts.clone();
                     match persist_default_profile(config_path, &id) {
                         Ok(Some(latest)) => {
                             install_runtime_catalog!(latest, previous, previous_dicts);
+                            settings_ipc.send(&DaemonToClient::ConfigUpdated);
                         }
                         Ok(None) => {
                             eprintln!("chibipop: default profile no longer exists");
                         }
                         Err(error) => {
-                            if let Some(window) = &settings {
-                                window.set_status(&format!("Could not set default profile: {error}"));
-                            }
                             eprintln!("chibipop: setting default profile failed: {error:#}");
                         }
                     }
                 }
                 TrayCommand::ToggleLookupLog => {
-                    if let Some(w) = &settings {
-                        w.focus_logs_tab();
-                    } else {
-                        let form = form_with_library(&cfg, &dicts, &library);
-                        let stale = settings::stale_order_entries(&cfg, &dicts);
-                        match SettingsWindow::open(&form, &stale, ApplyMode::Live) {
-                            Err(e) => eprintln!("chibipop: opening settings failed: {e:#}"),
-                            Ok(w) => {
-                                notice_drift(&w, &library, &db_path);
-                                w.focus_logs_tab();
-                                settings_form = form;
-                                settings = Some(w);
-                                sync_runtime_status(
-                                    settings.as_ref(),
-                                    &ocr_monitor,
-                                    live.anki_enabled,
-                                    &mut shown_runtime,
-                                );
-                            }
-                        }
+                    if settings_child.is_running() && settings_ipc.is_connected() {
+                        settings_ipc.send(&DaemonToClient::ShowWindow {
+                            tab: Some("logs".to_string()),
+                        });
+                    } else if let Err(e) = settings_child.ensure_running(
+                        config_path,
+                        &db_path,
+                        settings_ipc.pipe_name(),
+                        Some("logs"),
+                    ) {
+                        eprintln!("chibipop: opening settings logs failed: {e:#}");
                     }
                 }
                 TrayCommand::OpenSettings => drive!(Event::TrayAction(TrayAction::OpenSettings)),
                 TrayCommand::Quit => {
-                    if quit_when_idle(Some(SettingsOutcome::Quit), edit.is_some(), &mut quit_requested) {
-                        drive!(Event::TrayAction(TrayAction::Quit));
-                    }
+                    drive!(Event::TrayAction(TrayAction::Quit));
                 }
             }
             if std::mem::take(&mut want_settings) {
-                if let Some(w) = &settings {
-                    w.focus();
-                } else {
-                    let form = form_with_library(&cfg, &dicts, &library);
-                    let stale = settings::stale_order_entries(&cfg, &dicts);
-                    match SettingsWindow::open(&form, &stale, ApplyMode::Live) {
-                        // A settings-window failure is never fatal.
-                        Err(e) => eprintln!("chibipop: opening settings failed: {e:#}"),
-                        Ok(w) => {
-                            notice_drift(&w, &library, &db_path);
-                            settings_form = form;
-                            settings = Some(w);
-                            sync_runtime_status(
-                                settings.as_ref(),
-                                &ocr_monitor,
-                                live.anki_enabled,
-                                &mut shown_runtime,
-                            );
-                        }
-                    }
+                if settings_child.is_running() && settings_ipc.is_connected() {
+                    settings_ipc.send(&DaemonToClient::ShowWindow { tab: None });
+                } else if let Err(e) = settings_child.ensure_running(
+                    config_path,
+                    &db_path,
+                    settings_ipc.pipe_name(),
+                    None,
+                ) {
+                    eprintln!("chibipop: opening settings failed: {e:#}");
                 }
             }
         } else {
@@ -3579,29 +2081,12 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 &screenshot,
             ) {
                 Ok(Some(target)) => {
-                    join_save(&mut save_job);
-                    while let Ok(result) = save_rx.try_recv() {
-                        finish_save(
-                            settings.as_mut(),
-                            &mut settings_form,
-                            &dicts,
-                            &mut pending_apply_save,
-                            result,
-                            config_path,
-                            save_sequence,
-                        );
-                    }
                     let previous = cfg.clone();
                     let previous_dicts = dicts.clone();
                     match persist_screenshot_target(&pending.session, &target, config_path) {
                         Ok(Some(updated)) => {
                             install_runtime_catalog!(updated, previous, previous_dicts);
-                            if settings_form.profile_id == pending.session.id() {
-                                let selected = cfg.resolved(Some(&settings_form.profile_id))?;
-                                if let Some(window) = &settings {
-                                    window.refresh_screenshot_targets(&selected.actions.screenshot);
-                                }
-                            }
+                            settings_ipc.send(&DaemonToClient::ConfigUpdated);
                         }
                         Ok(None) => {}
                         Err(error) => {
@@ -3620,9 +2105,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     if crate::action::selection::take_window_miss() {
                         let msg = "No visible application window matched the clicked point; try holding Alt to drag a region.";
                         eprintln!("chibipop: {msg}");
-                        if let Some(w) = &settings {
-                            w.set_status(msg);
-                        }
                     }
                     None
                 }
@@ -3743,15 +2225,8 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     drop(hooks.take());
     // Disable capture-guard acks before shutdown can block.
     capture_guard_active.store(false, Ordering::SeqCst);
-    // Wait for the save before `exit(0)`. Otherwise, the process can stop mid-write.
-    join_save(&mut save_job);
-    while let Ok(result) = save_rx.try_recv() {
-        finish_save(None, &mut settings_form, &dicts, &mut pending_apply_save, result, config_path, save_sequence);
-    }
+    settings_ipc.shutdown();
     crate::diagnostics::shutdown_capture();
-    if let Some(w) = &settings {
-        remember_settings_position(w);
-    }
     std::process::exit(0)
 }
 
@@ -4032,23 +2507,6 @@ fn handle_screenshot_save(
     }
 }
 
-/// Starts the popup process again with this argv.
-fn start_run(config_path: &Path, dict_path: &Path) -> Result<()> {
-    if !crate::diagnostics::shutdown_capture() {
-        bail!("could not restore output streams before restarting");
-    }
-    let exe = std::env::current_exe().context("locating this executable")?;
-    // Pass the configured paths explicitly. They can differ from the defaults.
-    std::process::Command::new(exe)
-        .arg("run")
-        .arg("--config")
-        .arg(config_path)
-        .arg("--dict")
-        .arg(dict_path)
-        .spawn()
-        .context("starting chibipop")?;
-    Ok(())
-}
 
 /// Returns the live cursor position instead of the gated point.
 fn cursor_now() -> PhysPoint {
@@ -5058,28 +3516,6 @@ fn open_search_window_mode(
     }
 }
 
-/// Saves the config while the pump stays responsive.
-fn save_in_background(
-    prev: &mut Option<thread::JoinHandle<()>>,
-    cfg: Config,
-    path: PathBuf,
-    tx: mpsc::Sender<SaveResult>,
-    main_tid: u32,
-    generation: Option<u64>,
-    sequence: &mut u64,
-) {
-    join_save(prev);
-    *sequence = sequence.wrapping_add(1);
-    let sequence = *sequence;
-    *prev = Some(thread::spawn(move || {
-        let _ = tx.send(SaveResult { sequence, generation, result: cfg.save(&path) });
-        // SAFETY: This call wakes the main loop.
-        unsafe {
-            let _ = PostThreadMessageW(main_tid, WM_APP_SAVED, WPARAM(0), LPARAM(0));
-        }
-    }));
-}
-
 /// Saves one runtime target to the latest saved profile.
 fn update_profile_settings(
     config_path: &Path,
@@ -5170,12 +3606,6 @@ fn persist_screenshot_target(
         _ => Ok(None),
     }
 }
-/// Joins a completed save without blocking the message pump.
-fn join_save_if_finished(job: &mut Option<thread::JoinHandle<()>>) {
-    if job.as_ref().is_some_and(|handle| handle.is_finished()) {
-        join_save(job);
-    }
-}
 
 /// Loads, validates, and saves the selected default profile.
 fn persist_default_profile(config_path: &Path, id: &str) -> Result<Option<Config>> {
@@ -5191,12 +3621,6 @@ fn persist_default_profile(config_path: &Path, id: &str) -> Result<Option<Config
 }
 
 
-/// Joins the previous save before a new save starts.
-fn join_save(job: &mut Option<thread::JoinHandle<()>>) {
-    if let Some(h) = job.take() {
-        let _ = h.join();
-    }
-}
 
 /// Returns a replacement language when the configured language is unavailable.
 fn startup_language(
@@ -5221,23 +3645,6 @@ mod tests {
     fn open_test_editor() -> Result<crate::ui::editor::CssEditor> {
         let path = std::env::temp_dir().join("chibipop-css-editor-test.css");
         crate::ui::editor::CssEditor::open(&path, "dark", "Segoe UI")
-    }
-
-    #[test]
-    fn css_editor_second_open_keeps_the_open_window() -> Result<()> {
-        let _native = NATIVE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut slot = None;
-        open_css_editor(&mut slot, open_test_editor)?;
-        let first = slot.as_ref().map(|editor| editor.hwnd());
-        assert!(first.is_some());
-        let mut second_ran = false;
-        open_css_editor(&mut slot, || {
-            second_ran = true;
-            open_test_editor()
-        })?;
-        assert!(!second_ran);
-        assert_eq!(slot.as_ref().map(|editor| editor.hwnd()), first);
-        Ok(())
     }
 
     #[test]
@@ -5752,29 +4159,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_matching_successful_save_marks_the_apply_complete() {
-        let mut pending = Some(PendingApplySave { generation: 2, partial_failure: false, applied: None });
-        for generation in [None, Some(1)] {
-            assert_eq!(None, saved_apply_state(&mut pending, &SaveResult { sequence: 0, generation, result: Ok(()) }));
-            assert!(pending.is_some());
-        }
-        assert_eq!(Some(ApplyState::Applied), saved_apply_state(&mut pending,
-            &SaveResult { sequence: 0, generation: Some(2), result: Ok(()) }));
-        assert_eq!(None, saved_apply_state(&mut pending,
-            &SaveResult { sequence: 0, generation: Some(2), result: Err(anyhow!("late failure")) }));
-    }
-
-    #[test]
-    fn failed_save_or_partial_dictionary_apply_is_never_successful() {
-        for partial_failure in [false, true] {
-            let mut pending = Some(PendingApplySave { generation: 9, partial_failure, applied: None });
-            let result = if partial_failure { Ok(()) } else { Err(anyhow!("disk full")) };
-            assert_eq!(Some(ApplyState::Failed), saved_apply_state(&mut pending,
-                &SaveResult { sequence: 0, generation: Some(9), result }));
-        }
-    }
-
-    #[test]
     fn failed_default_profile_save_keeps_the_saved_default() {
         let (dir, _scratch) = edit_scratch("default_profile_save_failure");
         let path = dir.join("config.toml");
@@ -5798,41 +4182,6 @@ mod tests {
             saved_default,
             crate::config::load_or_create(&path).unwrap().default_profile
         );
-    }
-
-    #[test]
-    fn explicit_quit_during_a_write_is_remembered_and_exits_after_completion() {
-        let _native = NATIVE.lock().unwrap_or_else(|error| error.into_inner());
-        let form = settings::from_config(&Config::default(), &[]);
-        let window = SettingsWindow::open(&form, &[], ApplyMode::Live).unwrap();
-        window.set_busy(true);
-        unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-                window.hwnd(),
-                windows::Win32::UI::WindowsAndMessaging::WM_COMMAND,
-                Some(WPARAM(116)),
-                None,
-            );
-        }
-        let mut pending = false;
-        assert!(!quit_when_idle(window.take_outcome(), true, &mut pending));
-        assert!(!quit_when_idle(None, true, &mut pending));
-        assert!(quit_when_idle(None, false, &mut pending));
-        assert!(!quit_when_idle(None, false, &mut pending));
-        assert!(!quit_when_idle(Some(SettingsOutcome::Cancel), false, &mut pending));
-    }
-
-
-    #[test]
-    fn a_newer_snapshot_completes_an_apply_instead_of_its_superseded_save() {
-        let mut form = settings::from_config(&Config::default(), &[]);
-        let mut pending = Some(PendingApplySave { generation: 7, partial_failure: false, applied: None });
-        finish_save(None, &mut form, &[], &mut pending,
-            SaveResult { sequence: 1, generation: Some(7), result: Err(anyhow!("superseded")) }, Path::new("unused.toml"), 2);
-        assert!(pending.is_some());
-        finish_save(None, &mut form, &[], &mut pending,
-            SaveResult { sequence: 2, generation: Some(7), result: Ok(()) }, Path::new("unused.toml"), 2);
-        assert!(pending.is_none());
     }
 
     /// This test covers the main Apply path.

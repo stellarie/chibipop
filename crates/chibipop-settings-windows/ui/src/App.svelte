@@ -1,0 +1,532 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    applySettings,
+    clearLookupCache,
+    dictionaryStageAdd,
+    dictionaryStageRemove,
+    getInitialState,
+    installMeikiocr,
+    onExternalConfigUpdated,
+    onLogUpdate,
+    onMeikiocrProgress,
+    onProgress,
+    onRuntimeStatus,
+    onSelectTab,
+    openSearch,
+    pickDictionaryArchives,
+    profileAction,
+    quitApp,
+    reloadFromDisk,
+    setShowAdvanced,
+  } from './lib/api';
+  import { TABS } from './lib/layout';
+  import type {
+    Bind,
+    DictionaryItemDto,
+    DraftUpdateDto,
+    FieldMapping,
+    MeikiocrProgressEvent,
+    ProfileActionDto,
+    RankingStrategy,
+    SettingsStateDto,
+    TabId,
+  } from './lib/types';
+
+  import CssEditorModal from './lib/components/CssEditorModal.svelte';
+  import FooterBar from './lib/components/FooterBar.svelte';
+  import SetupBanners from './lib/components/SetupBanners.svelte';
+
+  import AnkiTab from './lib/tabs/AnkiTab.svelte';
+  import DebugTab from './lib/tabs/DebugTab.svelte';
+  import DictionariesTab from './lib/tabs/DictionariesTab.svelte';
+  import ExtensionsTab from './lib/tabs/ExtensionsTab.svelte';
+  import GeneralTab from './lib/tabs/GeneralTab.svelte';
+  import LogsTab from './lib/tabs/LogsTab.svelte';
+  import OcrTab from './lib/tabs/OcrTab.svelte';
+  import PopupTab from './lib/tabs/PopupTab.svelte';
+  import ProfilesTab from './lib/tabs/ProfilesTab.svelte';
+  import ShortcutsTab from './lib/tabs/ShortcutsTab.svelte';
+
+  const MAX_LOG_CHARS = 120_000;
+
+  let state = $state<SettingsStateDto | null>(null);
+  let activeTab = $state<TabId>('popup');
+  let dirty = $state(false);
+  let busy = $state(false);
+  let progressStatus = $state('');
+  let statusText = $state('');
+  let statusIsError = $state(false);
+  let cssModalOpen = $state(false);
+  let screenshotResetTargets = $state(false);
+  let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
+  let loadError = $state<string | null>(null);
+
+  let visibleTabs = $derived(
+    TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
+  );
+
+  let activeProfile = $derived(
+    state?.profiles.find((p) => p.id === state?.profile_id) ?? null,
+  );
+
+  function setStatus(text: string, isError = false) {
+    statusText = text;
+    statusIsError = isError;
+  }
+
+  function buildDraft(): DraftUpdateDto {
+    if (!state) {
+      throw new Error('Settings state not loaded');
+    }
+    return {
+      cfg: state.cfg,
+      binds: state.binds,
+      terms: state.terms,
+      frequency: state.frequency,
+      pitch: state.pitch,
+      field_map: state.field_map,
+      background_on_close: state.cfg.application['background-on-close'],
+      screenshot_reset_targets: screenshotResetTargets,
+    };
+  }
+
+  function applyState(next: SettingsStateDto, preserveTab = true) {
+    state = next;
+    screenshotResetTargets = false;
+    if (!preserveTab && next.initial_tab) {
+      const match = TABS.find((t) => t.id === next.initial_tab);
+      if (match) activeTab = match.id;
+    }
+  }
+
+  async function refreshState(preserveTab = true) {
+    try {
+      const next = await getInitialState();
+      applyState(next, preserveTab);
+      loadError = null;
+    } catch (err) {
+      loadError = String(err);
+    }
+  }
+
+  onMount(() => {
+    const unlisteners: (() => void)[] = [];
+
+    refreshState(false);
+
+    Promise.all([
+      onRuntimeStatus((rs) => {
+        if (state) state.runtime_status = rs;
+      }),
+      onLogUpdate((ev) => {
+        if (!state) return;
+        const combined = ev.snapshot ? ev.text : `${state.logs}${ev.text}`;
+        state.logs =
+          combined.length > MAX_LOG_CHARS
+            ? combined.slice(combined.length - MAX_LOG_CHARS)
+            : combined;
+      }),
+      onProgress((ev) => {
+        busy = ev.busy;
+        progressStatus = ev.status;
+        if (ev.status) setStatus(ev.status, false);
+      }),
+      onMeikiocrProgress((ev) => {
+        meikiocrProgress = ev;
+        if (ev.step) setStatus(ev.step, ev.succeeded === false);
+      }),
+      onSelectTab((tab) => {
+        const match = TABS.find((t) => t.id === tab);
+        if (match) {
+          if (match.advancedOnly && state && !state.show_advanced) {
+            state.show_advanced = true;
+          }
+          activeTab = match.id;
+        }
+      }),
+      onExternalConfigUpdated(() => {
+        if (!dirty) {
+          reloadFromDisk()
+            .then((next) => {
+              applyState(next, true);
+              loadError = null;
+            })
+            .catch((err) => {
+              loadError = String(err);
+            });
+        }
+      }),
+    ]).then((fns) => {
+      unlisteners.push(...fns);
+    });
+
+    return () => {
+      for (const fn of unlisteners) fn();
+    };
+  });
+
+  async function handleApply() {
+    if (!state) return;
+    busy = true;
+    setStatus('Applying settings...', false);
+    try {
+      const res = await applySettings(buildDraft());
+      applyState(res.state, true);
+      dirty = false;
+      const warnSuffix = res.warnings.length > 0 ? ` (${res.warnings.join('; ')})` : '';
+      setStatus(`${res.status}${warnSuffix}`, false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      busy = false;
+      progressStatus = '';
+    }
+  }
+
+  async function handleToggleAdvanced(next: boolean) {
+    if (!state) return;
+    state.show_advanced = next;
+    if (!next) {
+      const currentMeta = TABS.find((t) => t.id === activeTab);
+      if (currentMeta?.advancedOnly) {
+        activeTab = 'popup';
+      }
+    }
+    try {
+      await setShowAdvanced(next);
+    } catch (err) {
+      setStatus(String(err), true);
+    }
+  }
+
+  async function handleProfileAction(action: ProfileActionDto) {
+    if (!state) return;
+    busy = true;
+    try {
+      const next = await profileAction(buildDraft(), action);
+      applyState(next, true);
+      if (action.kind !== 'select') {
+        dirty = true;
+        setStatus('Profile updated. Click Apply/Save to persist.', false);
+      } else {
+        setStatus('', false);
+      }
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleAddDictionaries() {
+    if (!state) return;
+    try {
+      const paths = await pickDictionaryArchives();
+      if (!paths || paths.length === 0) return;
+      busy = true;
+      const next = await dictionaryStageAdd(buildDraft(), paths);
+      applyState(next, true);
+      dirty = true;
+      setStatus(`Staged ${paths.length} dictionary archive(s). Click Apply/Save to build.`, false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleRemoveDictionary(name: string) {
+    if (!state) return;
+    busy = true;
+    try {
+      const next = await dictionaryStageRemove(buildDraft(), name);
+      applyState(next, true);
+      dirty = true;
+      setStatus(`Staged removal of "${name}". Click Apply/Save to rebuild.`, false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleOpenSearch(kind: 'dictionary' | 'sentence') {
+    if (!state) return;
+    try {
+      await openSearch(kind, state.profile_id);
+    } catch (err) {
+      setStatus(String(err), true);
+    }
+  }
+
+  function handleTogglePlugin(name: string, enabled: boolean) {
+    if (!state) return;
+    const set = new Set(state.cfg.plugins.enabled);
+    if (enabled) {
+      set.add(name);
+    } else {
+      set.delete(name);
+      if (state.cfg.ocr.engine === name) {
+        state.cfg.ocr.engine = 'builtin';
+      }
+    }
+    state.cfg.plugins.enabled = Array.from(set);
+    state.plugins = state.plugins.map((p) => (p.name === name ? { ...p, enabled } : p));
+    dirty = true;
+  }
+
+  async function handleInstallMeikiocr() {
+    if (!state) return;
+    meikiocrProgress = { installing: true, step: 'Starting meikiocr installation...', succeeded: null };
+    try {
+      const res = await installMeikiocr();
+      state.plugins = res.plugins;
+      meikiocrProgress = { installing: false, step: res.message, succeeded: res.ok };
+      if (res.ok) {
+        handleTogglePlugin('meikiocr', true);
+        state.cfg.ocr.engine = 'meikiocr';
+        dirty = true;
+      }
+      setStatus(res.message, !res.ok);
+    } catch (err) {
+      meikiocrProgress = { installing: false, step: String(err), succeeded: false };
+      setStatus(String(err), true);
+    }
+  }
+
+  async function handleClearCache() {
+    try {
+      const msg = await clearLookupCache();
+      setStatus(msg, false);
+    } catch (err) {
+      setStatus(String(err), true);
+    }
+  }
+
+  async function handleQuit() {
+    try {
+      await quitApp();
+    } catch (err) {
+      setStatus(String(err), true);
+    }
+  }
+
+  function markDirty() {
+    dirty = true;
+  }
+</script>
+
+{#if loadError}
+  <div style="padding:24px;">
+    <div class="banner error">
+      <span>Failed to load Chibipop Settings: {loadError}</span>
+      <button type="button" onclick={() => refreshState(false)}>Retry</button>
+    </div>
+  </div>
+{:else if !state}
+  <div style="padding:24px;color:var(--text-secondary);">Loading Chibipop Settings...</div>
+{:else}
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="app-title">
+        <h1>Chibipop Settings</h1>
+        <span class="mode-badge" class:live={state.mode === 'live'}>
+          {state.mode === 'live' ? 'Live' : 'Standalone'}
+        </span>
+      </div>
+
+      <div class="profile-switcher">
+        <label for="header-profile-select">Profile:</label>
+        <select
+          id="header-profile-select"
+          value={state.profile_id}
+          disabled={busy}
+          onchange={(e) =>
+            handleProfileAction({ kind: 'select', id: (e.currentTarget as HTMLSelectElement).value })}
+        >
+          {#each state.profiles as p}
+            <option value={p.id}>
+              {p.name}{p.id === state.default_profile_id ? ' (Default)' : ''}
+            </option>
+          {/each}
+        </select>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="sidebar" aria-label="Settings sections">
+        {#each visibleTabs as tab (tab.id)}
+          <button
+            type="button"
+            class="nav-item"
+            class:active={activeTab === tab.id}
+            onclick={() => (activeTab = tab.id)}
+          >
+            <span>{tab.label}</span>
+          </button>
+        {/each}
+      </nav>
+
+      <main class="main-pane">
+        <SetupBanners
+          warnings={state.setup_warnings}
+          runtimeStatus={state.runtime_status}
+          onNavigate={(tab) => (activeTab = tab)}
+        />
+
+        <div class="tab-scroll">
+          {#if activeTab === 'popup'}
+            <PopupTab
+              cfg={state.cfg}
+              profiles={state.profiles}
+              installedFonts={state.installed_fonts}
+              overriddenFields={activeProfile?.overridden_fields ?? []}
+              showAdvanced={state.show_advanced}
+              onDirty={markDirty}
+              onOpenCssEditor={() => (cssModalOpen = true)}
+              onResetOverride={(path) => handleProfileAction({ kind: 'reset_override', path })}
+            />
+          {:else if activeTab === 'general'}
+            <GeneralTab
+              backgroundOnClose={state.cfg.application['background-on-close']}
+              version={state.version}
+              repoUrl={state.repo_url}
+              onChangeBackgroundOnClose={(next) => {
+                if (!state) return;
+                state.cfg.application['background-on-close'] = next;
+                dirty = true;
+              }}
+              onStatus={setStatus}
+            />
+          {:else if activeTab === 'shortcuts'}
+            <ShortcutsTab
+              cfg={state.cfg}
+              binds={state.binds}
+              profiles={state.profiles}
+              showAdvanced={state.show_advanced}
+              onDirty={markDirty}
+              onBindsChange={(next: Bind[]) => {
+                if (state) state.binds = next;
+              }}
+            />
+          {:else if activeTab === 'profiles'}
+            <ProfilesTab
+              profiles={state.profiles}
+              profileId={state.profile_id}
+              defaultProfileId={state.default_profile_id}
+              {busy}
+              onProfileAction={handleProfileAction}
+            />
+          {:else if activeTab === 'dictionaries'}
+            <DictionariesTab
+              mode={state.mode}
+              terms={state.terms}
+              frequency={state.frequency}
+              pitch={state.pitch}
+              rankingStrategy={state.cfg.dictionaries.ranking_strategy}
+              stagedAdds={state.staged_adds}
+              stagedRemoves={state.staged_removes}
+              unreadable={state.unreadable}
+              staleEntries={state.stale_entries}
+              driftNotice={state.drift_notice}
+              {busy}
+              {progressStatus}
+              onTermsChange={(next: DictionaryItemDto[]) => {
+                if (state) {
+                  state.terms = next;
+                  dirty = true;
+                }
+              }}
+              onFrequencyChange={(next: DictionaryItemDto[]) => {
+                if (state) {
+                  state.frequency = next;
+                  dirty = true;
+                }
+              }}
+              onPitchChange={(next: DictionaryItemDto[]) => {
+                if (state) {
+                  state.pitch = next;
+                  dirty = true;
+                }
+              }}
+              onRankingChange={(next: RankingStrategy) => {
+                if (state) {
+                  state.cfg.dictionaries.ranking_strategy = next;
+                  dirty = true;
+                }
+              }}
+              onAddDictionaries={handleAddDictionaries}
+              onRemoveDictionary={handleRemoveDictionary}
+              onOpenSearch={handleOpenSearch}
+            />
+          {:else if activeTab === 'text-recognition'}
+            <OcrTab
+              cfg={state.cfg}
+              ocrLanguages={state.ocr_languages}
+              plugins={state.plugins}
+              showAdvanced={state.show_advanced}
+              onDirty={markDirty}
+            />
+          {:else if activeTab === 'anki'}
+            <AnkiTab
+              cfg={state.cfg}
+              fieldMap={state.field_map}
+              fieldSources={state.field_sources}
+              showAdvanced={state.show_advanced}
+              {screenshotResetTargets}
+              onDirty={markDirty}
+              onFieldMapChange={(next: FieldMapping[]) => {
+                if (state) state.field_map = next;
+              }}
+              onResetScreenshotTargets={() => {
+                screenshotResetTargets = true;
+                dirty = true;
+              }}
+              onStatus={setStatus}
+            />
+          {:else if activeTab === 'extensions'}
+            <ExtensionsTab
+              plugins={state.plugins}
+              enabledPlugins={state.cfg.plugins.enabled}
+              {meikiocrProgress}
+              onTogglePlugin={handleTogglePlugin}
+              onInstallMeikiocr={handleInstallMeikiocr}
+            />
+          {:else if activeTab === 'debug'}
+            <DebugTab
+              cfg={state.cfg}
+              mode={state.mode}
+              onDirty={markDirty}
+              onClearCache={handleClearCache}
+            />
+          {:else if activeTab === 'logs'}
+            <LogsTab
+              logs={state.logs}
+              onCopyStatus={(text) => setStatus(text, false)}
+            />
+          {/if}
+        </div>
+      </main>
+    </div>
+
+    <FooterBar
+      mode={state.mode}
+      showAdvanced={state.show_advanced}
+      {dirty}
+      {busy}
+      {statusText}
+      {statusIsError}
+      runtimeStatus={state.runtime_status}
+      onToggleAdvanced={handleToggleAdvanced}
+      onApply={handleApply}
+      onQuit={handleQuit}
+    />
+  </div>
+
+  <CssEditorModal
+    open={cssModalOpen}
+    onClose={() => (cssModalOpen = false)}
+    onSaved={(msg) => setStatus(msg, false)}
+  />
+{/if}

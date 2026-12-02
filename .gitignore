@@ -25,3 +25,7 @@ __pycache__/
 
 # Project memory - local only.
 /MEMORY.md
+
+# Windows Tauri settings UI build artifacts
+/crates/chibipop-settings-windows/ui/node_modules/
+/crates/chibipop-settings-windows/ui/dist/
