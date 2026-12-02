@@ -9,7 +9,7 @@ use std::collections::HashSet;
 const LAYOUT_VERSION: u32 = 1;
 const EMBEDDED_LAYOUT: &str = include_str!("../../assets/settings-layout.toml");
 
-pub(super) const SETTING_INVENTORY: [SettingId; 64] = [
+pub(super) const SETTING_INVENTORY: [SettingId; 66] = [
     SettingId::LookupMode,
     SettingId::SelectedTextSentenceSearch,
     SettingId::OpenDictionarySearch,
@@ -30,6 +30,7 @@ pub(super) const SETTING_INVENTORY: [SettingId; 64] = [
     SettingId::PopupEdgeAutoscroll,
     SettingId::PopupSidePanel,
     SettingId::PopupHideOnCursorExit,
+    SettingId::PopupKeepOnHoldRelease,
     SettingId::PopupCaptureExclusion,
     SettingId::PopupLayout,
     SettingId::PopupDictionaryStyling,
@@ -62,6 +63,7 @@ pub(super) const SETTING_INVENTORY: [SettingId; 64] = [
     SettingId::AnkiModel,
     SettingId::AnkiRefresh,
     SettingId::AnkiIncludeScreenshot,
+    SettingId::AnkiEditBeforeAdd,
     SettingId::ScreenshotTargets,
     SettingId::AnkiIncludeDictionaryName,
     SettingId::AnkiFirstDictionaryOnly,
@@ -183,6 +185,7 @@ pub(super) enum SettingId {
     PopupEdgeAutoscroll,
     PopupSidePanel,
     PopupHideOnCursorExit,
+    PopupKeepOnHoldRelease,
     PopupCaptureExclusion,
     PopupLayout,
     PopupDictionaryStyling,
@@ -215,6 +218,7 @@ pub(super) enum SettingId {
     AnkiModel,
     AnkiRefresh,
     AnkiIncludeScreenshot,
+    AnkiEditBeforeAdd,
     ScreenshotTargets,
     AnkiIncludeDictionaryName,
     AnkiFirstDictionaryOnly,
@@ -416,6 +420,7 @@ mod tests {
             SettingId::PopupFont,
             SettingId::PopupMaxWidth,
             SettingId::PopupMaxHeight,
+            SettingId::PopupKeepOnHoldRelease,
             SettingId::BackgroundOnClose,
             SettingId::AboutInfo,
             SettingId::LookupMode,
@@ -435,6 +440,7 @@ mod tests {
             SettingId::AnkiModel,
             SettingId::AnkiRefresh,
             SettingId::AnkiIncludeScreenshot,
+            SettingId::AnkiEditBeforeAdd,
             SettingId::AnkiSentenceMode,
             SettingId::AnkiStaticOverlay,
             SettingId::AnkiFieldMap,

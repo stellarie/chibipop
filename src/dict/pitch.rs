@@ -155,6 +155,7 @@ pub fn merge_pitch_row(table: &mut PitchTable, row: &Value) {
     let Some(term) = row[0].as_str() else { return };
     let Some(payload) = row[2].as_object() else { return };
     let Some(reading) = payload.get("reading").and_then(|v| v.as_str()) else { return };
+    let reading = if reading.is_empty() { term } else { reading };
     let Some(pitches) = payload.get("pitches").and_then(|v| v.as_array()) else { return };
 
     let found: Vec<Accent> = pitches.iter().filter_map(parse_accent).collect();

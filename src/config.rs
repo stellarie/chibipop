@@ -241,6 +241,8 @@ pub struct PopupConfig {
     /// Off keeps the popup after a cursor miss.
     /// An outside click then hides it.
     pub hide_on_cursor_exit: bool,
+    /// Keeps popup on Hold release when hovered.
+    pub keep_on_hold_release: bool,
 }
 
 impl Default for PopupConfig {
@@ -266,6 +268,7 @@ impl Default for PopupConfig {
             show_part_of_speech: false,
             show_inflections: true,
             hide_on_cursor_exit: true,
+            keep_on_hold_release: false,
         }
     }
 }
@@ -672,7 +675,7 @@ pub struct FieldMapping {
 /// The Windows combo box puts `"(none)"` first. This string means that no
 /// field is mapped. `row_mapping` removes it before a save.
 /// The string is never stored, so it is not a source.
-pub const FIELD_SOURCES: [&str; 8] = [
+pub const FIELD_SOURCES: [&str; 13] = [
     "expression",
     "reading",
     "glossary",
@@ -681,6 +684,11 @@ pub const FIELD_SOURCES: [&str; 8] = [
     "pitch_html",
     "screenshot",
     "sentence",
+    "main_definition",
+    "main_definition_html",
+    "furigana",
+    "pitch_positions",
+    "pitch_categories",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -718,6 +726,8 @@ pub struct AnkiConfig {
     pub selection_separator: SelectionSeparator,
     /// This setting selects the content for a triple-click.
     pub triple_click: TripleClick,
+    /// Opens a field editor before adding a note.
+    pub edit_before_add: bool,
 }
 
 impl Default for AnkiConfig {
@@ -744,6 +754,7 @@ impl Default for AnkiConfig {
             selection_buttons: SelectionButtons::default(),
             selection_separator: SelectionSeparator::default(),
             triple_click: TripleClick::default(),
+            edit_before_add: false,
         }
     }
 }

@@ -273,6 +273,9 @@ const BTN_HEIGHT: i32 = 36;
 /// Store one button click until `take_click` reads and clears it.
 static BTN_CLICKED: AtomicBool = AtomicBool::new(false);
 
+/// Store one right-click until `take_edit_click` clears it.
+static BTN_EDIT_CLICKED: AtomicBool = AtomicBool::new(false);
+
 fn btn_class_name() -> PCWSTR {
     w!("ChibipopBtnClass")
 }
@@ -407,6 +410,11 @@ unsafe extern "system" fn btn_wndproc(
         }
         WM_LBUTTONDOWN => {
             BTN_CLICKED.store(true, Ordering::SeqCst);
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => LRESULT(0),
+        WM_RBUTTONUP => {
+            BTN_EDIT_CLICKED.store(true, Ordering::SeqCst);
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -616,6 +624,11 @@ impl AnkiButton {
     /// Take the stored click and clear it.
     pub fn take_click(&self) -> bool {
         BTN_CLICKED.swap(false, Ordering::SeqCst)
+    }
+
+    /// Take the stored right-click edit trigger.
+    pub fn take_edit_click(&self) -> bool {
+        BTN_EDIT_CLICKED.swap(false, Ordering::SeqCst)
     }
 }
 

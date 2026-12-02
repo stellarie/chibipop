@@ -167,7 +167,7 @@ fn latest(
     Ok(Some(News { tag, asset }))
 }
 
-/// Downloads and replaces the executable. Windows only. See the module note.
+/// Downloads and replaces the release files. Windows only.
 #[cfg(windows)]
 pub fn download_and_replace(release: &Release) -> Result<()> {
     const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -175,8 +175,6 @@ pub fn download_and_replace(release: &Release) -> Result<()> {
     let exe = std::env::current_exe().context("locating chibipop.exe")?;
     let dir = exe.parent().context("exe has no parent")?;
     let zip_path = dir.join("chibipop.update.zip");
-    let new_exe = dir.join("chibipop.new.exe");
-    let old_exe = dir.join("chibipop.old");
 
     let resp = ureq::get(&release.asset_url)
         .header("User-Agent", "chibipop")
@@ -193,38 +191,190 @@ pub fn download_and_replace(release: &Release) -> Result<()> {
         .context("writing update zip")?;
     drop(file);
 
-    extract_exe(&zip_path, &new_exe)?;
+    let res = extract_release_zip(&zip_path, dir);
     let _ = std::fs::remove_file(&zip_path);
-
-    std::fs::rename(&exe, &old_exe)
-        .context("renaming current exe to .old")?;
-    if let Err(e) = std::fs::rename(&new_exe, &exe) {
-        let _ = std::fs::rename(&old_exe, &exe);
-        return Err(e).context("replacing exe");
-    }
-
-    Ok(())
+    res
 }
 
-/// Extracts the executable from a zip archive.
+/// Validates one archive path against traversal.
 #[cfg(windows)]
-fn extract_exe(zip_path: &std::path::Path, out: &std::path::Path) -> Result<()> {
+fn parse_zip_components(raw: &str) -> Result<Vec<String>> {
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        anyhow::bail!("unsafe zip entry: {raw}");
+    }
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            anyhow::bail!("unsafe zip entry: {raw}");
+        }
+        parts.push(seg.to_string());
+    }
+    let normalized = parts.join("/");
+    for comp in std::path::Path::new(&normalized).components() {
+        if !matches!(comp, std::path::Component::Normal(_)) {
+            anyhow::bail!("unsafe zip entry: {raw}");
+        }
+    }
+    Ok(parts)
+}
+
+/// True when `rel` is a user-owned path to preserve.
+#[cfg(windows)]
+fn is_preserved_user_path(rel: &std::path::Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    match parts.as_slice() {
+        [f] if matches!(f.as_str(), "config.toml" | "popup.css" | "search.css") => true,
+        [first, ..] if matches!(first.as_str(), "dictionaries" | "screenshots") => true,
+        [a, b, c, ..]
+            if a == "plugins"
+                && b == "meikiocr"
+                && matches!(c.as_str(), ".venv" | "hf-cache") =>
+        {
+            true
+        }
+        [a, b, c] if a == "plugins" && b == "meikiocr" && c == "config.toml" => true,
+        _ => false,
+    }
+}
+
+/// Stages and commits a full release zip archive.
+#[cfg(windows)]
+pub fn extract_release_zip(
+    zip_path: &std::path::Path,
+    install_dir: &std::path::Path,
+) -> Result<()> {
     let file = std::fs::File::open(zip_path)
         .context("opening update zip")?;
     let mut archive = zip::ZipArchive::new(file)
         .context("reading update zip")?;
+
+    let mut entries = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
-        if name.ends_with("chibipop.exe") {
-            let mut out_file = std::fs::File::create(out)
-                .context("creating new exe")?;
-            std::io::copy(&mut entry, &mut out_file)
-                .context("extracting exe")?;
-            return Ok(());
+        let entry = archive.by_index(i)?;
+        let is_dir = entry.is_dir();
+        let parts = parse_zip_components(entry.name())?;
+        if !parts.is_empty() {
+            entries.push((i, is_dir, parts));
         }
     }
-    anyhow::bail!("no chibipop.exe found in the release zip")
+
+    let strip_prefix = entries
+        .first()
+        .map(|(_, _, p)| p[0].as_str())
+        .filter(|first| {
+            entries.iter().all(|(_, _, p)| p[0] == *first)
+                && entries.iter().any(|(_, is_dir, p)| !*is_dir && p.len() >= 2)
+        })
+        .is_some();
+
+    let new_exe = install_dir.join("chibipop.new.exe");
+    let stage_dir = install_dir.join("chibipop.update.stage");
+    let _ = std::fs::remove_file(&new_exe);
+    let _ = std::fs::remove_dir_all(&stage_dir);
+
+    let stage_result = (|| -> Result<Vec<std::path::PathBuf>> {
+        let mut found_exe = false;
+        let mut staged = Vec::new();
+        for (idx, is_dir, parts) in &entries {
+            if *is_dir {
+                continue;
+            }
+            let slice = if strip_prefix { &parts[1..] } else { &parts[..] };
+            if slice.is_empty() {
+                continue;
+            }
+            let mut rel = std::path::PathBuf::new();
+            for seg in slice {
+                rel.push(seg);
+            }
+            let mut entry = archive.by_index(*idx)?;
+            if slice.len() == 1 && slice[0].eq_ignore_ascii_case("chibipop.exe") {
+                let mut out = std::fs::File::create(&new_exe)
+                    .context("creating new exe")?;
+                std::io::copy(&mut entry, &mut out)
+                    .context("extracting exe")?;
+                found_exe = true;
+                continue;
+            }
+            if is_preserved_user_path(&rel) && install_dir.join(&rel).exists() {
+                continue;
+            }
+            let dst = stage_dir.join(&rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating stage dir for {}", rel.display()))?;
+            }
+            let mut out = std::fs::File::create(&dst)
+                .with_context(|| format!("staging {}", rel.display()))?;
+            std::io::copy(&mut entry, &mut out)
+                .with_context(|| format!("extracting {}", rel.display()))?;
+            staged.push(rel);
+        }
+        if !found_exe {
+            anyhow::bail!("no chibipop.exe found in the release zip");
+        }
+        Ok(staged)
+    })();
+
+    let staged = match stage_result {
+        Ok(list) => list,
+        Err(e) => {
+            let _ = std::fs::remove_file(&new_exe);
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
+    };
+
+    let exe = install_dir.join("chibipop.exe");
+    let old_exe = install_dir.join("chibipop.old");
+    if old_exe.exists() {
+        let _ = std::fs::remove_file(&old_exe);
+    }
+    if exe.exists() {
+        std::fs::rename(&exe, &old_exe)
+            .context("renaming current exe to .old")?;
+        if let Err(e) = std::fs::rename(&new_exe, &exe) {
+            let _ = std::fs::rename(&old_exe, &exe);
+            let _ = std::fs::remove_file(&new_exe);
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(e).context("replacing exe");
+        }
+    } else if let Err(e) = std::fs::rename(&new_exe, &exe) {
+        let _ = std::fs::remove_file(&new_exe);
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        return Err(e).context("installing new exe");
+    }
+
+    let move_res = (|| -> Result<()> {
+        for rel in &staged {
+            let src = stage_dir.join(rel);
+            let dst = install_dir.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating dir for {}", rel.display()))?;
+            }
+            if dst.exists() {
+                std::fs::remove_file(&dst)
+                    .with_context(|| format!("removing old {}", rel.display()))?;
+            }
+            std::fs::rename(&src, &dst)
+                .with_context(|| format!("installing {}", rel.display()))?;
+        }
+        Ok(())
+    })();
+
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    move_res
 }
 
 /// Removes a stale `.old` executable.
@@ -309,4 +459,123 @@ mod tests {
         assert!(lin.url.ends_with("chibipop-v0.9.0-linux-x64.tar.gz"), "{}", lin.url);
     }
 
+    #[cfg(windows)]
+    fn write_test_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut w = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in entries {
+            w.start_file(*name, opts).unwrap();
+            w.write_all(body).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[cfg(windows)]
+    fn test_temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("chibipop-update-test-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extract_release_zip_updates_all_release_files() {
+        let root = test_temp_dir("multifile");
+        let install = root.join("install");
+        std::fs::create_dir_all(install.join("data/ipadic")).unwrap();
+        std::fs::create_dir_all(install.join("plugins/meikiocr")).unwrap();
+        std::fs::write(install.join("chibipop.exe"), b"old-exe").unwrap();
+        std::fs::write(install.join("data/ipadic/NOTICE"), b"old-notice").unwrap();
+        std::fs::write(install.join("plugins/meikiocr/adapter.py"), b"old-py").unwrap();
+
+        let zip_path = root.join("release.zip");
+        write_test_zip(
+            &zip_path,
+            &[
+                ("chibipop-v0.9.9-windows-x64/chibipop.exe", b"new-exe"),
+                ("chibipop-v0.9.9-windows-x64/data/ipadic/NOTICE", b"new-notice"),
+                ("chibipop-v0.9.9-windows-x64/plugins/meikiocr/adapter.py", b"new-py"),
+            ],
+        );
+
+        extract_release_zip(&zip_path, &install).unwrap();
+
+        assert_eq!(std::fs::read(install.join("chibipop.exe")).unwrap(), b"new-exe");
+        assert_eq!(std::fs::read(install.join("chibipop.old")).unwrap(), b"old-exe");
+        assert_eq!(
+            std::fs::read(install.join("data/ipadic/NOTICE")).unwrap(),
+            b"new-notice"
+        );
+        assert_eq!(
+            std::fs::read(install.join("plugins/meikiocr/adapter.py")).unwrap(),
+            b"new-py"
+        );
+        assert!(!install.join("chibipop.update.stage").exists());
+        assert!(!install.join("chibipop.new.exe").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extract_release_zip_preserves_existing_user_files() {
+        let root = test_temp_dir("preserve");
+        let install = root.join("install");
+        std::fs::create_dir_all(install.join("plugins/meikiocr")).unwrap();
+        std::fs::write(install.join("chibipop.exe"), b"old-exe").unwrap();
+        std::fs::write(install.join("config.toml"), b"user-config").unwrap();
+        std::fs::write(install.join("plugins/meikiocr/config.toml"), b"user-plugin-cfg")
+            .unwrap();
+
+        let zip_path = root.join("release.zip");
+        write_test_zip(
+            &zip_path,
+            &[
+                ("chibipop-v0.9.9-windows-x64/chibipop.exe", b"new-exe"),
+                ("chibipop-v0.9.9-windows-x64/config.toml", b"default-config"),
+                ("chibipop-v0.9.9-windows-x64/popup.css", b"default-css"),
+                (
+                    "chibipop-v0.9.9-windows-x64/plugins/meikiocr/config.toml",
+                    b"default-plugin-cfg",
+                ),
+            ],
+        );
+
+        extract_release_zip(&zip_path, &install).unwrap();
+
+        assert_eq!(std::fs::read(install.join("config.toml")).unwrap(), b"user-config");
+        assert_eq!(
+            std::fs::read(install.join("plugins/meikiocr/config.toml")).unwrap(),
+            b"user-plugin-cfg"
+        );
+        assert_eq!(std::fs::read(install.join("popup.css")).unwrap(), b"default-css");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extract_release_zip_rejects_path_traversal() {
+        let root = test_temp_dir("traversal");
+        let install = root.join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("chibipop.exe"), b"old-exe").unwrap();
+
+        let zip_path = root.join("bad.zip");
+        write_test_zip(
+            &zip_path,
+            &[
+                ("chibipop-v0.9.9-windows-x64/chibipop.exe", b"new-exe"),
+                ("chibipop-v0.9.9-windows-x64/../escaped.txt", b"evil"),
+            ],
+        );
+
+        let err = extract_release_zip(&zip_path, &install).unwrap_err();
+        assert!(err.to_string().contains("unsafe zip entry"), "{err}");
+        assert_eq!(std::fs::read(install.join("chibipop.exe")).unwrap(), b"old-exe");
+        assert!(!root.join("escaped.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

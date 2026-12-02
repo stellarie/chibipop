@@ -414,7 +414,11 @@ impl App {
     fn apply(&mut self) {
         if !self.read_capture_size() { return; }
         if let Some(rows) = self.form.field_map.as_mut() {
-            rows.retain(|mapping| !mapping.anki_field.trim().is_empty());
+            for mapping in rows.iter_mut() {
+                mapping.source = mapping.source.trim().to_string();
+                mapping.anki_field = mapping.anki_field.trim().to_string();
+            }
+            rows.retain(|mapping| !mapping.source.is_empty() && !mapping.anki_field.is_empty());
         }
         let save_dir = self.form.cfg.actions.screenshot.save_dir.trim();
         self.form.cfg.actions.screenshot.save_dir = if save_dir.is_empty() {
@@ -681,6 +685,7 @@ enum Message {
     EdgeAutoscroll(bool),
     SidePanel(bool),
     HideOnCursorExit(bool),
+    KeepOnHoldRelease(bool),
     LayerPicked(String),
     /// The layout-mode picker label. [`LAYOUT_MODES`] maps the label back,
     /// so the call site does not compare strings or indexes.
@@ -744,6 +749,7 @@ enum Message {
     AnkiDeck(String),
     AnkiModel(String),
     OverwriteDuplicates(bool),
+    EditBeforeAdd(bool),
     IncludeDictionaryName(bool),
     FirstDictOnly(bool),
     /// This label identifies a selection button mode.
@@ -842,6 +848,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::EdgeAutoscroll(on) => app.form.cfg.popup.edge_autoscroll = on,
         Message::SidePanel(on) => app.form.cfg.popup.side_panel = on,
         Message::HideOnCursorExit(on) => app.form.cfg.popup.hide_on_cursor_exit = on,
+        Message::KeepOnHoldRelease(on) => app.form.cfg.popup.keep_on_hold_release = on,
         Message::LayerPicked(layer) => {
             app.form.cfg.popup.layer = if layer == "top" { PopupLayer::Top } else { PopupLayer::Overlay };
         }
@@ -899,6 +906,10 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             app.form.cfg.anki.overwrite_duplicates = on;
         }
         Message::OverwriteDuplicates(_) => {}
+        Message::EditBeforeAdd(on) if app.form.cfg.anki.enabled => {
+            app.form.cfg.anki.edit_before_add = on;
+        }
+        Message::EditBeforeAdd(_) => {}
         Message::IncludeDictionaryName(on) if app.form.cfg.anki.enabled => {
             app.form.cfg.anki.include_dictionary_name = on;
         }
@@ -969,15 +980,9 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::FieldMapAnki(_, _) => {}
-        // The picker returns only [`FIELD_SOURCES`] entries, so the UI cannot produce
-        // an invalid source. This arm still checks the value because it is the only
-        // path from this message to the form. `anki.rs`'s `mapped_fields` silently
-        // drops an unknown source, which would leave a row that looks configured but
-        // does nothing.
         Message::FieldMapSource(i, v) if app.form.cfg.anki.enabled => {
-            let row = app.form.field_map.as_mut().and_then(|rows| rows.get_mut(i));
-            if let (Some(source), Some(m)) = (field_source_of(&v), row) {
-                m.source = source.to_string();
+            if let Some(m) = app.form.field_map.as_mut().and_then(|rows| rows.get_mut(i)) {
+                m.source = v;
             }
         }
         Message::FieldMapSource(_, _) => {}
@@ -1410,6 +1415,18 @@ fn hint<'a>(line: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     text(line).size(13).style(text::secondary).into()
 }
 
+fn setup_warnings_card(app: &App) -> Option<Element<'_, Message>> {
+    let warnings = app.form.setup_warnings();
+    if warnings.is_empty() {
+        return None;
+    }
+    let body = column(
+        warnings.into_iter().map(|w| text(w).size(14).style(text::danger).into()),
+    )
+    .spacing(6);
+    Some(card("Setup incomplete", body))
+}
+
 /// A rounded box marks a compositor line as code to copy instead of prose.
 fn snippet_box<'a>(snippet: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(text(snippet).font(Font::MONOSPACE).size(13))
@@ -1790,6 +1807,9 @@ fn popup_page(app: &App) -> Element<'_, Message> {
                 .label("Hide popup on cursor exit")
                 .on_toggle(Message::HideOnCursorExit),
             hint("When off, the popup stays until you click outside it. That click only closes the popup."),
+            checkbox(app.form.cfg.popup.keep_on_hold_release)
+                .label("Keep popup open on Hold release while hovered")
+                .on_toggle(Message::KeepOnHoldRelease),
         ].spacing(10)),
         card("Result content", column![
             labeled(
@@ -2065,14 +2085,17 @@ fn dictionaries_page(app: &App) -> Element<'_, Message> {
     )
     .on_release(Message::DictDropped);
 
-    column![
-        card("Search", column![
+    let mut page = column![].spacing(16);
+    if let Some(warnings) = setup_warnings_card(app) {
+        page = page.push(warnings);
+    }
+    page.push(card("Search", column![
             row![button("Open dictionary search").on_press(Message::LaunchSearch(SearchMode::Dictionary)),
                 button("Open sentence search").on_press(Message::LaunchSearch(SearchMode::Sentence))].spacing(10),
             hint("Search uses saved settings and the built dictionaries. Apply pending changes before searching."),
-        ].spacing(10)),
-        lists,
-        card("Library", column![
+        ].spacing(10)))
+        .push(lists)
+        .push(card("Library", column![
             library,
             hint(
                 "Priority is determined by the position of a dict in its section. \
@@ -2080,10 +2103,8 @@ fn dictionaries_page(app: &App) -> Element<'_, Message> {
                  Adds and removals are applied via the database Rebuild button."
             ),
             rebuild_row(app),
-        ].spacing(10)),
-    ]
-    .spacing(16)
-    .into()
+        ].spacing(10)))
+        .into()
 }
 
 /// The Rebuild button and the latest progress line.
@@ -2372,11 +2393,18 @@ fn field_map_rows(app: &App) -> Vec<Element<'_, Message>> {
                 disabled_anki_value(mapping.anki_field.clone(), Length::Fixed(220.0))
             };
             let source: Element<'_, Message> = if anki_enabled {
-                pick_list(FIELD_SOURCES, field_source_of(&mapping.source), move |source| {
-                    Message::FieldMapSource(i, source.to_string())
-                })
-                .placeholder("source")
-                .width(220)
+                row![
+                    text_input("source or {expression}[{reading}]", &mapping.source)
+                        .on_input(move |v| Message::FieldMapSource(i, v))
+                        .width(200),
+                    pick_list(FIELD_SOURCES, field_source_of(&mapping.source), move |source| {
+                        Message::FieldMapSource(i, source.to_string())
+                    })
+                    .placeholder("preset")
+                    .width(160),
+                ]
+                .spacing(6)
+                .align_y(iced::Center)
                 .into()
             } else {
                 disabled_anki_value(mapping.source.clone(), Length::Fixed(220.0))
@@ -2399,7 +2427,7 @@ fn field_map_rows(app: &App) -> Vec<Element<'_, Message>> {
     );
     rows.push(
         hint(
-            "Card fields must match the name of the field on your Anki note type exactly."
+            "Card fields must match your Anki note type exactly. Pick a preset or type a template such as {expression}[{reading}]."
         ),
     );
     rows
@@ -2449,8 +2477,11 @@ fn anki_page(app: &App) -> Element<'_, Message> {
         )
     };
 
-    column![
-        card("Connection", column![
+    let mut page = column![].spacing(16);
+    if let Some(warnings) = setup_warnings_card(app) {
+        page = page.push(warnings);
+    }
+    page.push(card("Connection", column![
             checkbox(app.form.cfg.anki.enabled)
                 .label("Enable Anki")
                 .on_toggle(Message::AnkiEnabled),
@@ -2472,11 +2503,14 @@ fn anki_page(app: &App) -> Element<'_, Message> {
                     .on_input_maybe(anki_enabled.then_some(Message::AnkiModel))
                     .width(260),
             ),
-        ].spacing(10)),
-        card("Card content", column![
+        ].spacing(10)))
+        .push(card("Card content", column![
             checkbox(app.form.cfg.anki.overwrite_duplicates)
                 .label("Update cards already in this deck")
                 .on_toggle_maybe(anki_enabled.then_some(Message::OverwriteDuplicates)),
+            checkbox(app.form.cfg.anki.edit_before_add)
+                .label("Edit card fields before adding")
+                .on_toggle_maybe(anki_enabled.then_some(Message::EditBeforeAdd)),
             checkbox(app.form.cfg.anki.include_dictionary_name)
                 .label("Include the dictionary name")
                 .on_toggle_maybe(anki_enabled.then_some(Message::IncludeDictionaryName)),
@@ -2498,13 +2532,11 @@ fn anki_page(app: &App) -> Element<'_, Message> {
                 "Triple-click selects",
                 triple_click,
             ),
-        ].spacing(10)),
-        card("Screenshot", column(screenshot_rows(app)).spacing(10)),
-        card("Sentence on the card", column(sentence_rows(app)).spacing(10)),
-        card("Card fields", column(field_map_rows(app)).spacing(10)),
-    ]
-    .spacing(16)
-    .into()
+        ].spacing(10)))
+        .push(card("Screenshot", column(screenshot_rows(app)).spacing(10)))
+        .push(card("Sentence on the card", column(sentence_rows(app)).spacing(10)))
+        .push(card("Card fields", column(field_map_rows(app)).spacing(10)))
+        .into()
 }
 
 /// Keep process controls on General instead of mixing them with dictionary and popup settings.
@@ -2856,6 +2888,9 @@ mod tests {
             Message::SelectionSeparatorPicked("Separate list items".to_string()),
         );
         let _ = update(&mut app, Message::TripleClickPicked("Complete line".to_string()));
+        let _ = update(&mut app, Message::KeepOnHoldRelease(true));
+        let _ = update(&mut app, Message::EditBeforeAdd(true));
+        let _ = update(&mut app, Message::FieldMapSource(0, "{expression}[{reading}]".to_string()));
         let out = saved_resolved(&app);
         assert_eq!(
             chibipop::config::SelectionButtons::PrimaryReplacing,
@@ -2869,6 +2904,10 @@ mod tests {
             chibipop::config::TripleClick::Line,
             out.anki.triple_click
         );
+        assert!(out.popup.keep_on_hold_release);
+        assert!(out.anki.edit_before_add);
+        assert_eq!("{expression}[{reading}]", out.anki.field_map[0].source);
+        every_page(&app);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

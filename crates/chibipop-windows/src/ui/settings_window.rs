@@ -24,11 +24,11 @@ use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, DeleteObject, DrawTextW, EnumFontFamiliesExW, GetDC, GetMonitorInfoW,
-    GetSysColor, MonitorFromPoint, MonitorFromWindow, PtInRect, ReleaseDC, ScreenToClient,
-    SelectObject, COLOR_BTNFACE, COLOR_WINDOWTEXT, DT_CALCRECT, DT_WORDBREAK, ENUMLOGFONTEXW,
-    HFONT, HMONITOR, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST, SHIFTJIS_CHARSET,
-    TEXTMETRICW,
+    CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, EnumFontFamiliesExW, FillRect,
+    GetDC, GetMonitorInfoW, GetSysColor, MonitorFromPoint, MonitorFromWindow, PtInRect, ReleaseDC,
+    ScreenToClient, SelectObject, SetBkColor, SetTextColor, COLOR_BTNFACE, COLOR_WINDOWTEXT,
+    DT_CALCRECT, DT_WORDBREAK, ENUMLOGFONTEXW, HBRUSH, HDC, HFONT, HMONITOR, LOGFONTW, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, SHIFTJIS_CHARSET, TEXTMETRICW,
 };
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, SetScrollInfo, EM_GETFIRSTVISIBLELINE, EM_LINESCROLL, EM_SCROLLCARET,
@@ -78,6 +78,8 @@ pub enum SettingsClick {
     CheckUpdate,
     CssEditor,
     ClearLookupCache,
+    InstallMeikiocr,
+    RestartApp,
 }
 
 /// One catalog action that the platform pump handles.
@@ -162,6 +164,8 @@ const ID_TAB: i32 = 130;
 const ID_PREFER_VERT: i32 = 132;
 const ID_SIDE_PANEL: i32 = 134;
 const ID_HIDE_ON_CURSOR_EXIT: i32 = 188;
+const ID_KEEP_ON_HOLD_RELEASE: i32 = 197;
+const ID_ANKI_EDIT_BEFORE_ADD: i32 = 198;
 const ID_FIELD_MAP_TOGGLE: i32 = 135;
 const ID_CAPTURE_W: i32 = 136;
 const ID_CAPTURE_H: i32 = 137;
@@ -261,6 +265,11 @@ const ID_LOG_TIMER: usize = 0x72;
 const LOG_POLL_MS: u32 = 250;
 const ABOUT_GITHUB_URL: &str = "https://github.com/stellarie/chibipop";
 const ID_BACKGROUND_ON_CLOSE: i32 = 28000;
+const ID_FOOTER_DIVIDER: i32 = 28001;
+const ID_ANKI_SETUP_WARN: i32 = 28002;
+const ID_DICT_SETUP_WARN: i32 = 28003;
+const ID_PLUGIN_INSTALL_MEIKIOCR: i32 = 28004;
+const ID_PLUGIN_STATUS_BASE: i32 = 1600;
 const ID_SELECTED_TEXT_SENTENCE_SEARCH: i32 = 96;
 const ID_OPEN_DICTIONARY_SEARCH: i32 = 199;
 const ID_OPEN_SENTENCE_SEARCH: i32 = 91;
@@ -626,6 +635,7 @@ fn anki_setting_is_dependent(id: SettingId) -> bool {
             | SettingId::AnkiModel
             | SettingId::AnkiRefresh
             | SettingId::AnkiIncludeScreenshot
+            | SettingId::AnkiEditBeforeAdd
             | SettingId::AnkiIncludeDictionaryName
             | SettingId::AnkiFirstDictionaryOnly
             | SettingId::AnkiSelectionButtons
@@ -1017,6 +1027,17 @@ fn place_bottom(hwnd: HWND) {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        if let Ok(div) = GetDlgItem(Some(hwnd), ID_FOOTER_DIVIDER) {
+            let _ = SetWindowPos(
+                div,
+                None,
+                0,
+                top - dpi_scale(hwnd, 2),
+                client_w(hwnd).max(1),
+                dpi_scale(hwnd, 2).max(2),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
         if let Ok(tab) = GetDlgItem(Some(hwnd), ID_TAB) {
             let _ = SetWindowPos(tab, None, dpi_scale(hwnd, PAD - 6),
                 dpi_scale(hwnd, PAD), dpi_scale(hwnd, (width - 2 * PAD).max(1)),
@@ -1198,11 +1219,19 @@ thread_local! {
     static WINDOW_DPI: Cell<Option<(isize, u32)>> = const { Cell::new(None) };
     static SHOW_LOGS: Cell<Option<isize>> = const { Cell::new(None) };
     static LIVE_MODE: Cell<Option<isize>> = const { Cell::new(None) };
+    static RESTART_REQUIRED: Cell<Option<isize>> = const { Cell::new(None) };
+    static PLUGIN_TEXT_PROVIDERS: RefCell<Option<PluginTextProviders>> =
+        const { RefCell::new(None) };
+    static ENGINE_NAMES: RefCell<Option<(isize, Vec<String>)>> = const { RefCell::new(None) };
+    static FOOTER_BRUSH: Cell<Option<(u32, isize)>> = const { Cell::new(None) };
+    static WARN_BRUSH: Cell<Option<isize>> = const { Cell::new(None) };
     static LOG_REVISION: Cell<Option<(isize, u64)>> = const { Cell::new(None) };
     static USER_EDIT: Cell<Option<isize>> = const { Cell::new(None) };
     static BIND_EDIT: Cell<Option<isize>> = const { Cell::new(None) };
     static EDIT_TRACKING: Cell<Option<isize>> = const { Cell::new(None) };
 }
+
+type PluginTextProviders = (isize, Vec<(usize, String)>);
 
 fn record_user_edit(hwnd: HWND) {
     let owner = hwnd.0 as isize;
@@ -1238,7 +1267,7 @@ fn user_edit_command(id: i32, notify: u16) -> bool {
         return false;
     }
     if (ID_FIELD_MAP_BASE..ID_FIELD_MAP_BASE + 100).contains(&id) {
-        return notify == CBN_SELCHANGE as u16;
+        return matches!(notify as u32, CBN_SELCHANGE | CBN_EDITCHANGE);
     }
     if (ID_PLUGIN_ENABLE_BASE..ID_PLUGIN_ENABLE_BASE + PLUGIN_ID_SPAN).contains(&id) {
         return notify == BN_CLICKED as u16;
@@ -1255,6 +1284,7 @@ fn user_edit_command(id: i32, notify: u16) -> bool {
             | ID_CLEAR_LOOKUP_CACHE | ID_STATUS | ID_APPLY_STATE | ID_RUNTIME_STATUS
             | ID_LIVE_LOGS | ID_ABOUT_GITHUB
             | ID_OPEN_DICTIONARY_SEARCH | ID_OPEN_SENTENCE_SEARCH
+            | ID_PLUGIN_INSTALL_MEIKIOCR
     ) && matches!(
         notify as u32,
         BN_CLICKED | CBN_SELCHANGE | CBN_EDITCHANGE | EN_CHANGE
@@ -1615,6 +1645,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ANKI_ENABLED_CHANGED.with(|c| c.set(Some(hwnd.0 as isize)));
                 return LRESULT(0);
             }
+            if (ID_PLUGIN_ENABLE_BASE..ID_PLUGIN_ENABLE_BASE + PLUGIN_ID_SPAN).contains(&id)
+                && notify == BN_CLICKED as u16
+            {
+                let idx = (id - ID_PLUGIN_ENABLE_BASE) as usize;
+                // SAFETY: `hwnd` is a live settings window.
+                unsafe { sync_engine_for_plugin_toggle(hwnd, idx) };
+                return LRESULT(0);
+            }
             if let Some(idx) = plugin_configure_idx(id) {
                 unsafe { open_plugin_dir(hwnd, idx) };
                 return LRESULT(0);
@@ -1627,7 +1665,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_QUIT => record_outcome(hwnd, SettingsOutcome::Quit),
                 ID_ENGINE_CONFIGURE => record_action(hwnd, Action::ConfigureEngine),
                 ID_ANKI_TEST => record_click(hwnd, SettingsClick::AnkiTest),
-                ID_CHECK_UPDATE => record_click(hwnd, SettingsClick::CheckUpdate),
+                ID_CHECK_UPDATE => {
+                    let restart = RESTART_REQUIRED.with(|c| c.get() == Some(hwnd.0 as isize));
+                    let click = if restart {
+                        SettingsClick::RestartApp
+                    } else {
+                        SettingsClick::CheckUpdate
+                    };
+                    record_click(hwnd, click);
+                }
+                ID_PLUGIN_INSTALL_MEIKIOCR => {
+                    record_click(hwnd, SettingsClick::InstallMeikiocr);
+                }
                 ID_CSS_EDITOR => record_click(hwnd, SettingsClick::CssEditor),
                 ID_SHOW_LIVE_LOGS => SHOW_LOGS.with(|slot| slot.set(Some(hwnd.0 as isize))),
                 ID_ABOUT_GITHUB if notify == BN_CLICKED as u16 => unsafe {
@@ -1744,7 +1793,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
                 LRESULT(0)
             } else {
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                // SAFETY: forwards unhandled messages to Win32.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
         WM_SIZE => {
@@ -1799,6 +1849,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Wheel rotation moves the content toward the top.
             scroll_to(hwnd, |si| si.nPos - step);
             LRESULT(0)
+        }
+        WM_ERASEBKGND => {
+            let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+            let mut rc = RECT::default();
+            // SAFETY: `hwnd` and `hdc` are valid during WM_ERASEBKGND.
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut rc);
+                let top = (rc.bottom - dpi_scale(hwnd, BOTTOM_H + PAD)).max(0);
+                let upper = RECT { bottom: top, ..rc };
+                let lower = RECT { top, ..rc };
+                let base_brush = HBRUSH((COLOR_BTNFACE.0 + 1) as *mut core::ffi::c_void);
+                FillRect(hdc, &upper, base_brush);
+                FillRect(hdc, &lower, footer_brush());
+            }
+            LRESULT(1)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let child_hwnd = HWND(lparam.0 as *mut core::ffi::c_void);
+            // SAFETY: `child_hwnd` is a valid child window handle.
+            let id = unsafe { GetDlgCtrlID(child_hwnd) };
+            if is_footer_control(id) {
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                // SAFETY: `hdc` is valid during WM_CTLCOLOR*.
+                unsafe {
+                    SetBkColor(hdc, windows::Win32::Foundation::COLORREF(footer_surface_color()));
+                }
+                return LRESULT(footer_brush().0 as isize);
+            }
+            // SAFETY: forwards unhandled messages to Win32.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             record_outcome(hwnd, SettingsOutcome::Close);
@@ -1874,9 +1954,155 @@ unsafe extern "system" fn pane_wndproc(
                 Err(_) => LRESULT(0),
             }
         }
+        WM_CTLCOLORSTATIC => {
+            let child_hwnd = HWND(lparam.0 as *mut core::ffi::c_void);
+            // SAFETY: `child_hwnd` is a valid child window handle.
+            let id = unsafe { GetDlgCtrlID(child_hwnd) };
+            if matches!(id, ID_ANKI_SETUP_WARN | ID_DICT_SETUP_WARN) {
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                // SAFETY: `hdc` is valid during WM_CTLCOLORSTATIC.
+                unsafe {
+                    SetTextColor(hdc, windows::Win32::Foundation::COLORREF(WARN_TEXT_COLOR));
+                    SetBkColor(hdc, windows::Win32::Foundation::COLORREF(WARN_BG_COLOR));
+                }
+                return LRESULT(warn_brush().0 as isize);
+            }
+            // SAFETY: `DefWindowProcW` handles default static colors.
+            // SAFETY: forwards unhandled messages to Win32.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         // SAFETY: `DefWindowProcW` handles messages that this procedure does not handle.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+const WARN_BG_COLOR: u32 = 0x00D6_F4FF;
+const WARN_TEXT_COLOR: u32 = 0x0000_3C8C;
+
+fn is_footer_control(id: i32) -> bool {
+    matches!(
+        id,
+        ID_UPDATES | ID_APPLY_STATE | ID_RUNTIME_STATUS | ID_SHOW_ADVANCED
+    )
+}
+
+fn footer_surface_color() -> u32 {
+    // SAFETY: `GetSysColor` is safe for standard indices.
+    let base = unsafe { GetSysColor(COLOR_BTNFACE) };
+    let r = (base & 0xFF).saturating_sub(14);
+    let g = ((base >> 8) & 0xFF).saturating_sub(14);
+    let b = ((base >> 16) & 0xFF).saturating_sub(14);
+    r | (g << 8) | (b << 16)
+}
+
+fn footer_brush() -> HBRUSH {
+    let color = footer_surface_color();
+    FOOTER_BRUSH.with(|slot| {
+        if let Some((cached, raw)) = slot.get() {
+            if cached == color && raw != 0 {
+                return HBRUSH(raw as *mut core::ffi::c_void);
+            }
+            if raw != 0 {
+                // SAFETY: `raw` is a brush created by `CreateSolidBrush`.
+                unsafe {
+                    let _ = DeleteObject(HBRUSH(raw as *mut core::ffi::c_void).into());
+                }
+            }
+        }
+        // SAFETY: `CreateSolidBrush` creates a solid GDI brush.
+        let brush = unsafe { CreateSolidBrush(windows::Win32::Foundation::COLORREF(color)) };
+        slot.set(Some((color, brush.0 as isize)));
+        brush
+    })
+}
+
+fn warn_brush() -> HBRUSH {
+    WARN_BRUSH.with(|slot| {
+        if let Some(raw) = slot.get() {
+            if raw != 0 {
+                return HBRUSH(raw as *mut core::ffi::c_void);
+            }
+        }
+        // SAFETY: `CreateSolidBrush` creates a solid GDI brush.
+        let brush = unsafe {
+            CreateSolidBrush(windows::Win32::Foundation::COLORREF(WARN_BG_COLOR))
+        };
+        slot.set(Some(brush.0 as isize));
+        brush
+    })
+}
+
+unsafe fn sync_engine_for_plugin_toggle(hwnd: HWND, idx: usize) {
+    let provider = PLUGIN_TEXT_PROVIDERS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(owner, _)| *owner == hwnd.0 as isize)
+            .and_then(|(_, list)| {
+                list.iter()
+                    .find(|(i, _)| *i == idx)
+                    .map(|(_, name)| name.clone())
+            })
+    });
+    let Some(name) = provider else {
+        return;
+    };
+    let engines = ENGINE_NAMES.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(owner, _)| *owner == hwnd.0 as isize)
+            .map(|(_, names)| names.clone())
+            .unwrap_or_default()
+    });
+    let Some(target_idx) = engines.iter().position(|e| e == &name) else {
+        return;
+    };
+    // SAFETY: `hwnd` is a live settings window.
+    unsafe {
+        let checked = checkbox_is_checked(hwnd, ID_PLUGIN_ENABLE_BASE + idx as i32);
+        let Ok(combo) = dlg_item(hwnd, ID_ENGINE) else {
+            return;
+        };
+        let cur = SendMessageW(combo, CB_GETCURSEL, None, None).0;
+        if checked && cur == 0 {
+            SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(target_idx)), None);
+            update_engine_controls(hwnd);
+        } else if !checked && cur == target_idx as isize {
+            SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None);
+            update_engine_controls(hwnd);
+            if let Ok(status) = dlg_item(hwnd, ID_STATUS) {
+                let msg = wide("Reset text reader to built-in because extension was disabled.");
+                let _ = SetWindowTextW(status, PCWSTR(msg.as_ptr()));
+            }
+        }
+    }
+}
+
+fn meikiocr_is_installed(dir: &Path) -> bool {
+    if dir
+        .join(".venv")
+        .join("Lib")
+        .join("site-packages")
+        .join("meikiocr")
+        .is_dir()
+    {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) else {
+        return false;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("meikiocr_path") {
+            let Some(val) = rest.trim().strip_prefix('=') else {
+                continue;
+            };
+            let raw = val.trim().trim_matches('"').trim_matches('\'');
+            if !raw.is_empty() && Path::new(raw).join("meikiocr").is_dir() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Registers the pane window class once per process.
@@ -3006,9 +3232,10 @@ fn field_names_match(rows: &[(String, HWND)], fields: &[String]) -> bool {
 
 /// Returns a field map entry, or `None` when the field is unmapped.
 fn row_mapping(anki_field: &str, source: &str) -> Option<crate::config::FieldMapping> {
-    (source != "(none)").then(|| crate::config::FieldMapping {
+    let trimmed = source.trim();
+    (!trimmed.is_empty() && trimmed != "(none)").then(|| crate::config::FieldMapping {
         anki_field: anki_field.to_string(),
-        source: source.to_string(),
+        source: trimmed.to_string(),
     })
 }
 
@@ -3494,6 +3721,7 @@ fn profile_override_paths(id: SettingId) -> &'static [&'static str] {
         SettingId::PopupEdgeAutoscroll => &["popup.edge_autoscroll"],
         SettingId::PopupSidePanel => &["popup.side_panel"],
         SettingId::PopupHideOnCursorExit => &["popup.hide_on_cursor_exit"],
+        SettingId::PopupKeepOnHoldRelease => &["popup.keep_on_hold_release"],
         SettingId::PopupCaptureExclusion => &["popup.exclude_from_capture"],
         SettingId::PopupLayout => &["popup.layout_mode"],
         SettingId::PopupDictionaryStyling => &["popup.dictionary_styling"],
@@ -3527,6 +3755,7 @@ fn profile_override_paths(id: SettingId) -> &'static [&'static str] {
         SettingId::AnkiSelectionSeparator => &["anki.selection_separator"],
         SettingId::AnkiTripleClick => &["anki.triple_click"],
         SettingId::AnkiIncludeScreenshot => &["actions.screenshot.include_on_add"],
+        SettingId::AnkiEditBeforeAdd => &["anki.edit_before_add"],
         SettingId::ScreenshotTargets => &[
             "actions.screenshot.capture_mode",
             "actions.screenshot.fixed_region",
@@ -5238,6 +5467,74 @@ impl SettingsWindow {
     /// Marks whether Apply also restarts chibipop.
     pub fn set_restart_required(&self, required: bool) {
         self.restart_required.set(required);
+        RESTART_REQUIRED.with(|slot| {
+            if required {
+                slot.set(Some(self.hwnd.0 as isize));
+            } else if slot.get() == Some(self.hwnd.0 as isize) {
+                slot.set(None);
+            }
+        });
+        // SAFETY: `ID_CHECK_UPDATE` is a live child window.
+        unsafe {
+            if let Ok(btn) = dlg_item(self.hwnd, ID_CHECK_UPDATE) {
+                let caption = wide(if required {
+                    "Restart now"
+                } else {
+                    "Check for updates"
+                });
+                let _ = SetWindowTextW(btn, PCWSTR(caption.as_ptr()));
+            }
+        }
+        self.refresh_apply();
+    }
+
+    /// Updates meikiocr install status and button state.
+    pub fn set_meikiocr_installing(&self, busy: bool, status_text: &str) {
+        let Some(idx) = self.plugin_names.iter().position(|n| n == "meikiocr") else {
+            return;
+        };
+        let installed = self
+            .engine_dirs
+            .get("meikiocr")
+            .is_some_and(|dir| meikiocr_is_installed(dir));
+        // SAFETY: `self.hwnd` owns these child controls.
+        unsafe {
+            if let Ok(lbl) = dlg_item(self.hwnd, ID_PLUGIN_STATUS_BASE + idx as i32) {
+                let text = wide(status_text);
+                let _ = SetWindowTextW(lbl, PCWSTR(text.as_ptr()));
+            }
+            if let Ok(btn) = dlg_item(self.hwnd, ID_PLUGIN_INSTALL_MEIKIOCR) {
+                let _ = EnableWindow(btn, !busy);
+                if !busy {
+                    let label = if installed {
+                        "Reinstall meikiocr"
+                    } else {
+                        "Install meikiocr"
+                    };
+                    let text = wide(label);
+                    let _ = SetWindowTextW(btn, PCWSTR(text.as_ptr()));
+                }
+            }
+        }
+    }
+
+    /// Enables meikiocr plugin and selects it as OCR engine.
+    pub fn auto_enable_meikiocr(&self) {
+        // SAFETY: `self.hwnd` owns these child controls.
+        unsafe {
+            if let Some(idx) = self.plugin_names.iter().position(|n| n == "meikiocr") {
+                if let Ok(cb) = dlg_item(self.hwnd, ID_PLUGIN_ENABLE_BASE + idx as i32) {
+                    SendMessageW(cb, BM_SETCHECK, Some(WPARAM(1)), None);
+                }
+            }
+            if let Some(eng_idx) = self.engine_names.iter().position(|n| n == "meikiocr") {
+                if let Ok(combo) = dlg_item(self.hwnd, ID_ENGINE) {
+                    SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(eng_idx)), None);
+                    update_engine_controls(self.hwnd);
+                }
+            }
+        }
+        self.set_apply_state(ApplyState::Pending);
         self.refresh_apply();
     }
 
@@ -6378,7 +6675,7 @@ impl SettingsWindow {
                 page,
                 w!("COMBOBOX"),
                 "",
-                WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP | WS_VSCROLL,
+                WINDOW_STYLE((CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32) | WS_TABSTOP | WS_VSCROLL,
                 combo_x,
                 y,
                 COL_COMBO_W,
@@ -6400,7 +6697,12 @@ impl SettingsWindow {
                 }
             }
             if SendMessageW(combo, CB_GETCURSEL, None, None).0 < 0 {
-                SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None);
+                if !want.is_empty() && want != "(none)" {
+                    let custom = wide(want);
+                    let _ = SetWindowTextW(combo, PCWSTR(custom.as_ptr()));
+                } else {
+                    SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None);
+                }
             }
             SendMessageW(
                 combo,
@@ -6806,6 +7108,9 @@ impl SettingsWindow {
             SettingId::PopupHideOnCursorExit => {
                 checkbox!(ID_HIDE_ON_CURSOR_EXIT, form.cfg.popup.hide_on_cursor_exit);
             }
+            SettingId::PopupKeepOnHoldRelease => {
+                checkbox!(ID_KEEP_ON_HOLD_RELEASE, form.cfg.popup.keep_on_hold_release);
+            }
             SettingId::PopupCaptureExclusion => {
                 checkbox!(ID_EXCLUDE, form.cfg.popup.exclude_from_capture);
             }
@@ -6849,6 +7154,31 @@ impl SettingsWindow {
                 };
                 let section = SECTIONS.iter().find(|section| section.role == role)
                     .expect("dictionary role should exist");
+                if role == Role::Terms {
+                    let warnings: Vec<String> = form
+                        .setup_warnings()
+                        .into_iter()
+                        .filter(|w| w.contains("dictionaries") || w.contains("dictionary"))
+                        .collect();
+                    if !warnings.is_empty() {
+                        let banner = format!("Setup incomplete: {}", warnings.join(" "));
+                        let bw = WIN_W - 2 * PAD - 20;
+                        let bh = measured_text_height(h, f, &banner, bw) + 6;
+                        controls.push(child(
+                            page,
+                            w!("STATIC"),
+                            &banner,
+                            WINDOW_STYLE(0),
+                            PAD,
+                            y,
+                            bw,
+                            bh,
+                            ID_DICT_SETUP_WARN,
+                            f,
+                        )?);
+                        y += bh + ROW_GAP;
+                    }
+                }
                 let title_h = measured_text_height(h, f, &spec.label, WIN_W - 2 * PAD - 20);
                 controls.push(child(page, w!("STATIC"), &spec.label, WINDOW_STYLE(0), PAD,
                     y, WIN_W - 2 * PAD - 20, title_h, 0, f)?);
@@ -7062,7 +7392,32 @@ impl SettingsWindow {
                 y += ROW_H + ROW_GAP;
                 help!();
             }
-            SettingId::AnkiEnabled => { checkbox!(ID_ANKI_ENABLED, form.cfg.anki.enabled); }
+            SettingId::AnkiEnabled => {
+                let warnings: Vec<String> = form
+                    .setup_warnings()
+                    .into_iter()
+                    .filter(|w| w.contains("Anki") || w.contains("Screenshot"))
+                    .collect();
+                if !warnings.is_empty() {
+                    let banner = format!("Setup incomplete: {}", warnings.join(" "));
+                    let bw = WIN_W - 2 * PAD - 20;
+                    let bh = measured_text_height(h, f, &banner, bw) + 6;
+                    controls.push(child(
+                        page,
+                        w!("STATIC"),
+                        &banner,
+                        WINDOW_STYLE(0),
+                        PAD,
+                        y,
+                        bw,
+                        bh,
+                        ID_ANKI_SETUP_WARN,
+                        f,
+                    )?);
+                    y += bh + ROW_GAP;
+                }
+                checkbox!(ID_ANKI_ENABLED, form.cfg.anki.enabled);
+            }
             SettingId::AnkiNotifyOnAdd => {
                 checkbox!(ID_NOTIFY_ON_ADD, form.cfg.anki.notify_on_add);
             }
@@ -7106,6 +7461,9 @@ impl SettingsWindow {
             }
             SettingId::AnkiIncludeScreenshot => {
                 checkbox!(ID_INCLUDE_SCREENSHOT, form.cfg.actions.screenshot.include_on_add);
+            }
+            SettingId::AnkiEditBeforeAdd => {
+                checkbox!(ID_ANKI_EDIT_BEFORE_ADD, form.cfg.anki.edit_before_add);
             }
             SettingId::ScreenshotTargets => {
                 let combo = labelled_row!(w!("COMBOBOX"), "",
@@ -7230,12 +7588,19 @@ impl SettingsWindow {
                         WIN_W - 2 * PAD - 20, height, 0, f)?);
                     y += height + ROW_GAP;
                 } else {
+                    let mut text_providers = Vec::new();
                     for (index, (dir, parsed)) in found.iter().enumerate() {
                         if index > 0 {
                             y += ROW_GAP;
                         }
                         let row = plugin_row(dir, parsed, &enabled);
-                        plugin_names.push(plugin_key(dir, parsed));
+                        let key = plugin_key(dir, parsed);
+                        if let Ok(m) = parsed {
+                            if m.roles.contains(&crate::plugin::manifest::Role::TextProvider) {
+                                text_providers.push((index, m.name.clone()));
+                            }
+                        }
+                        plugin_names.push(key.clone());
                         plugin_dirs.push(dir.clone());
                         controls.push(child(page, w!("STATIC"), &row.label, WINDOW_STYLE(0), PAD,
                             y + 4, button_x - PAD - 8, ROW_H, 0, f)?);
@@ -7249,14 +7614,38 @@ impl SettingsWindow {
                         controls.push(checkbox);
                         controls.push(child(page, w!("STATIC"), &row.roles, WINDOW_STYLE(0), PAD,
                             y + ROW_H + 4, button_x - PAD - 8, ROW_H, 0, f)?);
+                        let is_meikiocr = key == "meikiocr";
+                        let status_text = if is_meikiocr {
+                            if meikiocr_is_installed(dir) {
+                                format!("{} — Ready", row.status)
+                            } else {
+                                "Not set up — click Install meikiocr".to_string()
+                            }
+                        } else {
+                            row.status
+                        };
+                        if is_meikiocr {
+                            let install_label = if meikiocr_is_installed(dir) {
+                                "Reinstall meikiocr"
+                            } else {
+                                "Install meikiocr"
+                            };
+                            controls.push(child(page, w!("BUTTON"), install_label, WS_TABSTOP,
+                                button_x, y + ROW_H, BTN_W, ROW_H,
+                                ID_PLUGIN_INSTALL_MEIKIOCR, f)?);
+                        }
                         let status_y = y + 2 * ROW_H;
-                        controls.push(child(page, w!("STATIC"), &row.status, WINDOW_STYLE(0), PAD,
-                            status_y, button_x - PAD - 8, PLUGIN_STATUS_H, 0, f)?);
+                        controls.push(child(page, w!("STATIC"), &status_text, WINDOW_STYLE(0), PAD,
+                            status_y, button_x - PAD - 8, PLUGIN_STATUS_H,
+                            ID_PLUGIN_STATUS_BASE + index as i32, f)?);
                         controls.push(child(page, w!("BUTTON"), "Configure", WS_TABSTOP,
                             button_x, status_y, BTN_W, ROW_H,
                             ID_PLUGIN_CONFIGURE_BASE + index as i32, f)?);
                         y += PLUGIN_ROW_H;
                     }
+                    PLUGIN_TEXT_PROVIDERS.with(|slot| {
+                        *slot.borrow_mut() = Some((h.0 as isize, text_providers));
+                    });
                 }
             }
         }
@@ -7520,6 +7909,9 @@ impl SettingsWindow {
             },
         );
         self.reflow_all_tabs();
+        ENGINE_NAMES.with(|slot| {
+            *slot.borrow_mut() = Some((h.0 as isize, self.engine_names.clone()));
+        });
         self.bottom_y0 = self.layout_bottom();
         let tips = self.tips.borrow().clone();
         // SAFETY: The tooltip and every registered control are live.
@@ -7562,6 +7954,18 @@ impl SettingsWindow {
         let f = self.font.get();
         // SAFETY: The live main window owns these controls.
         unsafe {
+            child(
+                h,
+                w!("STATIC"),
+                "",
+                WINDOW_STYLE(0x0010),
+                0,
+                self.bottom_y0 - 2,
+                WIN_W,
+                2,
+                ID_FOOTER_DIVIDER,
+                f,
+            )?;
             child(
                 h,
                 w!("BUTTON"),
@@ -7775,16 +8179,25 @@ impl SettingsWindow {
             // `"(none)"` removes a mapping for a visible field.
             // When no rows exist, keep the saved map unchanged.
             let rows = self.field_map_rows.borrow();
-            let readings: Vec<(&str, &str)> = rows
+            let readings_owned: Vec<(String, String)> = rows
                 .iter()
                 .map(|(name, combo)| {
-                    let i = SendMessageW(*combo, CB_GETCURSEL, None, None).0.max(0);
-                    let src = FIELD_MAP_SOURCES
-                        .get(i as usize)
-                        .copied()
-                        .unwrap_or("(none)");
-                    (name.as_str(), src)
+                    let sel = SendMessageW(*combo, CB_GETCURSEL, None, None).0;
+                    let src = if sel >= 0 {
+                        FIELD_MAP_SOURCES
+                            .get(sel as usize)
+                            .copied()
+                            .unwrap_or("(none)")
+                            .to_string()
+                    } else {
+                        window_text(*combo)
+                    };
+                    (name.clone(), src)
                 })
+                .collect();
+            let readings: Vec<(&str, &str)> = readings_owned
+                .iter()
+                .map(|(n, s)| (n.as_str(), s.as_str()))
                 .collect();
             let mut form = base;
             let snapshot = self.form_snapshot.borrow().clone();
@@ -7851,6 +8264,7 @@ impl SettingsWindow {
             form.cfg.popup.edge_autoscroll = checked(ID_EDGE_AUTOSCROLL);
             form.cfg.popup.side_panel = checked(ID_SIDE_PANEL);
             form.cfg.popup.hide_on_cursor_exit = checked(ID_HIDE_ON_CURSOR_EXIT);
+            form.cfg.popup.keep_on_hold_release = checked(ID_KEEP_ON_HOLD_RELEASE);
             form.cfg.popup.layout_mode = layout_mode_at(combo_index(ID_LAYOUT_MODE));
             form.cfg.popup.dictionary_styling = checked(ID_DICT_STYLING);
             form.cfg.popup.show_examples = checked(ID_SHOW_EXAMPLES);
@@ -7891,6 +8305,7 @@ impl SettingsWindow {
             form.cfg.anki.deck = text_of(ID_ANKI_DECK);
             form.cfg.anki.model = text_of(ID_ANKI_MODEL);
             form.cfg.actions.screenshot.include_on_add = checked(ID_INCLUDE_SCREENSHOT);
+            form.cfg.anki.edit_before_add = checked(ID_ANKI_EDIT_BEFORE_ADD);
             form.cfg.actions.screenshot.capture_mode = screenshot_capture_mode;
             form.cfg.actions.screenshot.fixed_region = screenshot.fixed_region;
             form.cfg.actions.screenshot.fixed_window = screenshot.fixed_window;
@@ -8047,13 +8462,33 @@ impl Drop for SettingsWindow {
                 *slot = None;
             }
         });
-        for slot in [&RESIZED, &SHOW_LOGS, &LIVE_MODE, &USER_EDIT, &BIND_EDIT, &EDIT_TRACKING] {
+        for slot in [
+            &RESIZED,
+            &SHOW_LOGS,
+            &LIVE_MODE,
+            &RESTART_REQUIRED,
+            &USER_EDIT,
+            &BIND_EDIT,
+            &EDIT_TRACKING,
+        ] {
             slot.with(|cell| {
                 if cell.get() == Some(self.hwnd.0 as isize) {
                     cell.set(None);
                 }
             });
         }
+        PLUGIN_TEXT_PROVIDERS.with(|c| {
+            let mut slot = c.borrow_mut();
+            if slot.as_ref().is_some_and(|(h, _)| *h == self.hwnd.0 as isize) {
+                *slot = None;
+            }
+        });
+        ENGINE_NAMES.with(|c| {
+            let mut slot = c.borrow_mut();
+            if slot.as_ref().is_some_and(|(h, _)| *h == self.hwnd.0 as isize) {
+                *slot = None;
+            }
+        });
         LOG_REVISION.with(|slot| {
             if slot.get().is_some_and(|(owner, _)| owner == self.hwnd.0 as isize) {
                 slot.set(None);
