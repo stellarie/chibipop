@@ -251,6 +251,7 @@ export interface SettingsStateDto {
   runtime_status: RuntimeStatusDto;
   logs: string;
   setup_warnings: SetupWarningsDto;
+  pending_sentence?: string | null;
 }
 
 export interface DraftUpdateDto {

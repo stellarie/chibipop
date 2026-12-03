@@ -1,8 +1,11 @@
 //! Tauri commands, state, and DTOs for the Windows settings window.
 
 use super::dictionary;
-use super::ipc::{ClientToDaemon, IpcClient};
+use super::ipc::{
+    ClientToDaemon, IpcClient, PhysRectDto, PopupAssetsDto, PopupShowPayload,
+};
 use super::meikiocr;
+use super::popup;
 use super::search::{self, SearchResultDto, SentenceSearchDto};
 use chibipop::anki;
 use chibipop::config::{self, Bind, FieldMapping, Platform, ProfileData, ResolvedConfig};
@@ -17,7 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use windows::Globalization::Language;
 use windows::Media::Ocr::OcrEngine;
@@ -117,6 +120,9 @@ pub struct InnerState {
     pub logs: String,
     pub installed_fonts: Vec<String>,
     pub ocr_languages: Vec<OcrLanguageDto>,
+    pub pending_sentence: Option<String>,
+    pub popup_show: Option<PopupShowPayload>,
+    pub popup_visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +200,8 @@ pub struct SettingsStateDto {
     pub runtime_status: RuntimeStatusDto,
     pub logs: String,
     pub setup_warnings: SetupWarningsDto,
+    #[serde(default)]
+    pub pending_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -476,6 +484,7 @@ pub fn build_state_dto(state: &AppState, inner: &InnerState) -> SettingsStateDto
             ocr_language_unavailable,
             anki_unmapped,
         },
+        pending_sentence: inner.pending_sentence.clone(),
     }
 }
 
@@ -825,11 +834,60 @@ fn popup_css_path() -> PathBuf {
     chibipop::paths::beside_exe("popup.css")
 }
 
+fn popup_html_path() -> PathBuf {
+    chibipop::paths::beside_exe("popup.html")
+}
+
+fn popup_js_path() -> PathBuf {
+    chibipop::paths::beside_exe("popup.js")
+}
+
 fn default_popup_css(theme: &str) -> String {
     if theme.eq_ignore_ascii_case("light") {
         css::to_css(&Theme::light())
     } else {
         css::to_css(&Theme::dark())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PopupInitialStateDto {
+    pub show: Option<PopupShowPayload>,
+    pub assets: PopupAssetsDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopupPlacedRequest {
+    pub anchor: PhysRectDto,
+    pub monitor: PhysRectDto,
+    pub avoid_anchor: bool,
+    pub w: i32,
+    pub view_h: i32,
+    pub content_h: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PopupAssetsEvent {
+    css: String,
+    html: String,
+    js: String,
+}
+
+fn read_popup_assets(status: &str) -> PopupAssetsDto {
+    let css_path = popup_css_path();
+    let html_path = popup_html_path();
+    let js_path = popup_js_path();
+    let css = std::fs::read_to_string(&css_path).unwrap_or_else(|_| default_popup_css("dark"));
+    let html = std::fs::read_to_string(&html_path).unwrap_or_default();
+    let js = std::fs::read_to_string(&js_path).unwrap_or_default();
+    PopupAssetsDto {
+        css_path: css_path.to_string_lossy().into_owned(),
+        html_path: html_path.to_string_lossy().into_owned(),
+        js_path: js_path.to_string_lossy().into_owned(),
+        css,
+        html,
+        js,
+        status: status.to_string(),
     }
 }
 
@@ -845,9 +903,14 @@ pub fn load_popup_css() -> Result<CssDocumentDto, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn save_popup_css(state: State<'_, AppState>, content: String) -> Result<CssDocumentDto, String> {
+pub fn save_popup_css(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<CssDocumentDto, String> {
     let path = popup_css_path();
     std::fs::write(&path, &content).map_err(|e| format!("writing popup.css: {e}"))?;
+    let _ = app.emit("popup://css-updated", content.clone());
     if let Some(ipc) = &state.ipc {
         let _ = ipc.send(&ClientToDaemon::ReloadConfig);
     }
@@ -859,10 +922,15 @@ pub fn save_popup_css(state: State<'_, AppState>, content: String) -> Result<Css
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn reset_popup_css(state: State<'_, AppState>, theme: String) -> Result<CssDocumentDto, String> {
+pub fn reset_popup_css(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: String,
+) -> Result<CssDocumentDto, String> {
     let path = popup_css_path();
     let content = default_popup_css(&theme);
     std::fs::write(&path, &content).map_err(|e| format!("writing popup.css: {e}"))?;
+    let _ = app.emit("popup://css-updated", content.clone());
     if let Some(ipc) = &state.ipc {
         let _ = ipc.send(&ClientToDaemon::ReloadConfig);
     }
@@ -871,6 +939,198 @@ pub fn reset_popup_css(state: State<'_, AppState>, theme: String) -> Result<CssD
         content,
         status: format!("Reset popup.css to {theme} theme."),
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn load_popup_assets() -> Result<PopupAssetsDto, String> {
+    Ok(read_popup_assets("Loaded popup assets."))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_popup_assets(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    css: String,
+    html: String,
+    js: String,
+) -> Result<PopupAssetsDto, String> {
+    let css_path = popup_css_path();
+    let html_path = popup_html_path();
+    let js_path = popup_js_path();
+    std::fs::write(&css_path, &css).map_err(|e| format!("writing popup.css: {e}"))?;
+    std::fs::write(&html_path, &html).map_err(|e| format!("writing popup.html: {e}"))?;
+    std::fs::write(&js_path, &js).map_err(|e| format!("writing popup.js: {e}"))?;
+    let _ = app.emit("popup://css-updated", css.clone());
+    let _ = app.emit(
+        "popup://assets-updated",
+        PopupAssetsEvent { css: css.clone(), html: html.clone(), js: js.clone() },
+    );
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+    Ok(PopupAssetsDto {
+        css_path: css_path.to_string_lossy().into_owned(),
+        html_path: html_path.to_string_lossy().into_owned(),
+        js_path: js_path.to_string_lossy().into_owned(),
+        css,
+        html,
+        js,
+        status: "Saved popup assets.".to_string(),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reset_popup_assets(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: String,
+    reset_html: bool,
+    reset_js: bool,
+) -> Result<PopupAssetsDto, String> {
+    let css_path = popup_css_path();
+    let html_path = popup_html_path();
+    let js_path = popup_js_path();
+    let css = default_popup_css(&theme);
+    std::fs::write(&css_path, &css).map_err(|e| format!("writing popup.css: {e}"))?;
+    let html = if reset_html {
+        std::fs::write(&html_path, "").map_err(|e| format!("writing popup.html: {e}"))?;
+        String::new()
+    } else {
+        std::fs::read_to_string(&html_path).unwrap_or_default()
+    };
+    let js = if reset_js {
+        std::fs::write(&js_path, "").map_err(|e| format!("writing popup.js: {e}"))?;
+        String::new()
+    } else {
+        std::fs::read_to_string(&js_path).unwrap_or_default()
+    };
+    let _ = app.emit("popup://css-updated", css.clone());
+    let _ = app.emit(
+        "popup://assets-updated",
+        PopupAssetsEvent { css: css.clone(), html: html.clone(), js: js.clone() },
+    );
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+    Ok(PopupAssetsDto {
+        css_path: css_path.to_string_lossy().into_owned(),
+        html_path: html_path.to_string_lossy().into_owned(),
+        js_path: js_path.to_string_lossy().into_owned(),
+        css,
+        html,
+        js,
+        status: format!("Reset popup assets to {theme} theme."),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_popup_initial_state(state: State<'_, AppState>) -> Result<PopupInitialStateDto, String> {
+    let show = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.popup_show.clone()
+    };
+    Ok(PopupInitialStateDto {
+        show,
+        assets: read_popup_assets("Loaded popup assets."),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_placed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    payload: PopupPlacedRequest,
+) -> Result<PhysRectDto, String> {
+    let win = app
+        .get_webview_window("popup")
+        .ok_or_else(|| "popup window not available".to_string())?;
+    let placed = popup::place_and_show_popup(
+        &win,
+        payload.anchor,
+        payload.monitor,
+        payload.avoid_anchor,
+        payload.w,
+        payload.view_h,
+    )?;
+    if let Ok(mut inner) = state.inner.lock() {
+        inner.popup_visible = true;
+    }
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::PopupPlaced {
+            x: placed.x,
+            y: placed.y,
+            w: placed.w,
+            h: placed.h,
+            content_h: payload.content_h,
+            view_h: placed.h,
+        });
+    }
+    Ok(placed)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_action(
+    state: State<'_, AppState>,
+    action: String,
+    payload: Option<String>,
+    index: Option<usize>,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupAction { action, payload, index })
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_hover_changed(
+    state: State<'_, AppState>,
+    over_popup: bool,
+    local_x: Option<i32>,
+    local_y: Option<i32>,
+    query: Option<String>,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupHoverChanged {
+            over_popup,
+            local_x,
+            local_y,
+            query,
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_scrolled(state: State<'_, AppState>, scroll: i32) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupScrolled { scroll })
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_selection_toggled(
+    state: State<'_, AppState>,
+    card_index: usize,
+    entry_index: usize,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupSelectionToggled {
+            card_index,
+            entry_index,
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn take_pending_sentence(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    Ok(inner.pending_sentence.take())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]

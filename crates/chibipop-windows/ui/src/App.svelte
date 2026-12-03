@@ -11,6 +11,7 @@
     onExternalConfigUpdated,
     onLogUpdate,
     onMeikiocrProgress,
+    onOpenSentenceSearch,
     onProgress,
     onRuntimeStatus,
     onSelectTab,
@@ -19,6 +20,7 @@
     quitApp,
     reloadFromDisk,
     setShowAdvanced,
+    takePendingSentence,
   } from './lib/api';
   import { TAB_GROUPS, TABS } from './lib/layout';
   import type {
@@ -64,6 +66,7 @@
   let screenshotResetTargets = $state(false);
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
+  let pendingSentence = $state<string | null>(null);
 
   let visibleTabs = $derived(
     TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
@@ -113,7 +116,10 @@
   function applyState(next: SettingsStateDto, preserveTab = true) {
     state = next;
     screenshotResetTargets = false;
-    if (!preserveTab && next.initial_tab) {
+    if (next.pending_sentence && next.pending_sentence.trim().length > 0) {
+      pendingSentence = next.pending_sentence;
+      activeTab = 'sentence-search';
+    } else if (!preserveTab && next.initial_tab) {
       const match = TABS.find((t) => t.id === next.initial_tab);
       if (match) activeTab = match.id;
     }
@@ -132,7 +138,16 @@
   onMount(() => {
     const unlisteners: (() => void)[] = [];
 
-    refreshState(false);
+    refreshState(false).then(() => {
+      takePendingSentence()
+        .then((s) => {
+          if (s && s.trim().length > 0) {
+            pendingSentence = s;
+            activeTab = 'sentence-search';
+          }
+        })
+        .catch(() => {});
+    });
 
     Promise.all([
       onRuntimeStatus((rs) => {
@@ -162,6 +177,12 @@
             state.show_advanced = true;
           }
           activeTab = match.id;
+        }
+      }),
+      onOpenSentenceSearch(({ sentence }) => {
+        if (sentence && sentence.trim().length > 0) {
+          pendingSentence = sentence;
+          activeTab = 'sentence-search';
         }
       }),
       onExternalConfigUpdated(() => {
@@ -433,6 +454,8 @@
               <SentenceSearchTab
                 themeName={state.cfg.popup.theme}
                 customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+                initialSentence={pendingSentence}
+                onConsumedInitialSentence={() => (pendingSentence = null)}
               />
             {:else if activeTab === 'popup'}
               <PopupTab

@@ -1,7 +1,15 @@
 //! Windows Named Pipe IPC server and settings child manager.
 
 use anyhow::{Context, Result};
+use chibipop::config::ResolvedConfig;
+use chibipop::dict::gloss::{extent, render_html, RoleFilter, Selection};
+use chibipop::dict::pitch::{marked_morae, Position};
+use chibipop::geom::PhysRect;
+use chibipop::present::{top_expr, AnkiPopupState, Card, Presentation};
+use chibipop::select::{Coverage, Selections};
+use chibipop::ui::theme::Theme;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -23,6 +31,148 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
+/// Serializable physical-pixel rectangle.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PhysRectDto {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl From<PhysRect> for PhysRectDto {
+    fn from(r: PhysRect) -> Self {
+        Self { x: r.x, y: r.y, w: r.w, h: r.h }
+    }
+}
+
+impl From<PhysRectDto> for PhysRect {
+    fn from(r: PhysRectDto) -> Self {
+        Self { x: r.x, y: r.y, w: r.w, h: r.h }
+    }
+}
+
+/// One glossary entry inside a dictionary block.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupEntryDto {
+    pub entry_index: u32,
+    pub entry_id: i64,
+    pub tags: Vec<String>,
+    pub glosses: Vec<String>,
+    pub glosses_html: Vec<String>,
+    pub coverage: String,
+}
+
+/// One dictionary block on a popup card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupBlockDto {
+    pub dict_name: String,
+    pub dict_id: i64,
+    pub entries: Vec<PopupEntryDto>,
+}
+
+/// One rendered pitch accent row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupPitchDto {
+    pub position_label: String,
+    pub html: String,
+    pub dicts: Vec<String>,
+}
+
+/// The top dictionary card for the popup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupCardDto {
+    pub written: Option<String>,
+    pub reading: Option<String>,
+    pub expression: String,
+    pub pos: Vec<String>,
+    pub inflections: Vec<String>,
+    pub freq: Option<i64>,
+    pub pitch: Vec<PopupPitchDto>,
+    pub blocks: Vec<PopupBlockDto>,
+}
+
+/// One collapsed card row in the popup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupCollapsedDto {
+    pub card_index: usize,
+    pub written: Option<String>,
+    pub reading: Option<String>,
+    pub summary: String,
+}
+
+/// Serializable presentation model for the popup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupPresentationDto {
+    pub top: Option<PopupCardDto>,
+    pub collapsed: Vec<PopupCollapsedDto>,
+    pub sentence: Option<String>,
+    pub surface: Option<String>,
+}
+
+/// Selection state for the top popup card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupSelectionDto {
+    pub selected_entries: Vec<u32>,
+    pub partial_entries: Vec<u32>,
+}
+
+/// Full payload for showing the Tauri popup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupShowPayload {
+    pub presentation: PopupPresentationDto,
+    pub anchor: PhysRectDto,
+    pub monitor: PhysRectDto,
+    pub max_width_pct: u8,
+    pub max_height_pct: u8,
+    pub avoid_anchor: bool,
+    pub scroll: i32,
+    pub show_back: bool,
+    pub side_panel: bool,
+    pub layout_mode: String,
+    pub opacity: f32,
+    pub exclude_from_capture: bool,
+    pub anki_enabled: bool,
+    pub anki_status: String,
+    pub actions_enabled: bool,
+    pub selection: Option<PopupSelectionDto>,
+    pub theme_name: String,
+    pub font_name: String,
+    pub theme_css_vars: HashMap<String, String>,
+}
+
+/// Incremental update payload for the Tauri popup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupUpdatePayload {
+    pub scroll: i32,
+    pub show_back: bool,
+    pub anki_enabled: bool,
+    pub anki_status: String,
+    pub selection: Option<PopupSelectionDto>,
+}
+
+/// Editable popup CSS, HTML, and JS assets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupAssetsDto {
+    pub css_path: String,
+    pub html_path: String,
+    pub js_path: String,
+    pub css: String,
+    pub html: String,
+    pub js: String,
+    pub status: String,
+}
+
+/// Options for building a `PopupShowPayload`.
+#[derive(Debug, Clone, Copy)]
+pub struct PopupShowOptions {
+    pub anchor: PhysRect,
+    pub monitor: PhysRect,
+    pub avoid_anchor: bool,
+    pub scroll: i32,
+    pub show_back: bool,
+}
+
 /// Messages received from the settings window.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -34,6 +184,37 @@ pub enum ClientToDaemon {
     OpenSearch { mode: String, profile_id: String },
     RestartApp,
     QuitApp,
+    PopupPlaced {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        content_h: i32,
+        view_h: i32,
+    },
+    PopupAction {
+        action: String,
+        #[serde(default)]
+        payload: Option<String>,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    PopupHoverChanged {
+        over_popup: bool,
+        #[serde(default)]
+        local_x: Option<i32>,
+        #[serde(default)]
+        local_y: Option<i32>,
+        #[serde(default)]
+        query: Option<String>,
+    },
+    PopupScrolled {
+        scroll: i32,
+    },
+    PopupSelectionToggled {
+        card_index: usize,
+        entry_index: usize,
+    },
 }
 
 /// Messages sent to the settings window.
@@ -61,8 +242,309 @@ pub enum DaemonToClient {
     ConfigUpdated,
     ShowWindow {
         tab: Option<String>,
+        #[serde(default)]
+        sentence: Option<String>,
+    },
+    PopupShow {
+        payload: Box<PopupShowPayload>,
+    },
+    PopupUpdate {
+        payload: PopupUpdatePayload,
+    },
+    PopupHide,
+    PopupCssUpdated {
+        css: String,
+    },
+    PopupAssetsUpdated {
+        css: String,
+        html: String,
+        js: String,
     },
     Shutdown,
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn rgb_css(c: (u8, u8, u8)) -> String {
+    format!("rgb({}, {}, {})", c.0, c.1, c.2)
+}
+
+/// Maps `AnkiPopupState` to a stable status string.
+pub fn anki_status_label(anki: &AnkiPopupState, expr: &str) -> String {
+    if !anki.enabled {
+        return "disabled".to_string();
+    }
+    if anki.adding {
+        return "adding".to_string();
+    }
+    if anki.saving {
+        return "saving".to_string();
+    }
+    if !anki.connected {
+        return "offline".to_string();
+    }
+    if anki.failed {
+        return "failed".to_string();
+    }
+    if anki.added.contains(expr) {
+        return "added".to_string();
+    }
+    if anki.updated.contains(expr) {
+        return "updated".to_string();
+    }
+    if anki.dupes.contains(expr) {
+        return if anki.update_dupes { "update" } else { "duplicate" }.to_string();
+    }
+    if anki.checking {
+        return "checking".to_string();
+    }
+    "ready".to_string()
+}
+
+/// Converts a `Theme` into CSS custom properties.
+pub fn theme_to_css_vars(theme: &Theme) -> HashMap<String, String> {
+    let mut vars = HashMap::new();
+    vars.insert("--popup-bg".to_string(), rgb_css(theme.background));
+    vars.insert("--popup-border".to_string(), rgb_css(theme.border));
+    vars.insert("--popup-separator".to_string(), rgb_css(theme.separator));
+    vars.insert("--popup-headword".to_string(), rgb_css(theme.headword_text));
+    vars.insert("--popup-reading".to_string(), rgb_css(theme.reading_text));
+    vars.insert("--popup-body".to_string(), rgb_css(theme.body_text));
+    vars.insert("--popup-dict-label".to_string(), rgb_css(theme.dict_label_text));
+    vars.insert("--popup-collapsed".to_string(), rgb_css(theme.collapsed_text));
+    vars.insert("--popup-dimmed".to_string(), rgb_css(theme.dimmed_text));
+    vars.insert("--popup-frequency".to_string(), rgb_css(theme.frequency_text));
+    vars.insert("--popup-accent".to_string(), rgb_css(theme.accent));
+    vars.insert("--accent".to_string(), rgb_css(theme.accent));
+    vars.insert("--popup-separator-height".to_string(), format!("{}px", theme.separator_height));
+    vars.insert("--popup-font".to_string(), theme.font_name.clone());
+    vars.insert("--popup-headword-size".to_string(), format!("{}px", theme.headword_size));
+    vars.insert("--popup-reading-size".to_string(), format!("{}px", theme.reading_size));
+    vars.insert("--popup-body-size".to_string(), format!("{}px", theme.body_size));
+    vars.insert("--popup-dict-label-size".to_string(), format!("{}px", theme.dict_label_size));
+    vars.insert("--popup-collapsed-size".to_string(), format!("{}px", theme.collapsed_size));
+    vars.insert("--popup-dimmed-size".to_string(), format!("{}px", theme.dimmed_size));
+    vars.insert("--popup-frequency-size".to_string(), format!("{}px", theme.frequency_size));
+    vars.insert("--popup-padding".to_string(), format!("{}px", theme.padding));
+    vars.insert("--popup-radius".to_string(), format!("{}px", theme.corner_radius));
+    vars.insert("--popup-border-width".to_string(), format!("{}px", theme.border_width));
+    vars.insert("--popup-opacity".to_string(), format!("{:.3}", theme.opacity));
+    vars
+}
+
+fn build_pitch_dtos(card: &Card) -> Vec<PopupPitchDto> {
+    let Some(reading) = card
+        .reading
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .or_else(|| card.written.as_deref().filter(|w| !w.is_empty()))
+    else {
+        return Vec::new();
+    };
+    card.pitch
+        .iter()
+        .map(|row| {
+            let position_label = match &row.accent.position {
+                Position::Downstep(n) => format!("[{n}]"),
+                Position::Pattern(p) => format!("[{p}]"),
+            };
+            let html: String = marked_morae(reading, &row.accent.position)
+                .into_iter()
+                .map(|mora| {
+                    let mut edges = Vec::new();
+                    if mora.high {
+                        edges.push("border-top:1px solid currentColor");
+                    }
+                    if mora.fall {
+                        edges.push("border-right:1px solid currentColor");
+                    }
+                    let text = escape_html(mora.mora.text);
+                    if edges.is_empty() {
+                        text
+                    } else {
+                        format!("<span style=\"{}\">{text}</span>", edges.join(";"))
+                    }
+                })
+                .collect();
+            PopupPitchDto {
+                position_label,
+                html,
+                dicts: row.dicts.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Computes top-card selection DTO from `Selections`.
+pub fn build_popup_selection_dto(
+    presentation: &Presentation,
+    selections: Option<&Selections>,
+    roles: RoleFilter,
+) -> Option<PopupSelectionDto> {
+    let sel = selections?.cards.first()?;
+    let card = presentation.top.as_ref()?;
+    let mut selected_entries = Vec::new();
+    let mut partial_entries = Vec::new();
+    let mut idx = 0u32;
+    for block in &card.blocks {
+        for entry in &block.entries {
+            if let Some(ext) = extent(&entry.doc, roles) {
+                match sel.coverage(idx, ext) {
+                    Coverage::All => selected_entries.push(idx),
+                    Coverage::Partial => partial_entries.push(idx),
+                    Coverage::None => {}
+                }
+            }
+            idx += 1;
+        }
+    }
+    Some(PopupSelectionDto {
+        selected_entries,
+        partial_entries,
+    })
+}
+
+/// Converts core `Presentation` into `PopupPresentationDto`.
+pub fn build_popup_presentation_dto(
+    presentation: &Presentation,
+    selections: Option<&Selections>,
+    render: chibipop::ui::layout::RenderSettings,
+) -> PopupPresentationDto {
+    let roles = render.roles;
+    let top_sel = selections.and_then(|s| s.cards.first());
+    let top = presentation.top.as_ref().map(|card| {
+        let expression = match (&card.written, &card.reading) {
+            (Some(w), _) => w.clone(),
+            (None, Some(r)) => r.clone(),
+            (None, None) => String::new(),
+        };
+        let mut entry_index = 0u32;
+        let blocks = card
+            .blocks
+            .iter()
+            .map(|block| {
+                let entries = block
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let idx = entry_index;
+                        entry_index += 1;
+                        let coverage = match (top_sel, extent(&entry.doc, roles)) {
+                            (Some(sel), Some(ext)) => match sel.coverage(idx, ext) {
+                                Coverage::All => "all",
+                                Coverage::Partial => "partial",
+                                Coverage::None => "none",
+                            },
+                            _ => "none",
+                        };
+                        PopupEntryDto {
+                            entry_index: idx,
+                            entry_id: entry.entry_id,
+                            tags: entry.tags.clone(),
+                            glosses: entry.glosses.clone(),
+                            glosses_html: render_html(&entry.doc, Selection::Whole, roles),
+                            coverage: coverage.to_string(),
+                        }
+                    })
+                    .collect();
+                PopupBlockDto {
+                    dict_name: block.dict_name.clone(),
+                    dict_id: block.dict_id,
+                    entries,
+                }
+            })
+            .collect();
+        PopupCardDto {
+            written: card.written.clone(),
+            reading: card.reading.clone(),
+            expression,
+            pos: if roles.part_of_speech { card.pos.clone() } else { Vec::new() },
+            inflections: if render.inflections { card.inflections.clone() } else { Vec::new() },
+            freq: card.freq,
+            pitch: build_pitch_dtos(card),
+            blocks,
+        }
+    });
+    let collapsed = presentation
+        .collapsed
+        .iter()
+        .enumerate()
+        .map(|(i, row)| PopupCollapsedDto {
+            card_index: i,
+            written: row.written.clone(),
+            reading: row.reading.clone(),
+            summary: row.summary.clone(),
+        })
+        .collect();
+    PopupPresentationDto {
+        top,
+        collapsed,
+        sentence: presentation.sentence.clone(),
+        surface: presentation
+            .surface
+            .as_ref()
+            .and_then(|s| s.as_str().map(ToOwned::to_owned)),
+    }
+}
+
+/// Builds a `PopupShowPayload` from daemon state.
+pub fn build_popup_show_payload(
+    cfg: &ResolvedConfig,
+    theme: &Theme,
+    presentation: &Presentation,
+    anki: &AnkiPopupState,
+    selections: Option<&Selections>,
+    opts: PopupShowOptions,
+) -> PopupShowPayload {
+    let render = cfg.popup.render_settings();
+    let roles = render.roles;
+    let expr = top_expr(presentation);
+    let layout_mode = match cfg.popup.layout_mode {
+        chibipop::config::LayoutMode::Compact => "compact",
+        chibipop::config::LayoutMode::Roomy => "roomy",
+    };
+    PopupShowPayload {
+        presentation: build_popup_presentation_dto(presentation, selections, render),
+        anchor: opts.anchor.into(),
+        monitor: opts.monitor.into(),
+        max_width_pct: cfg.popup.max_width_percent,
+        max_height_pct: cfg.popup.max_height_percent,
+        avoid_anchor: opts.avoid_anchor,
+        scroll: opts.scroll,
+        show_back: opts.show_back,
+        side_panel: cfg.popup.side_panel,
+        layout_mode: layout_mode.to_string(),
+        opacity: theme.opacity,
+        exclude_from_capture: cfg.popup.exclude_from_capture,
+        anki_enabled: anki.enabled,
+        anki_status: anki_status_label(anki, expr),
+        actions_enabled: cfg.actions.enabled,
+        selection: build_popup_selection_dto(presentation, selections, roles),
+        theme_name: cfg.popup.theme.clone(),
+        font_name: theme.font_name.clone(),
+        theme_css_vars: theme_to_css_vars(theme),
+    }
+}
+
+/// Builds a `PopupUpdatePayload` from daemon state.
+pub fn build_popup_update_payload(
+    presentation: &Presentation,
+    anki: &AnkiPopupState,
+    selections: Option<&Selections>,
+    roles: RoleFilter,
+    scroll: i32,
+    show_back: bool,
+) -> PopupUpdatePayload {
+    let expr = top_expr(presentation);
+    PopupUpdatePayload {
+        scroll,
+        show_back,
+        anki_enabled: anki.enabled,
+        anki_status: anki_status_label(anki, expr),
+        selection: build_popup_selection_dto(presentation, selections, roles),
+    }
 }
 
 struct RawPipe(HANDLE);
@@ -283,7 +765,7 @@ fn read_client_loop(
             }
         };
         let Some(bytes) = chunk else {
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(1));
             continue;
         };
         let _ = pending.write_all(&bytes);

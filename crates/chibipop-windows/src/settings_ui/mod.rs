@@ -2,6 +2,7 @@ mod commands;
 mod dictionary;
 mod ipc;
 mod meikiocr;
+mod popup;
 mod search;
 
 use std::path::PathBuf;
@@ -24,13 +25,25 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
     use ipc::{ClientToDaemon, DaemonToClient, IpcClient};
     use serde::Serialize;
     use std::sync::Mutex;
-    use tauri::{Emitter, Manager, PhysicalPosition, WindowEvent};
+    use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
     #[derive(Clone, Serialize)]
     struct LogUpdateEvent {
         revision: u64,
         text: String,
         snapshot: bool,
+    }
+
+    #[derive(Clone, Serialize)]
+    struct OpenSentenceSearchEvent {
+        sentence: String,
+    }
+
+    #[derive(Clone, Serialize)]
+    struct PopupAssetsEvent {
+        css: String,
+        html: String,
+        js: String,
     }
 
     chibipop::update::cleanup_old();
@@ -73,6 +86,10 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         fallback_notice: None,
     };
 
+    let exclude_from_capture = form.cfg.popup.exclude_from_capture;
+    let is_live = args.mode == "live";
+    let show_main_on_start = !is_live || args.tab.is_some();
+
     let state = AppState {
         mode: args.mode,
         config_path,
@@ -91,6 +108,9 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             logs: String::new(),
             installed_fonts,
             ocr_languages,
+            pending_sentence: None,
+            popup_show: None,
+            popup_visible: false,
         }),
     };
 
@@ -99,10 +119,32 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(move |app| {
-            if let Some((x, y)) = saved_pos {
-                if let Some(win) = app.get_webview_window("main") {
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some((x, y)) = saved_pos {
                     let _ = win.set_position(PhysicalPosition::new(x, y));
                 }
+                if show_main_on_start {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            if is_live {
+                let popup_win = WebviewWindowBuilder::new(
+                    app,
+                    "popup",
+                    WebviewUrl::App("popup.html".into()),
+                )
+                .title("Chibipop Popup")
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .shadow(false)
+                .focused(false)
+                .visible(false)
+                .build()?;
+                let _ = popup::configure_popup_hwnd(&popup_win, exclude_from_capture);
             }
             if let Some(client) = ipc {
                 let handle = app.handle().clone();
@@ -164,7 +206,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                     DaemonToClient::ConfigUpdated => {
                         let _ = handle.emit("settings://external-config-updated", ());
                     }
-                    DaemonToClient::ShowWindow { tab } => {
+                    DaemonToClient::ShowWindow { tab, sentence } => {
                         if let Some(win) = handle.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.unminimize();
@@ -173,6 +215,72 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                         if let Some(tab_id) = tab {
                             let _ = handle.emit("settings://select-tab", tab_id);
                         }
+                        if let Some(text) = sentence {
+                            let st = handle.state::<AppState>();
+                            if let Ok(mut inner) = st.inner.lock() {
+                                inner.pending_sentence = Some(text.clone());
+                            }
+                            let _ = handle.emit(
+                                "settings://open-sentence-search",
+                                OpenSentenceSearchEvent { sentence: text },
+                            );
+                        }
+                    }
+                    DaemonToClient::PopupShow { payload } => {
+                        let was_visible = {
+                            let st = handle.state::<AppState>();
+                            let mut guard = st.inner.lock().ok();
+                            if let Some(inner) = guard.as_deref_mut() {
+                                inner.popup_show = Some((*payload).clone());
+                                inner.popup_visible
+                            } else {
+                                false
+                            }
+                        };
+                        if let Some(win) = handle.get_webview_window("popup") {
+                            let _ = popup::set_popup_capture_affinity(
+                                &win,
+                                payload.exclude_from_capture,
+                            );
+                            if !was_visible {
+                                let _ = popup::move_hidden_to_monitor(&win, payload.monitor);
+                            }
+                        }
+                        let _ = handle.emit("popup://show", *payload);
+                    }
+                    DaemonToClient::PopupUpdate { payload } => {
+                        let st = handle.state::<AppState>();
+                        if let Ok(mut inner) = st.inner.lock() {
+                            if let Some(show) = inner.popup_show.as_mut() {
+                                show.scroll = payload.scroll;
+                                show.show_back = payload.show_back;
+                                show.anki_enabled = payload.anki_enabled;
+                                show.anki_status = payload.anki_status.clone();
+                                show.selection = payload.selection.clone();
+                            }
+                        }
+                        let _ = handle.emit("popup://update", payload);
+                    }
+                    DaemonToClient::PopupHide => {
+                        let st = handle.state::<AppState>();
+                        if let Ok(mut inner) = st.inner.lock() {
+                            inner.popup_visible = false;
+                            inner.popup_show = None;
+                        }
+                        if let Some(win) = handle.get_webview_window("popup") {
+                            let _ = popup::hide_popup_hwnd(&win);
+                        }
+                        let _ = handle.emit("popup://hide", ());
+                    }
+                    DaemonToClient::PopupCssUpdated { css } => {
+                        let _ = handle.emit("popup://css-updated", css);
+                    }
+                    DaemonToClient::PopupAssetsUpdated { css, html, js } => {
+                        let _ = handle.emit("popup://css-updated", css.clone());
+                        let _ = handle.emit(
+                            "popup://assets-updated",
+                            PopupAssetsEvent { css, html, js },
+                        );
                     }
                     DaemonToClient::Shutdown => {
                         handle.exit(0);
@@ -184,32 +292,29 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
+                if window.label() == "popup" {
+                    api.prevent_close();
+                    if let Ok(mut inner) = st.inner.lock() {
+                        inner.popup_visible = false;
+                    }
+                    if let Some(win) = window.app_handle().get_webview_window("popup") {
+                        let _ = popup::hide_popup_hwnd(&win);
+                    }
+                    return;
+                }
                 let mut prefs = WindowPrefs::load(&st.window_prefs_path);
                 if let Ok(pos) = window.outer_position() {
                     prefs.x = Some(pos.x);
                     prefs.y = Some(pos.y);
                 }
-                let bg_on_close = if let Ok(inner) = st.inner.lock() {
+                if let Ok(inner) = st.inner.lock() {
                     prefs.show_advanced = inner.show_advanced;
-                    inner
-                        .form
-                        .background_on_close
-                        .unwrap_or(inner.form.cfg.application.background_on_close)
-                } else {
-                    true
-                };
+                }
                 prefs.save(&st.window_prefs_path);
 
                 if st.mode == "live" && st.ipc.is_some() {
-                    if bg_on_close {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else {
-                        if let Some(client) = &st.ipc {
-                            let _ = client.send(&ClientToDaemon::QuitApp);
-                        }
-                        window.app_handle().exit(0);
-                    }
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
         })
@@ -226,6 +331,16 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::load_popup_css,
             commands::save_popup_css,
             commands::reset_popup_css,
+            commands::load_popup_assets,
+            commands::save_popup_assets,
+            commands::reset_popup_assets,
+            commands::get_popup_initial_state,
+            commands::popup_placed,
+            commands::popup_action,
+            commands::popup_hover_changed,
+            commands::popup_scrolled,
+            commands::popup_selection_toggled,
+            commands::take_pending_sentence,
             commands::check_for_updates,
             commands::restart_app,
             commands::install_meikiocr,

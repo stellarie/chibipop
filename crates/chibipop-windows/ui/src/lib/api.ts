@@ -16,6 +16,16 @@ import type {
   SettingsStateDto,
   UpdateCheckDto,
 } from './types';
+import type {
+  OpenSentenceSearchEvent,
+  PhysRectDto,
+  PopupActionKind,
+  PopupAssetsDto,
+  PopupAssetsUpdatedEvent,
+  PopupInitialStateDto,
+  PopupShowPayload,
+  PopupUpdatePayload,
+} from './popup-types';
 
 export function getInitialState(): Promise<SettingsStateDto> {
   return invoke<SettingsStateDto>('get_initial_state');
@@ -137,4 +147,101 @@ export function onSelectTab(cb: (tab: string) => void): Promise<UnlistenFn> {
 
 export function onExternalConfigUpdated(cb: () => void): Promise<UnlistenFn> {
   return listen<unknown>('settings://external-config-updated', () => cb());
+}
+
+export function onOpenSentenceSearch(
+  cb: (payload: OpenSentenceSearchEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<OpenSentenceSearchEvent>('settings://open-sentence-search', (e) => cb(e.payload));
+}
+
+export function takePendingSentence(): Promise<string | null> {
+  return invoke<string | null>('take_pending_sentence');
+}
+
+export function getPopupInitialState(): Promise<PopupInitialStateDto> {
+  return invoke<PopupInitialStateDto>('get_popup_initial_state');
+}
+
+export function popupPlaced(args: {
+  anchor: PhysRectDto;
+  monitor: PhysRectDto;
+  avoid_anchor: boolean;
+  w: number;
+  view_h: number;
+  content_h: number;
+}): Promise<PhysRectDto> {
+  return invoke<PhysRectDto>('popup_placed', { payload: args });
+}
+
+export function popupAction(
+  action: PopupActionKind,
+  payload?: string | null,
+  index?: number | null,
+): Promise<void> {
+  return invoke<void>('popup_action', {
+    action,
+    payload: payload ?? null,
+    index: index ?? null,
+  });
+}
+
+export function popupHoverChanged(
+  over_popup: boolean,
+  local_x?: number | null,
+  local_y?: number | null,
+  query?: string | null,
+): Promise<void> {
+  return invoke<void>('popup_hover_changed', {
+    over_popup,
+    local_x: local_x ?? null,
+    local_y: local_y ?? null,
+    query: query ?? null,
+  });
+}
+
+export function popupScrolled(scroll: number): Promise<void> {
+  return invoke<void>('popup_scrolled', { scroll });
+}
+
+export function popupSelectionToggled(card_index: number, entry_index: number): Promise<void> {
+  return invoke<void>('popup_selection_toggled', { card_index, entry_index });
+}
+
+export function loadPopupAssets(): Promise<PopupAssetsDto> {
+  return invoke<PopupAssetsDto>('load_popup_assets');
+}
+
+export function savePopupAssets(css: string, html: string, js: string): Promise<PopupAssetsDto> {
+  return invoke<PopupAssetsDto>('save_popup_assets', { css, html, js });
+}
+
+export function resetPopupAssets(
+  theme: string,
+  reset_html: boolean,
+  reset_js: boolean,
+): Promise<PopupAssetsDto> {
+  return invoke<PopupAssetsDto>('reset_popup_assets', { theme, reset_html, reset_js });
+}
+
+export function onPopupShow(cb: (payload: PopupShowPayload) => void): Promise<UnlistenFn> {
+  return listen<PopupShowPayload>('popup://show', (e) => cb(e.payload));
+}
+
+export function onPopupUpdate(cb: (payload: PopupUpdatePayload) => void): Promise<UnlistenFn> {
+  return listen<PopupUpdatePayload>('popup://update', (e) => cb(e.payload));
+}
+
+export function onPopupHide(cb: () => void): Promise<UnlistenFn> {
+  return listen<unknown>('popup://hide', () => cb());
+}
+
+export function onPopupCssUpdated(cb: (css: string) => void): Promise<UnlistenFn> {
+  return listen<string>('popup://css-updated', (e) => cb(e.payload));
+}
+
+export function onPopupAssetsUpdated(
+  cb: (payload: PopupAssetsUpdatedEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<PopupAssetsUpdatedEvent>('popup://assets-updated', (e) => cb(e.payload));
 }

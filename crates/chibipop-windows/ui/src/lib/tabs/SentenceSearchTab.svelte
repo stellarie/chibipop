@@ -6,9 +6,16 @@
   interface Props {
     themeName: string;
     customCss?: string;
+    initialSentence?: string | null;
+    onConsumedInitialSentence?: () => void;
   }
 
-  let { themeName, customCss = '' }: Props = $props();
+  let {
+    themeName,
+    customCss = '',
+    initialSentence = null,
+    onConsumedInitialSentence,
+  }: Props = $props();
 
   let text = $state('');
   let loading = $state(false);
@@ -16,6 +23,21 @@
   let result = $state<SearchResultDto | null>(null);
   let invokeError = $state<string | null>(null);
   let requestSeq = 0;
+
+  $effect(() => {
+    if (!initialSentence || !initialSentence.trim()) return;
+    const incoming = initialSentence;
+    text = incoming;
+    clearSelection();
+    onConsumedInitialSentence?.();
+    const list = [...incoming];
+    const firstIdx = list.findIndex((c) => c.trim().length > 0);
+    if (firstIdx >= 0) {
+      queueMicrotask(() => {
+        lookupAt(firstIdx);
+      });
+    }
+  });
 
   let chars = $derived<string[]>([...text]);
   let hasText = $derived(text.trim().length > 0);

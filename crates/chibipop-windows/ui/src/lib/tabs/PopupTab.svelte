@@ -64,7 +64,7 @@
           <option value="custom">Custom</option>
         </select>
         {#if cfg.popup.theme === 'custom'}
-          <button type="button" onclick={onOpenCssEditor}>Edit CSS...</button>
+          <button type="button" onclick={onOpenCssEditor}>Edit CSS / HTML / JS...</button>
         {/if}
       </div>
     </div>
@@ -110,7 +110,7 @@
         <div class="field-help">Opens the style editor for colors, spacing, and other details.</div>
       </div>
       <div class="field-control">
-        <button type="button" onclick={onOpenCssEditor}>Edit popup.css...</button>
+        <button type="button" onclick={onOpenCssEditor}>Open Popup Studio...</button>
       </div>
     </div>
   {/if}
