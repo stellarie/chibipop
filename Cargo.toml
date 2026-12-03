@@ -4,7 +4,7 @@
 # and the `data/` + `tests/fixtures/` paths it resolves against are
 # untouched by the split) plus one bin crate per platform.
 # `chibipop-linux` joins as a sibling.
-members = ["crates/chibipop-windows", "crates/chibipop-settings-windows", "crates/chibipop-linux"]
+members = ["crates/chibipop-windows", "crates/chibipop-linux"]
 # Both bins are deliberately named `chibipop`, and cargo uplifts
 # every bin to target/<profile>/chibipop - so any single link-producing
 # invocation (test/build/run) that spans BOTH bin crates races two linkers

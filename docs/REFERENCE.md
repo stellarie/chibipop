@@ -292,8 +292,9 @@ for a few seconds. Note `probe` always draws both, being the diagnostic view;
 the app on shipped defaults draws only the match box, so a real hover shows
 one box where `probe` shows several.
 
-Windows settings run in `chibipop-settings.exe`, a separate Tauri v2 + Svelte 5 process
-that communicates with `chibipop.exe` over a Windows Named Pipe. It uses ten tabs: Popup,
+Windows settings run in an embedded Tauri v2 + Svelte 5 window inside `chibipop.exe`
+(spawned as `chibipop.exe settings-ui` in live mode and communicating over a Windows Named Pipe).
+It uses ten tabs: Popup,
 General, Shortcuts, Profiles, Dictionaries, Text recognition, Anki, Extensions, Debug, and
 Logs. All shortcut controls appear together on Shortcuts. Optional shortcuts have Clear
 buttons. Escape remains reserved for closing the popup. General > Window behavior controls

@@ -1,44 +1,29 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-#![warn(missing_unsafe_on_extern)]
-#![warn(unsafe_attr_outside_unsafe)]
-#![warn(unsafe_op_in_unsafe_fn)]
-
-#[cfg(windows)]
 mod commands;
-#[cfg(windows)]
 mod dictionary;
-#[cfg(windows)]
 mod ipc;
-#[cfg(windows)]
 mod meikiocr;
 
-#[cfg(windows)]
-fn main() -> anyhow::Result<()> {
+use std::path::PathBuf;
+
+/// Launch parameters for the Tauri settings window.
+pub struct SettingsUiArgs {
+    pub config: Option<PathBuf>,
+    pub dict: Option<PathBuf>,
+    pub mode: String,
+    pub ipc_pipe: Option<String>,
+    pub tab: Option<String>,
+}
+
+/// Runs the Tauri v2 settings window event loop.
+pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
     use chibipop::config;
     use chibipop::library::Library;
     use chibipop::settings;
-    use clap::Parser;
     use commands::{AppState, InnerState, RuntimeStatusDto, WindowPrefs};
     use ipc::{ClientToDaemon, DaemonToClient, IpcClient};
     use serde::Serialize;
-    use std::path::PathBuf;
     use std::sync::Mutex;
     use tauri::{Emitter, Manager, PhysicalPosition, WindowEvent};
-
-    #[derive(Parser)]
-    #[command(name = "chibipop-settings")]
-    struct Args {
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        dict: Option<PathBuf>,
-        #[arg(long, default_value = "standalone")]
-        mode: String,
-        #[arg(long)]
-        ipc_pipe: Option<String>,
-        #[arg(long)]
-        tab: Option<String>,
-    }
 
     #[derive(Clone, Serialize)]
     struct LogUpdateEvent {
@@ -48,7 +33,6 @@ fn main() -> anyhow::Result<()> {
     }
 
     chibipop::update::cleanup_old();
-    let args = Args::parse();
     let exe = std::env::current_exe()?;
     let exe_dir = exe
         .parent()
@@ -252,10 +236,4 @@ fn main() -> anyhow::Result<()> {
         .run(tauri::generate_context!())
         .map_err(|e| anyhow::anyhow!("running settings window: {e}"))?;
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn main() -> std::process::ExitCode {
-    eprintln!("chibipop-settings-windows: this binary only runs on Windows");
-    std::process::ExitCode::FAILURE
 }

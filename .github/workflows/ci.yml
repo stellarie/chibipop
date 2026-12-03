@@ -54,13 +54,13 @@ jobs:
         with:
           node-version: lts/*
           cache: 'pnpm'
-          cache-dependency-path: crates/chibipop-settings-windows/ui/pnpm-lock.yaml
+          cache-dependency-path: crates/chibipop-windows/ui/pnpm-lock.yaml
 
       - name: Build Windows settings UI
         shell: bash
         run: |
-          pnpm --dir crates/chibipop-settings-windows/ui install --frozen-lockfile
-          pnpm --dir crates/chibipop-settings-windows/ui build
+          pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile
+          pnpm --dir crates/chibipop-windows/ui build
 
       # Runs three times on purpose. Cargo runs tests in parallel threads of
       # one process, and the wheel accumulator's process-global statics
@@ -155,9 +155,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: chibipop-dev-windows-x64
-          path: |
-            target/release/chibipop.exe
-            target/release/chibipop-settings.exe
+          path: target/release/chibipop.exe
           if-no-files-found: error
 
   # The second native job, mirrored gates, no cross-compilation.

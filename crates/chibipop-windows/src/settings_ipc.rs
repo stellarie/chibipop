@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -307,15 +307,11 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Returns the path to `chibipop-settings.exe`.
-pub fn settings_exe_path() -> PathBuf {
-    crate::paths::beside_exe("chibipop-settings.exe")
-}
-
-/// Runs `chibipop-settings.exe` in standalone mode.
+/// Runs the embedded settings UI in standalone mode.
 pub fn run_standalone(config_path: &Path, dict_path: &Path) -> Result<ExitStatus> {
-    let exe = settings_exe_path();
+    let exe = std::env::current_exe().context("locating current executable")?;
     Command::new(&exe)
+        .arg("settings-ui")
         .arg("--mode")
         .arg("standalone")
         .arg("--config")
@@ -326,7 +322,7 @@ pub fn run_standalone(config_path: &Path, dict_path: &Path) -> Result<ExitStatus
         .with_context(|| format!("launching {}", exe.display()))
 }
 
-/// Tracks the live `chibipop-settings.exe` child process.
+/// Tracks the live settings child process.
 #[derive(Default)]
 pub struct SettingsChild {
     child: Option<Child>,
@@ -347,7 +343,7 @@ impl SettingsChild {
         }
     }
 
-    /// Spawns `chibipop-settings.exe` if not running.
+    /// Spawns `chibipop.exe settings-ui` if not running.
     /// Returns `Ok(true)` when a new child was spawned.
     pub fn ensure_running(
         &mut self,
@@ -359,9 +355,10 @@ impl SettingsChild {
         if self.is_running() {
             return Ok(false);
         }
-        let exe = settings_exe_path();
+        let exe = std::env::current_exe().context("locating current executable")?;
         let mut cmd = Command::new(&exe);
-        cmd.arg("--mode")
+        cmd.arg("settings-ui")
+            .arg("--mode")
             .arg("live")
             .arg("--config")
             .arg(config_path)

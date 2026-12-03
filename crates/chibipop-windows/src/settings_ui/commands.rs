@@ -1,8 +1,8 @@
 //! Tauri commands, state, and DTOs for the Windows settings window.
 
-use crate::dictionary;
-use crate::ipc::{ClientToDaemon, IpcClient};
-use crate::meikiocr;
+use super::dictionary;
+use super::ipc::{ClientToDaemon, IpcClient};
+use super::meikiocr;
 use chibipop::anki;
 use chibipop::config::{self, Bind, FieldMapping, Platform, ProfileData, ResolvedConfig};
 use chibipop::library::{Library, Role};
@@ -903,11 +903,16 @@ pub fn restart_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), Str
     } else if let Ok(exe) = std::env::current_exe() {
         let target = exe
             .parent()
-            .map(|p| p.join("chibipop-settings.exe"))
+            .map(|p| p.join("chibipop.exe"))
             .filter(|p| p.is_file())
             .unwrap_or(exe);
-        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        let _ = std::process::Command::new(target).args(args).spawn();
+        let _ = std::process::Command::new(target)
+            .arg("settings")
+            .arg("--config")
+            .arg(&state.config_path)
+            .arg("--dict")
+            .arg(&state.dict_path)
+            .spawn();
     }
     app.exit(0);
     Ok(())

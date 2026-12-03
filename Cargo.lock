@@ -818,23 +818,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chibipop-settings-windows"
-version = "0.9.16"
-dependencies = [
- "anyhow",
- "chibipop",
- "clap",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "toml 1.1.3+spec-1.1.0",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "chibipop-windows"
 version = "0.9.16"
 dependencies = [
@@ -845,6 +828,9 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
  "toml 1.1.3+spec-1.1.0",
  "windows 0.62.2",
  "windows-future",

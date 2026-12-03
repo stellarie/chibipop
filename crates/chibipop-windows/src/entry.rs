@@ -91,6 +91,20 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Run the embedded Tauri settings window.
+    #[command(hide = true)]
+    SettingsUi {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        dict: Option<PathBuf>,
+        #[arg(long, default_value = "standalone")]
+        mode: String,
+        #[arg(long)]
+        ipc_pipe: Option<String>,
+        #[arg(long)]
+        tab: Option<String>,
+    },
     /// Print lookups on hover.
     Watch {
         #[arg(long)]
@@ -500,7 +514,22 @@ pub fn run() -> Result<()> {
             let config_path = config.unwrap_or_else(default_config_path);
             let _cfg = chibipop::config::load_or_create(&config_path)
                 .with_context(|| format!("loading config from {}", config_path.display()))?;
-            chibipop_windows::app::settings_only(&config_path, &dict)
+            chibipop_windows::settings_ui::run(chibipop_windows::settings_ui::SettingsUiArgs {
+                config: Some(config_path),
+                dict: Some(dict),
+                mode: "standalone".to_string(),
+                ipc_pipe: None,
+                tab: None,
+            })
+        }
+        Command::SettingsUi { config, dict, mode, ipc_pipe, tab } => {
+            chibipop_windows::settings_ui::run(chibipop_windows::settings_ui::SettingsUiArgs {
+                config,
+                dict,
+                mode,
+                ipc_pipe,
+                tab,
+            })
         }
         Command::Run { dict, rules, config } => {
             let dict = dict_path(dict);

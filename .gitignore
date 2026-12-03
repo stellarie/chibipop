@@ -27,5 +27,5 @@ __pycache__/
 /MEMORY.md
 
 # Windows Tauri settings UI build artifacts
-/crates/chibipop-settings-windows/ui/node_modules/
-/crates/chibipop-settings-windows/ui/dist/
+/crates/chibipop-windows/ui/node_modules/
+/crates/chibipop-windows/ui/dist/

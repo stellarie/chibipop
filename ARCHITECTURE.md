@@ -29,10 +29,9 @@ crates/chibipop-linux/src/    Linux bin: a calloop daemon.
 crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
   input/ action/ plugin/  Hooks, the actions they drive, the plugin host.
   ui/render/            Direct2D paint, DirectWrite TextMeasure adapter.
-  settings_ipc.rs       Named Pipe IPC server and `chibipop-settings.exe` launcher.
-crates/chibipop-settings-windows/  Windows settings bin (`chibipop-settings.exe`).
-  src/                  Tauri v2 backend, Named Pipe IPC client, commands.
-  ui/                   Svelte 5 + Vite frontend for the 10-tab settings window.
+  settings_ipc.rs       Named Pipe IPC server and `settings-ui` child launcher.
+  settings_ui/          Embedded Tauri v2 backend, Named Pipe IPC client, commands.
+crates/chibipop-windows/ui/  Svelte 5 + Vite frontend for the 10-tab settings window.
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
 themes/ plugins/ data/  CSS themes; bundled meikiocr; deconjugator.json.
@@ -43,10 +42,9 @@ tools/ scripts/         Benchmarks and censuses; package-linux.sh.
 
 ## Workspace and seams
 
-The workspace has four crates. Core owns the behavior, and a platform bin owns the OS.
+The workspace has three crates. Core owns the behavior, and a platform bin owns the OS.
 Both platform bins use `[[bin]] name = "chibipop"`. Therefore, one link command must
-never build both binaries. `crates/chibipop-settings-windows` produces
-`chibipop-settings.exe` on Windows and compiles to a refusal stub on other platforms.
+never build both binaries.
 
 ```
 platform bin --Event--> Controller --Command--> platform bin
@@ -357,9 +355,10 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 
 ## Settings and config
 
-- Windows settings run as a separate `chibipop-settings.exe` process built with Tauri v2
-  and Svelte 5 (`crates/chibipop-settings-windows/`). It communicates with `chibipop.exe`
-  over a Windows Named Pipe using JSON-lines messages.
+- Windows settings run inside `chibipop.exe` using Tauri v2 and Svelte 5
+  (`crates/chibipop-windows/src/settings_ui/` and `crates/chibipop-windows/ui/`).
+  In live mode, the daemon spawns `chibipop.exe settings-ui` and communicates over
+  a Windows Named Pipe using JSON-lines messages.
 - Runtime status comes from the concrete OCR backend. Save sequences reject stale results.
   General > Window behavior controls background-on-close and defaults off. When enabled,
   live Settings X hides its window and keeps the daemon running. Tray Settings shows the

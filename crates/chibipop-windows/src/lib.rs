@@ -34,6 +34,8 @@ pub mod rebuild;
 #[cfg(windows)]
 pub mod settings_ipc;
 #[cfg(windows)]
+pub mod settings_ui;
+#[cfg(windows)]
 pub mod text;
 #[cfg(windows)]
 pub mod ui;

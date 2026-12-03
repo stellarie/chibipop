@@ -79,13 +79,13 @@ jobs:
         with:
           node-version: lts/*
           cache: 'pnpm'
-          cache-dependency-path: crates/chibipop-settings-windows/ui/pnpm-lock.yaml
+          cache-dependency-path: crates/chibipop-windows/ui/pnpm-lock.yaml
 
       - name: Build Windows settings UI
         shell: bash
         run: |
-          pnpm --dir crates/chibipop-settings-windows/ui install --frozen-lockfile
-          pnpm --dir crates/chibipop-settings-windows/ui build
+          pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile
+          pnpm --dir crates/chibipop-windows/ui build
 
       # Tagging a red commit is the one mistake a release process must not
       # make quietly.
@@ -117,7 +117,6 @@ jobs:
           cp data/ipadic/NOTICE        "dist/$name/data/ipadic/"
           cp data/ipadic/SHA256SUMS.txt "dist/$name/data/ipadic/"
           cp target/release/chibipop.exe "dist/$name/"
-          cp target/release/chibipop-settings.exe "dist/$name/"
           cp README.md                  "dist/$name/"
           cp LICENSE                    "dist/$name/"
           cp -r plugins                 "dist/$name/"
