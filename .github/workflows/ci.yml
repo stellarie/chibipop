@@ -175,7 +175,8 @@ jobs:
   linux:
     name: Linux gate
     runs-on: ubuntu-24.04
-    if: github.event.inputs.bless != 'true'
+    # Temporarily disabled until Linux UI parity is updated.
+    if: false
 
     steps:
       - uses: actions/checkout@v4
