@@ -2,6 +2,7 @@ mod commands;
 mod dictionary;
 mod ipc;
 mod meikiocr;
+mod search;
 
 use std::path::PathBuf;
 
@@ -230,6 +231,8 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::install_meikiocr,
             commands::clear_lookup_cache,
             commands::open_search,
+            commands::search_dictionary,
+            commands::search_sentence,
             commands::set_show_advanced,
             commands::quit_app,
         ])

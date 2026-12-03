@@ -1,4 +1,6 @@
 export type TabId =
+  | 'dictionary-search'
+  | 'sentence-search'
   | 'popup'
   | 'general'
   | 'shortcuts'
@@ -320,4 +322,41 @@ export interface LogUpdateEvent {
   revision: number;
   text: string;
   snapshot: boolean;
+}
+
+export interface SearchDefinitionDto {
+  dict_name: string;
+  glosses: string[];
+}
+
+export interface SearchCardDto {
+  expression: string;
+  reading: string | null;
+  pitch: number[];
+  frequency: string | null;
+  tags: string[];
+  definitions: SearchDefinitionDto[];
+  inflections: string[];
+}
+
+export interface SearchResultDto {
+  query: string;
+  cards: SearchCardDto[];
+  error: string | null;
+}
+
+export interface SentenceTokenDto {
+  surface: string;
+  start: number;
+  end: number;
+  has_hits: boolean;
+  reading: string | null;
+}
+
+export interface SentenceSearchDto {
+  text: string;
+  tokens: SentenceTokenDto[];
+  selected_index: number | null;
+  cards: SearchCardDto[];
+  error: string | null;
 }

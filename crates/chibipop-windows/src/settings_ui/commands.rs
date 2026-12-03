@@ -3,6 +3,7 @@
 use super::dictionary;
 use super::ipc::{ClientToDaemon, IpcClient};
 use super::meikiocr;
+use super::search::{self, SearchResultDto, SentenceSearchDto};
 use chibipop::anki;
 use chibipop::config::{self, Bind, FieldMapping, Platform, ProfileData, ResolvedConfig};
 use chibipop::library::{Library, Role};
@@ -504,22 +505,21 @@ fn sync_draft(form: &mut SettingsForm, draft: DraftUpdateDto) {
 
 /// Validates Windows shortcut chords and returns non-blocking duplicate warnings.
 fn validate_windows_binds(binds: &[Bind]) -> Result<Vec<String>, String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashMap<(u16, u8), usize> = HashMap::new();
     let mut warnings = Vec::new();
     for bind in binds {
         let raw = bind.windows.trim();
         if raw.is_empty() {
             continue;
         }
-        let Some((vk, _mods)) = config::parse_hotkey(raw) else {
+        let Some((vk, mods)) = config::parse_hotkey(raw) else {
             return Err(format!("Unsupported Windows shortcut '{raw}'."));
         };
         if vk == 0x1B {
             return Err("Escape cannot be used in a Windows shortcut.".to_string());
         }
         if bind.enabled {
-            let norm = raw.to_ascii_lowercase();
-            let count = seen.entry(norm).or_insert(0);
+            let count = seen.entry((vk, mods)).or_insert(0);
             *count += 1;
             if *count == 2 {
                 warnings.push(format!("Duplicate enabled shortcut: {raw}"));
@@ -999,6 +999,31 @@ pub fn open_search(
             .map_err(|e| format!("{e:#}"))?;
     }
     Ok(())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn search_dictionary(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<SearchResultDto, String> {
+    let cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.clone()
+    };
+    search::search_dictionary(&state.dict_path, &cfg, query)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn search_sentence(
+    state: State<'_, AppState>,
+    text: String,
+    token_index: Option<usize>,
+) -> Result<SentenceSearchDto, String> {
+    let cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.clone()
+    };
+    search::search_sentence(&state.dict_path, &cfg, text, token_index)
 }
 
 #[tauri::command(rename_all = "snake_case")]

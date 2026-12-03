@@ -11,6 +11,8 @@ import type {
   ProfileActionDto,
   ProgressEvent,
   RuntimeStatusDto,
+  SearchResultDto,
+  SentenceSearchDto,
   SettingsStateDto,
   UpdateCheckDto,
 } from './types';
@@ -90,6 +92,17 @@ export function clearLookupCache(): Promise<string> {
 
 export function openSearch(mode: 'dictionary' | 'sentence', profile_id: string): Promise<void> {
   return invoke<void>('open_search', { mode, profile_id });
+}
+
+export function searchDictionary(query: string): Promise<SearchResultDto> {
+  return invoke<SearchResultDto>('search_dictionary', { query });
+}
+
+export function searchSentence(text: string, tokenIndex?: number): Promise<SentenceSearchDto> {
+  return invoke<SentenceSearchDto>('search_sentence', {
+    text,
+    token_index: tokenIndex ?? null,
+  });
 }
 
 export function setShowAdvanced(show_advanced: boolean): Promise<void> {

@@ -1,0 +1,243 @@
+//! Dictionary and sentence search for the settings window.
+
+use chibipop::config::ResolvedConfig;
+use chibipop::dict::pitch::Position;
+use chibipop::lookup::deconj::Deconjugator;
+use chibipop::lookup::engine::LookupEngine;
+use chibipop::lookup::model::Dictionary;
+use chibipop::lookup::rules::load_rules;
+use chibipop::lookup::sqlite::SqliteDictionary;
+use chibipop::present::{self, Card};
+use serde::Serialize;
+use std::path::Path;
+
+const NO_DICT_ERROR: &str = "No dictionary database built yet. Add dictionaries first.";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchDefinitionDto {
+    pub dict_name: String,
+    pub glosses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchCardDto {
+    pub expression: String,
+    pub reading: Option<String>,
+    pub pitch: Vec<u8>,
+    pub frequency: Option<String>,
+    pub tags: Vec<String>,
+    pub definitions: Vec<SearchDefinitionDto>,
+    pub inflections: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResultDto {
+    pub query: String,
+    pub cards: Vec<SearchCardDto>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SentenceTokenDto {
+    pub surface: String,
+    pub start: usize,
+    pub end: usize,
+    pub has_hits: bool,
+    pub reading: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SentenceSearchDto {
+    pub text: String,
+    pub tokens: Vec<SentenceTokenDto>,
+    pub selected_index: Option<usize>,
+    pub cards: Vec<SearchCardDto>,
+    pub error: Option<String>,
+}
+
+fn card_to_dto(card: &Card) -> SearchCardDto {
+    let (expression, reading) = match (&card.written, &card.reading) {
+        (Some(w), r) => (w.clone(), r.clone()),
+        (None, Some(r)) => (r.clone(), None),
+        (None, None) => (String::new(), None),
+    };
+    let pitch = card
+        .pitch
+        .iter()
+        .filter_map(|row| match row.accent.position {
+            Position::Downstep(n) => u8::try_from(n).ok(),
+            Position::Pattern(_) => None,
+        })
+        .collect();
+    let frequency = card.freq.map(|n| n.to_string());
+    let definitions = card
+        .blocks
+        .iter()
+        .map(|block| SearchDefinitionDto {
+            dict_name: block.dict_name.clone(),
+            glosses: block.glosses().map(ToOwned::to_owned).collect(),
+        })
+        .collect();
+    SearchCardDto {
+        expression,
+        reading,
+        pitch,
+        frequency,
+        tags: card.pos.clone(),
+        definitions,
+        inflections: card.inflections.clone(),
+    }
+}
+
+fn is_separator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '、' | '。' | '「' | '」' | '『' | '』' | '！' | '？' | '…' | '（' | '）' | '・'
+        )
+}
+
+fn advance_chars(s: &str, count: usize) -> usize {
+    s.char_indices()
+        .nth(count)
+        .map_or(s.len(), |(idx, _)| idx)
+}
+
+/// Runs a dictionary lookup for `query`.
+pub fn search_dictionary(
+    dict_path: &Path,
+    cfg: &ResolvedConfig,
+    query: String,
+) -> Result<SearchResultDto, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(SearchResultDto {
+            query,
+            cards: Vec::new(),
+            error: None,
+        });
+    }
+    if !dict_path.is_file() {
+        return Ok(SearchResultDto {
+            query,
+            cards: Vec::new(),
+            error: Some(NO_DICT_ERROR.to_string()),
+        });
+    }
+
+    let dictionary = SqliteDictionary::open(dict_path).map_err(|e| format!("{e:#}"))?;
+    let rules = load_rules(None).map_err(|e| format!("{e:#}"))?;
+    let engine = LookupEngine::new(Deconjugator::new(rules));
+    let hits = engine.run(&dictionary, trimmed).map_err(|e| format!("{e:#}"))?;
+    let all_dicts = dictionary.dicts().map_err(|e| format!("{e:#}"))?;
+    let presentation = present::build(&hits, &all_dicts, &cfg.present_config(), &dictionary);
+    let cards = presentation.all_cards.iter().map(card_to_dto).collect();
+    Ok(SearchResultDto {
+        query,
+        cards,
+        error: None,
+    })
+}
+
+/// Segments `text` and returns cards for `token_index`.
+pub fn search_sentence(
+    dict_path: &Path,
+    cfg: &ResolvedConfig,
+    text: String,
+    token_index: Option<usize>,
+) -> Result<SentenceSearchDto, String> {
+    if text.trim().is_empty() {
+        return Ok(SentenceSearchDto {
+            text,
+            tokens: Vec::new(),
+            selected_index: None,
+            cards: Vec::new(),
+            error: None,
+        });
+    }
+    if !dict_path.is_file() {
+        return Ok(SentenceSearchDto {
+            text,
+            tokens: Vec::new(),
+            selected_index: None,
+            cards: Vec::new(),
+            error: Some(NO_DICT_ERROR.to_string()),
+        });
+    }
+
+    let dictionary = SqliteDictionary::open(dict_path).map_err(|e| format!("{e:#}"))?;
+    let rules = load_rules(None).map_err(|e| format!("{e:#}"))?;
+    let engine = LookupEngine::new(Deconjugator::new(rules));
+    let all_dicts = dictionary.dicts().map_err(|e| format!("{e:#}"))?;
+    let present_cfg = cfg.present_config();
+
+    let mut tokens = Vec::new();
+    let mut token_cards: Vec<Vec<SearchCardDto>> = Vec::new();
+    let mut pos = 0;
+
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let Some(first_ch) = rest.chars().next() else {
+            break;
+        };
+        if is_separator(first_ch) {
+            let end = pos + first_ch.len_utf8();
+            tokens.push(SentenceTokenDto {
+                surface: text[pos..end].to_string(),
+                start: pos,
+                end,
+                has_hits: false,
+                reading: None,
+            });
+            token_cards.push(Vec::new());
+            pos = end;
+            continue;
+        }
+
+        let hits = engine.run(&dictionary, rest).map_err(|e| format!("{e:#}"))?;
+        let presentation = present::build(&hits, &all_dicts, &present_cfg, &dictionary);
+        if let Some(top) = presentation.top.as_ref().or_else(|| presentation.all_cards.first()) {
+            let match_chars = top.match_len.max(1);
+            let span_len = advance_chars(rest, match_chars);
+            let end = pos + span_len;
+            tokens.push(SentenceTokenDto {
+                surface: text[pos..end].to_string(),
+                start: pos,
+                end,
+                has_hits: true,
+                reading: top.reading.clone(),
+            });
+            let cards = presentation.all_cards.iter().map(card_to_dto).collect();
+            token_cards.push(cards);
+            pos = end;
+        } else {
+            let end = pos + first_ch.len_utf8();
+            tokens.push(SentenceTokenDto {
+                surface: text[pos..end].to_string(),
+                start: pos,
+                end,
+                has_hits: false,
+                reading: None,
+            });
+            token_cards.push(Vec::new());
+            pos = end;
+        }
+    }
+
+    let selected_index = match token_index {
+        Some(idx) if idx < tokens.len() => Some(idx),
+        _ => tokens.iter().position(|t| t.has_hits),
+    };
+    let cards = selected_index
+        .and_then(|idx| token_cards.get(idx))
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(SentenceSearchDto {
+        text,
+        tokens,
+        selected_index,
+        cards,
+        error: None,
+    })
+}

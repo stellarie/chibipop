@@ -2,7 +2,6 @@
   import type { DictionaryItemDto, RankingStrategy, StagedAddDto } from '../types';
 
   interface Props {
-    mode: 'live' | 'standalone';
     terms: DictionaryItemDto[];
     frequency: DictionaryItemDto[];
     pitch: DictionaryItemDto[];
@@ -20,11 +19,9 @@
     onRankingChange: (next: RankingStrategy) => void;
     onAddDictionaries: () => void;
     onRemoveDictionary: (name: string) => void;
-    onOpenSearch: (kind: 'dictionary' | 'sentence') => void;
   }
 
   let {
-    mode,
     terms,
     frequency,
     pitch,
@@ -42,7 +39,6 @@
     onRankingChange,
     onAddDictionaries,
     onRemoveDictionary,
-    onOpenSearch,
   }: Props = $props();
 
   function moveItem(
@@ -70,21 +66,6 @@
     setter(copy);
   }
 </script>
-
-{#if mode === 'live'}
-  <section class="section-card">
-    <div class="toolbar-row">
-      <div>
-        <h2 class="section-title" style="margin:0;">Quick Search</h2>
-        <p class="section-subtitle">Open interactive lookup windows using the active profile.</p>
-      </div>
-      <div class="section-actions">
-        <button type="button" onclick={() => onOpenSearch('dictionary')}>Open dictionary search</button>
-        <button type="button" onclick={() => onOpenSearch('sentence')}>Open sentence search</button>
-      </div>
-    </div>
-  </section>
-{/if}
 
 {#if driftNotice}
   <div class="banner warn" style="margin-bottom:12px;">

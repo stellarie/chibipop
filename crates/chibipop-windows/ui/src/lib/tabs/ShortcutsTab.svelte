@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BIND_ACTIONS, formatShortcutFromEvent } from '../layout';
+  import { BIND_ACTIONS, formatChordDisplay, formatShortcutFromEvent } from '../layout';
   import type { Bind, BindAction, ProfileSummaryDto, ResolvedConfig, TriggerMode } from '../types';
 
   interface Props {
@@ -28,6 +28,36 @@
   );
 
   let followPointer = $derived(cfg.trigger.mode === 'live' && !hasEnabledLookupBind);
+
+  let conflictInfo = $derived.by(() => {
+    const groups = new Map<string, { display: string; actions: string[]; ids: string[] }>();
+    for (const bind of binds) {
+      if (!bind.enabled) continue;
+      const normalized = bind.windows.trim().toLowerCase();
+      if (!normalized) continue;
+      const actionLabel = BIND_ACTIONS.find((a) => a.value === bind.action)?.label ?? bind.action;
+      const entry = groups.get(normalized);
+      if (entry) {
+        entry.actions.push(actionLabel);
+        entry.ids.push(bind.id);
+      } else {
+        groups.set(normalized, {
+          display: formatChordDisplay(bind.windows) || bind.windows,
+          actions: [actionLabel],
+          ids: [bind.id],
+        });
+      }
+    }
+    const conflicts: string[] = [];
+    const conflictingIds = new Set<string>();
+    for (const entry of groups.values()) {
+      if (entry.ids.length > 1) {
+        conflicts.push(`${entry.display} (${entry.actions.join(', ')})`);
+        for (const id of entry.ids) conflictingIds.add(id);
+      }
+    }
+    return { conflicts, conflictingIds };
+  });
 
   function toggleFollowPointer(checked: boolean) {
     cfg.trigger.mode = checked ? 'live' : 'hold-key';
@@ -138,7 +168,7 @@
     <div class="section-header-text">
       <h2 class="section-title">Configured shortcuts</h2>
       <p class="section-subtitle">
-        Edit actions, Windows chords, lookup modes, enabled state, and profile overrides.
+        Edit actions, key combinations, lookup modes, enabled state, and profile overrides.
       </p>
     </div>
     <div class="section-actions">
@@ -153,13 +183,21 @@
     </div>
   {/if}
 
+  {#if conflictInfo.conflicts.length > 0}
+    <div class="banner warn" style="margin-bottom:10px;">
+      <span>
+        Conflict detected: {conflictInfo.conflicts.join('; ')} — you can still save, but overlapping binds may compete.
+      </span>
+    </div>
+  {/if}
+
   <div class="table-wrap">
     <table class="data-table shortcuts-table">
       <thead>
         <tr>
           <th style="width:44px;">On</th>
           <th style="width:21%;">Action</th>
-          <th style="width:25%;">Windows chord</th>
+          <th style="width:25%;">Key combination</th>
           <th style="width:66px;">Mode</th>
           <th>Profile</th>
           <th style="width:60px;"></th>
@@ -205,7 +243,9 @@
                     readonly
                     class="kbd-pill chord-input"
                     class:recording={capturingId === bind.id}
-                    value={capturingId === bind.id ? 'Recording...' : bind.windows}
+                    class:conflict={conflictInfo.conflictingIds.has(bind.id)}
+                    value={capturingId === bind.id ? 'Recording...' : formatChordDisplay(bind.windows)}
+                    title={bind.windows ? `${formatChordDisplay(bind.windows)} [${bind.windows}]` : 'Click to record key combination'}
                     placeholder="Click to record"
                     onfocus={() => (capturingId = bind.id)}
                     onblur={() => {
@@ -216,7 +256,7 @@
                   <button
                     type="button"
                     class="compact-btn"
-                    title="Clear chord"
+                    title="Clear key combination"
                     onclick={() => updateBind(i, { windows: '' })}
                   >
                     Clear
@@ -343,6 +383,11 @@
     min-width: 0;
     padding: 4px 6px;
     font-size: 11.5px;
+  }
+
+  .chord-input.conflict {
+    border-color: var(--warn);
+    background: var(--warn-soft);
   }
 
   .compact-btn {

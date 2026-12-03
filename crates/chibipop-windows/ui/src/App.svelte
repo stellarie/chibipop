@@ -13,7 +13,6 @@
     onProgress,
     onRuntimeStatus,
     onSelectTab,
-    openSearch,
     pickDictionaryArchives,
     profileAction,
     quitApp,
@@ -46,6 +45,8 @@
   import OcrTab from './lib/tabs/OcrTab.svelte';
   import PopupTab from './lib/tabs/PopupTab.svelte';
   import ProfilesTab from './lib/tabs/ProfilesTab.svelte';
+  import SearchTab from './lib/tabs/SearchTab.svelte';
+  import SentenceSearchTab from './lib/tabs/SentenceSearchTab.svelte';
   import ShortcutsTab from './lib/tabs/ShortcutsTab.svelte';
 
   const MAX_LOG_CHARS = 120_000;
@@ -267,15 +268,6 @@
     }
   }
 
-  async function handleOpenSearch(kind: 'dictionary' | 'sentence') {
-    if (!state) return;
-    try {
-      await openSearch(kind, state.profile_id);
-    } catch (err) {
-      setStatus(String(err), true);
-    }
-  }
-
   function handleTogglePlugin(name: string, enabled: boolean) {
     if (!state) return;
     const set = new Set(state.cfg.plugins.enabled);
@@ -414,7 +406,11 @@
               <p class="page-subtitle">{activeTabMeta.description}</p>
             </header>
 
-            {#if activeTab === 'popup'}
+            {#if activeTab === 'dictionary-search'}
+              <SearchTab />
+            {:else if activeTab === 'sentence-search'}
+              <SentenceSearchTab />
+            {:else if activeTab === 'popup'}
               <PopupTab
                 cfg={state.cfg}
                 profiles={state.profiles}
@@ -458,7 +454,6 @@
               />
             {:else if activeTab === 'dictionaries'}
               <DictionariesTab
-                mode={state.mode}
                 terms={state.terms}
                 frequency={state.frequency}
                 pitch={state.pitch}
@@ -496,7 +491,6 @@
                 }}
                 onAddDictionaries={handleAddDictionaries}
                 onRemoveDictionary={handleRemoveDictionary}
-                onOpenSearch={handleOpenSearch}
               />
             {:else if activeTab === 'text-recognition'}
               <OcrTab
