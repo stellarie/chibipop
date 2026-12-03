@@ -1445,7 +1445,7 @@ struct ProcessEntry32W {
 }
 
 #[repr(C)]
-struct ProcessMemoryCountersEx {
+struct ProcessMemoryCountersEx2 {
     cb: u32,
     page_fault_count: u32,
     peak_working_set_size: usize,
@@ -1457,6 +1457,8 @@ struct ProcessMemoryCountersEx {
     pagefile_usage: usize,
     peak_pagefile_usage: usize,
     private_usage: usize,
+    private_working_set_size: usize,
+    shared_commit_usage: u64,
 }
 
 // SAFETY: Standard kernel32.dll ABI signatures for process snapshot and memory queries.
@@ -1467,7 +1469,7 @@ unsafe extern "system" {
     fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
     fn K32GetProcessMemoryInfo(
         process: *mut std::ffi::c_void,
-        counters: *mut ProcessMemoryCountersEx,
+        counters: *mut std::ffi::c_void,
         cb: u32,
     ) -> i32;
 }
@@ -1573,13 +1575,33 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
         };
         process_count = process_count.saturating_add(1);
 
-        let mut mem: ProcessMemoryCountersEx =
+        let mut mem: ProcessMemoryCountersEx2 =
             // SAFETY: Plain C struct; zero-initialization with cb set is valid.
             unsafe { std::mem::zeroed() };
-        mem.cb = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
+        mem.cb = std::mem::size_of::<ProcessMemoryCountersEx2>() as u32;
         // SAFETY: `handle` is valid and `mem` is writable storage of size `mem.cb`.
-        if unsafe { K32GetProcessMemoryInfo(handle.0, &mut mem, mem.cb) } != 0 {
-            total_ram_bytes = total_ram_bytes.saturating_add(mem.private_usage as u64);
+        if unsafe {
+            K32GetProcessMemoryInfo(handle.0, (&mut mem as *mut ProcessMemoryCountersEx2).cast(), mem.cb)
+        } != 0
+        {
+            let bytes = if mem.private_working_set_size > 0 {
+                mem.private_working_set_size as u64
+            } else {
+                mem.private_usage as u64
+            };
+            total_ram_bytes = total_ram_bytes.saturating_add(bytes);
+        } else {
+            // Fall back to PROCESS_MEMORY_COUNTERS_EX size on older Windows builds.
+            mem.cb = (std::mem::size_of::<ProcessMemoryCountersEx2>()
+                - std::mem::size_of::<usize>()
+                - std::mem::size_of::<u64>()) as u32;
+            // SAFETY: `handle` is valid and prefix of `mem` matches PROCESS_MEMORY_COUNTERS_EX.
+            if unsafe {
+                K32GetProcessMemoryInfo(handle.0, (&mut mem as *mut ProcessMemoryCountersEx2).cast(), mem.cb)
+            } != 0
+            {
+                total_ram_bytes = total_ram_bytes.saturating_add(mem.private_usage as u64);
+            }
         }
 
         let mut creation = FILETIME::default();
