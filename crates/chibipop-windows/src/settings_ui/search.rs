@@ -1,7 +1,8 @@
 //! Dictionary and sentence search for the settings window.
 
 use chibipop::config::ResolvedConfig;
-use chibipop::dict::pitch::Position;
+use chibipop::dict::gloss::{render_html, RoleFilter, Selection};
+use chibipop::dict::pitch::{marked_morae, Position};
 use chibipop::lookup::deconj::Deconjugator;
 use chibipop::lookup::engine::LookupEngine;
 use chibipop::lookup::model::Dictionary;
@@ -17,6 +18,7 @@ const NO_DICT_ERROR: &str = "No dictionary database built yet. Add dictionaries 
 pub struct SearchDefinitionDto {
     pub dict_name: String,
     pub glosses: Vec<String>,
+    pub glosses_html: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +26,7 @@ pub struct SearchCardDto {
     pub expression: String,
     pub reading: Option<String>,
     pub pitch: Vec<u8>,
+    pub pitch_html: Option<String>,
     pub frequency: Option<String>,
     pub tags: Vec<String>,
     pub definitions: Vec<SearchDefinitionDto>,
@@ -55,6 +58,56 @@ pub struct SentenceSearchDto {
     pub error: Option<String>,
 }
 
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn pitch_html(card: &Card) -> Option<String> {
+    let reading = card
+        .reading
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .or_else(|| card.written.as_deref().filter(|w| !w.is_empty()))?;
+    if card.pitch.is_empty() {
+        return None;
+    }
+    let items: String = card
+        .pitch
+        .iter()
+        .map(|row| {
+            let marked: String = marked_morae(reading, &row.accent.position)
+                .into_iter()
+                .map(|mora| {
+                    let mut edges = Vec::new();
+                    if mora.high {
+                        edges.push("border-top:1px solid currentColor");
+                    }
+                    if mora.fall {
+                        edges.push("border-right:1px solid currentColor");
+                    }
+                    let text = escape_html(mora.mora.text);
+                    if edges.is_empty() {
+                        text
+                    } else {
+                        format!("<span style=\"{}\">{text}</span>", edges.join(";"))
+                    }
+                })
+                .collect();
+            let sources = row
+                .dicts
+                .iter()
+                .map(|d| escape_html(d))
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
+            format!(
+                "<li><span style=\"display:inline-block;white-space:nowrap\">{marked}</span> \
+                 <span style=\"opacity:0.6\">{sources}</span></li>"
+            )
+        })
+        .collect();
+    Some(format!("<ol style=\"margin:2px 0 2px 20px;padding:0\">{items}</ol>"))
+}
+
 fn card_to_dto(card: &Card) -> SearchCardDto {
     let (expression, reading) = match (&card.written, &card.reading) {
         (Some(w), r) => (w.clone(), r.clone()),
@@ -69,6 +122,7 @@ fn card_to_dto(card: &Card) -> SearchCardDto {
             Position::Pattern(_) => None,
         })
         .collect();
+    let pitch_html = pitch_html(card);
     let frequency = card.freq.map(|n| n.to_string());
     let definitions = card
         .blocks
@@ -76,12 +130,18 @@ fn card_to_dto(card: &Card) -> SearchCardDto {
         .map(|block| SearchDefinitionDto {
             dict_name: block.dict_name.clone(),
             glosses: block.glosses().map(ToOwned::to_owned).collect(),
+            glosses_html: block
+                .entries
+                .iter()
+                .flat_map(|entry| render_html(&entry.doc, Selection::Whole, RoleFilter::CARD))
+                .collect(),
         })
         .collect();
     SearchCardDto {
         expression,
         reading,
         pitch,
+        pitch_html,
         frequency,
         tags: card.pos.clone(),
         definitions,

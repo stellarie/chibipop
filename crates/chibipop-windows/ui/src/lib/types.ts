@@ -327,12 +327,14 @@ export interface LogUpdateEvent {
 export interface SearchDefinitionDto {
   dict_name: string;
   glosses: string[];
+  glosses_html?: string[];
 }
 
 export interface SearchCardDto {
   expression: string;
   reading: string | null;
   pitch: number[];
+  pitch_html?: string | null;
   frequency: string | null;
   tags: string[];
   definitions: SearchDefinitionDto[];

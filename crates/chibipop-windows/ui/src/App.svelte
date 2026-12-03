@@ -7,6 +7,7 @@
     dictionaryStageRemove,
     getInitialState,
     installMeikiocr,
+    loadPopupCss,
     onExternalConfigUpdated,
     onLogUpdate,
     onMeikiocrProgress,
@@ -59,6 +60,7 @@
   let statusText = $state('');
   let statusIsError = $state(false);
   let cssModalOpen = $state(false);
+  let customPopupCss = $state('');
   let screenshotResetTargets = $state(false);
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
@@ -323,6 +325,22 @@
   function markDirty() {
     dirty = true;
   }
+
+  function refreshCustomPopupCss() {
+    loadPopupCss()
+      .then((doc) => {
+        customPopupCss = doc.content;
+      })
+      .catch(() => {
+        customPopupCss = '';
+      });
+  }
+
+  $effect(() => {
+    if (state?.cfg.popup.theme === 'custom') {
+      refreshCustomPopupCss();
+    }
+  });
 </script>
 
 {#if loadError}
@@ -407,9 +425,15 @@
             </header>
 
             {#if activeTab === 'dictionary-search'}
-              <SearchTab />
+              <SearchTab
+                themeName={state.cfg.popup.theme}
+                customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+              />
             {:else if activeTab === 'sentence-search'}
-              <SentenceSearchTab />
+              <SentenceSearchTab
+                themeName={state.cfg.popup.theme}
+                customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+              />
             {:else if activeTab === 'popup'}
               <PopupTab
                 cfg={state.cfg}
@@ -560,6 +584,11 @@
   <CssEditorModal
     open={cssModalOpen}
     onClose={() => (cssModalOpen = false)}
-    onSaved={(msg) => setStatus(msg, false)}
+    onSaved={(msg) => {
+      setStatus(msg, false);
+      if (state?.cfg.popup.theme === 'custom') {
+        refreshCustomPopupCss();
+      }
+    }}
   />
 {/if}
