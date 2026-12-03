@@ -142,7 +142,7 @@
         `<button type="button" class="action-btn ${anki.cls}" data-chibipop-action="anki_add"${anki.disabled ? ' disabled' : ''}>${escapeHtml(anki.label)}</button>`,
       );
       btns.push(
-        `<button type="button" class="action-btn" data-chibipop-action="anki_edit_add" title="Edit & Add">Edit &amp; Add</button>`,
+        `<button type="button" class="action-btn" data-chibipop-action="anki_edit_add"${anki.disabled ? ' disabled' : ''} title="Edit & Add">Edit &amp; Add</button>`,
       );
     }
     if (payload.actions_enabled) {
@@ -555,6 +555,7 @@
                 type="button"
                 class="action-btn"
                 title="Edit & Add"
+                disabled={anki.disabled}
                 onclick={() => popupAction('anki_edit_add')}
               >
                 Edit &amp; Add
