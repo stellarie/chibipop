@@ -8,6 +8,7 @@ import type {
   LogUpdateEvent,
   MeikiocrProgressEvent,
   MeikiocrResultDto,
+  OpenAnkiEditorEvent,
   ProfileActionDto,
   ProgressEvent,
   RuntimeStatusDto,
@@ -126,6 +127,28 @@ export function searchAddToAnki(args: {
   return invoke<string>('search_add_to_anki', args);
 }
 
+export function submitAnkiEditor(
+  requestId: number,
+  confirmed: boolean,
+  fields: [string, string][],
+): Promise<void> {
+  return invoke<void>('submit_anki_editor', {
+    request_id: requestId,
+    confirmed,
+    fields,
+  });
+}
+
+export function writeEditedAnkiCard(
+  expression: string,
+  fields: [string, string][],
+): Promise<string> {
+  return invoke<string>('write_edited_anki_card', {
+    expression,
+    fields,
+  });
+}
+
 export function setShowAdvanced(show_advanced: boolean): Promise<void> {
   return invoke<void>('set_show_advanced', { show_advanced });
 }
@@ -164,6 +187,12 @@ export function onOpenSentenceSearch(
   cb: (payload: OpenSentenceSearchEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<OpenSentenceSearchEvent>('settings://open-sentence-search', (e) => cb(e.payload));
+}
+
+export function onOpenAnkiEditor(
+  cb: (payload: OpenAnkiEditorEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<OpenAnkiEditorEvent>('settings://open-anki-editor', (e) => cb(e.payload));
 }
 
 export function takePendingSentence(): Promise<string | null> {

@@ -121,14 +121,44 @@
     statusMsg = editBeforeAdd ? 'Opening editor...' : 'Adding...';
     statusIsError = false;
     try {
-      const msg = await searchAddToAnki({
-        expression: card.expression,
-        reading: card.reading ?? null,
-        sentence: sentence && sentence.trim().length > 0 ? sentence.trim() : null,
-        glossary: buildGlossaryPlain(),
-        glossary_html: buildGlossaryHtml(),
-        edit_before_add: editBeforeAdd,
-      });
+      const sentenceVal = sentence && sentence.trim().length > 0 ? sentence.trim() : null;
+      const glossaryPlain = buildGlossaryPlain();
+      const glossaryHtml = buildGlossaryHtml();
+      let msg: string;
+      if (editBeforeAdd) {
+        msg = await new Promise<string>((resolve, reject) => {
+          window.dispatchEvent(
+            new CustomEvent('chibipop:open-anki-editor', {
+              detail: {
+                expression: card.expression,
+                reading: card.reading ?? null,
+                sentence: sentenceVal,
+                glossary: glossaryPlain,
+                glossary_html: glossaryHtml,
+                pitch_html: card.pitch_html ?? null,
+                frequency: card.frequency ?? null,
+                resolve,
+                reject,
+              },
+            }),
+          );
+        });
+        if (msg === 'Cancelled') {
+          ankiState = 'idle';
+          statusMsg = 'Cancelled';
+          statusIsError = false;
+          return;
+        }
+      } else {
+        msg = await searchAddToAnki({
+          expression: card.expression,
+          reading: card.reading ?? null,
+          sentence: sentenceVal,
+          glossary: glossaryPlain,
+          glossary_html: glossaryHtml,
+          edit_before_add: false,
+        });
+      }
       ankiState = 'added';
       statusMsg = msg && msg.trim().length > 0 ? msg : 'Added!';
       statusIsError = false;

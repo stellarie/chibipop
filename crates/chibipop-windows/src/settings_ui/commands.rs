@@ -1353,6 +1353,53 @@ pub fn search_add_to_anki(
     }
 }
 
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn submit_anki_editor(
+    state: State<'_, AppState>,
+    request_id: u64,
+    confirmed: bool,
+    fields: Vec<(String, String)>,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::AnkiEditorResult {
+            request_id,
+            confirmed,
+            fields,
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn write_edited_anki_card(
+    state: State<'_, AppState>,
+    expression: String,
+    fields: Vec<(String, String)>,
+) -> Result<String, String> {
+    let anki_cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.anki.clone()
+    };
+    if !anki_cfg.enabled {
+        return Err("Anki integration is disabled in Settings.".to_string());
+    }
+    let result = anki::write_mapped_note(
+        &anki_cfg.url,
+        &anki_cfg.deck,
+        &anki_cfg.model,
+        &fields,
+        None,
+        anki_cfg.overwrite_duplicates,
+        &expression,
+    );
+    match result {
+        Ok(anki::WriteResult::Added(_)) => Ok("Added to Anki".to_string()),
+        Ok(anki::WriteResult::Updated(_)) => Ok("Updated in Anki".to_string()),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_show_advanced(state: State<'_, AppState>, show_advanced: bool) -> Result<(), String> {
     {

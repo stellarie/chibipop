@@ -1024,6 +1024,8 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     // See `PendingShot`.
     let mut pending_shots = std::collections::VecDeque::<PendingShot>::new();
     let mut pending_edits = std::collections::VecDeque::<PendingEdit>::new();
+    let mut pending_anki_editors = HashMap::<u64, PendingAnkiEditor>::new();
+    let mut next_anki_editor_id = 1u64;
     let mut force_edit_next_add = false;
     let mut want_settings = false;
     // Live Tauri popup state.
@@ -1820,6 +1822,63 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         });
                         drive!(Event::PointerUp { local, button: Button::Primary });
                     }
+                    ClientToDaemon::AnkiEditorResult {
+                        request_id,
+                        confirmed,
+                        fields,
+                    } => {
+                        if let Some(pending) = pending_anki_editors.remove(&request_id) {
+                            if confirmed {
+                                match pending {
+                                    PendingAnkiEditor::Note { id, expr, session } => {
+                                        spawn_add_mapped_note(
+                                            id,
+                                            expr,
+                                            fields,
+                                            session,
+                                            &add_tx,
+                                            main_tid,
+                                        );
+                                    }
+                                    PendingAnkiEditor::Shot {
+                                        id,
+                                        plan,
+                                        session,
+                                        bgra_buf,
+                                        width,
+                                        height,
+                                    } => {
+                                        spawn_save_and_add_mapped(
+                                            id,
+                                            plan,
+                                            fields,
+                                            session,
+                                            bgra_buf,
+                                            width,
+                                            height,
+                                            &add_tx,
+                                            main_tid,
+                                        );
+                                    }
+                                }
+                            } else {
+                                let (id, expr, session) = match pending {
+                                    PendingAnkiEditor::Note { id, expr, session } => {
+                                        (id, expr, session)
+                                    }
+                                    PendingAnkiEditor::Shot { id, plan, session, .. } => {
+                                        (id, plan.expr, session)
+                                    }
+                                };
+                                drive!(Event::NoteWritten {
+                                    id,
+                                    expr,
+                                    session,
+                                    status: NoteWriteStatus::Failed,
+                                });
+                            }
+                        }
+                    }
                     ClientToDaemon::PopupAction { action, payload, index } => {
                         match action.as_str() {
                             "anki_add" => {
@@ -2195,45 +2254,45 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             if pending.edit_before_add {
                 let anki = anki_snapshot(&pending.session);
                 let initial = anki::preview_mapped_fields(&pending.plan.fields, &anki.field_map);
-                disarm_for_selection();
-                let edited = crate::ui::anki_editor::edit_fields_modal(&pending.plan.expr, &initial);
-                for event in selection_release_events(Hooks::take_configured_binds()) {
-                    drive!(event);
-                }
-                match edited {
-                    None => {
-                        drive!(Event::NoteWritten {
+                let request_id = next_anki_editor_id;
+                next_anki_editor_id = next_anki_editor_id.wrapping_add(1).max(1);
+                let _ = settings_child.ensure_running(
+                    config_path,
+                    &db_path,
+                    settings_ipc.pipe_name(),
+                    None,
+                );
+                let sent = settings_ipc.send(&DaemonToClient::OpenAnkiEditor {
+                    request_id,
+                    expression: pending.plan.expr.clone(),
+                    deck: anki.deck,
+                    model: anki.model,
+                    fields: initial,
+                });
+                if sent {
+                    let entry = match selected {
+                        Some((_target, cap)) => PendingAnkiEditor::Shot {
+                            id: pending.id,
+                            plan: pending.plan,
+                            session: pending.session,
+                            bgra_buf: cap.buf,
+                            width: cap.w,
+                            height: cap.h,
+                        },
+                        None => PendingAnkiEditor::Note {
                             id: pending.id,
                             expr: pending.plan.expr,
                             session: pending.session,
-                            status: NoteWriteStatus::Failed,
-                        });
-                    }
-                    Some(mapped) => match selected {
-                        Some((_target, cap)) => {
-                            spawn_save_and_add_mapped(
-                                pending.id,
-                                pending.plan,
-                                mapped,
-                                pending.session,
-                                cap.buf,
-                                cap.w,
-                                cap.h,
-                                &add_tx,
-                                main_tid,
-                            );
-                        }
-                        None => {
-                            spawn_add_mapped_note(
-                                pending.id,
-                                pending.plan.expr,
-                                mapped,
-                                pending.session,
-                                &add_tx,
-                                main_tid,
-                            );
-                        }
-                    },
+                        },
+                    };
+                    pending_anki_editors.insert(request_id, entry);
+                } else {
+                    drive!(Event::NoteWritten {
+                        id: pending.id,
+                        expr: pending.plan.expr,
+                        session: pending.session,
+                        status: NoteWriteStatus::Failed,
+                    });
                 }
             } else {
                 match selected {
@@ -2259,30 +2318,37 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         while let Some(pending) = pending_edits.pop_front() {
             let anki = anki_snapshot(&pending.session);
             let initial = anki::preview_mapped_fields(&pending.fields, &anki.field_map);
-            disarm_for_selection();
-            let edited = crate::ui::anki_editor::edit_fields_modal(&pending.expr, &initial);
-            for event in selection_release_events(Hooks::take_configured_binds()) {
-                drive!(event);
-            }
-            match edited {
-                Some(mapped) => {
-                    spawn_add_mapped_note(
-                        pending.id,
-                        pending.expr,
-                        mapped,
-                        pending.session,
-                        &add_tx,
-                        main_tid,
-                    );
-                }
-                None => {
-                    drive!(Event::NoteWritten {
+            let request_id = next_anki_editor_id;
+            next_anki_editor_id = next_anki_editor_id.wrapping_add(1).max(1);
+            let _ = settings_child.ensure_running(
+                config_path,
+                &db_path,
+                settings_ipc.pipe_name(),
+                None,
+            );
+            let sent = settings_ipc.send(&DaemonToClient::OpenAnkiEditor {
+                request_id,
+                expression: pending.expr.clone(),
+                deck: anki.deck,
+                model: anki.model,
+                fields: initial,
+            });
+            if sent {
+                pending_anki_editors.insert(
+                    request_id,
+                    PendingAnkiEditor::Note {
                         id: pending.id,
                         expr: pending.expr,
                         session: pending.session,
-                        status: NoteWriteStatus::Failed,
-                    });
-                }
+                    },
+                );
+            } else {
+                drive!(Event::NoteWritten {
+                    id: pending.id,
+                    expr: pending.expr,
+                    session: pending.session,
+                    status: NoteWriteStatus::Failed,
+                });
             }
         }
     }
@@ -2672,6 +2738,22 @@ struct PendingEdit {
     expr: String,
     fields: HashMap<String, String>,
     session: ProfileSession,
+}
+
+enum PendingAnkiEditor {
+    Note {
+        id: RequestId,
+        expr: String,
+        session: ProfileSession,
+    },
+    Shot {
+        id: RequestId,
+        plan: crate::shot::ShotPlan,
+        session: ProfileSession,
+        bgra_buf: Vec<u8>,
+        width: i32,
+        height: i32,
+    },
 }
 
 /// Builds the command for one authorized screenshot add.

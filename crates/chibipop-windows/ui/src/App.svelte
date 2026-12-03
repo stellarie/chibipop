@@ -13,6 +13,7 @@
     onExternalConfigUpdated,
     onLogUpdate,
     onMeikiocrProgress,
+    onOpenAnkiEditor,
     onOpenSentenceSearch,
     onPopupAssetsUpdated,
     onProgress,
@@ -23,7 +24,9 @@
     quitApp,
     reloadFromDisk,
     setShowAdvanced,
+    submitAnkiEditor,
     takePendingSentence,
+    writeEditedAnkiCard,
   } from './lib/api';
   import { SIMPLE_TABS, TAB_GROUPS, TABS, type NavTabId } from './lib/layout';
   import type {
@@ -37,6 +40,7 @@
     SettingsStateDto,
   } from './lib/types';
 
+  import AnkiCardEditorModal from './lib/components/AnkiCardEditorModal.svelte';
   import CssEditorModal from './lib/components/CssEditorModal.svelte';
   import FooterBar from './lib/components/FooterBar.svelte';
   import SetupBanners from './lib/components/SetupBanners.svelte';
@@ -82,6 +86,41 @@
   let ankiFields = $state<string[]>([]);
   let ankiStatus = $state('');
   let ankiTesting = $state(false);
+
+  type AnkiEditorSession =
+    | {
+        mode: 'ipc';
+        requestId: number;
+        expression: string;
+        deck: string;
+        model: string;
+        fields: [string, string][];
+      }
+    | {
+        mode: 'search';
+        expression: string;
+        deck: string;
+        model: string;
+        fields: [string, string][];
+        resolve: (msg: string) => void;
+        reject: (err: unknown) => void;
+      };
+
+  interface SearchAnkiEditorDetail {
+    expression: string;
+    reading: string | null;
+    sentence: string | null;
+    glossary: string;
+    glossary_html: string;
+    pitch_html: string | null;
+    frequency: string | null;
+    resolve: (msg: string) => void;
+    reject: (err: unknown) => void;
+  }
+
+  let ankiEditorSession = $state<AnkiEditorSession | null>(null);
+  let ankiEditorSaving = $state(false);
+  let ankiEditorError = $state<string | null>(null);
 
   let visibleTabs = $derived(
     TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
@@ -213,6 +252,18 @@
           activeTab = 'sentence-search';
         }
       }),
+      onOpenAnkiEditor((payload) => {
+        ankiEditorError = null;
+        ankiEditorSaving = false;
+        ankiEditorSession = {
+          mode: 'ipc',
+          requestId: payload.request_id,
+          expression: payload.expression,
+          deck: payload.deck,
+          model: payload.model,
+          fields: payload.fields,
+        };
+      }),
       onPopupAssetsUpdated((assets) => {
         popupAssets = { css: assets.css, html: assets.html, js: assets.js };
       }),
@@ -232,7 +283,58 @@
       unlisteners.push(...fns);
     });
 
+    const handleSearchAnkiEditor = (ev: Event) => {
+      const detail = (ev as CustomEvent<SearchAnkiEditorDetail>).detail;
+      if (!detail) return;
+      const ankiCfg = state?.cfg.anki;
+      const fieldMap = state?.field_map ?? ankiCfg?.field_map ?? [];
+      const furigana =
+        detail.reading && detail.reading !== detail.expression
+          ? `${detail.expression}[${detail.reading}]`
+          : detail.expression;
+      const sourceValues: Record<string, string> = {
+        expression: detail.expression,
+        reading: detail.reading ?? '',
+        furigana,
+        sentence: detail.sentence ?? '',
+        glossary: detail.glossary,
+        glossary_html: detail.glossary_html,
+        main_definition: detail.glossary,
+        main_definition_html: detail.glossary_html,
+        pitch: detail.pitch_html ?? '',
+        pitch_html: detail.pitch_html ?? '',
+        frequency: detail.frequency ?? '',
+      };
+
+      const fields: [string, string][] =
+        fieldMap.length > 0
+          ? fieldMap
+              .filter((m) => m.anki_field.trim().length > 0)
+              .map((m) => [m.anki_field, sourceValues[m.source] ?? ''])
+          : [
+              ['Expression', detail.expression],
+              ['Reading', detail.reading ?? ''],
+              ['Sentence', detail.sentence ?? ''],
+              ['Glossary', detail.glossary_html || detail.glossary],
+            ];
+
+      ankiEditorError = null;
+      ankiEditorSaving = false;
+      ankiEditorSession = {
+        mode: 'search',
+        expression: detail.expression,
+        deck: ankiCfg?.deck ?? '',
+        model: ankiCfg?.model ?? '',
+        fields,
+        resolve: detail.resolve,
+        reject: detail.reject,
+      };
+    };
+
+    window.addEventListener('chibipop:open-anki-editor', handleSearchAnkiEditor);
+
     return () => {
+      window.removeEventListener('chibipop:open-anki-editor', handleSearchAnkiEditor);
       for (const fn of unlisteners) fn();
     };
   });
@@ -404,6 +506,44 @@
       await quitApp();
     } catch (err) {
       setStatus(String(err), true);
+    }
+  }
+
+  async function handleAnkiEditorCancel() {
+    const session = ankiEditorSession;
+    if (!session || ankiEditorSaving) return;
+    ankiEditorSession = null;
+    ankiEditorError = null;
+    if (session.mode === 'ipc') {
+      try {
+        await submitAnkiEditor(session.requestId, false, []);
+      } catch (err) {
+        setStatus(String(err), true);
+      }
+    } else {
+      session.resolve('Cancelled');
+    }
+  }
+
+  async function handleAnkiEditorConfirm(fields: [string, string][]) {
+    const session = ankiEditorSession;
+    if (!session || ankiEditorSaving) return;
+    ankiEditorSaving = true;
+    ankiEditorError = null;
+    try {
+      if (session.mode === 'ipc') {
+        await submitAnkiEditor(session.requestId, true, fields);
+        ankiEditorSession = null;
+        setStatus(`Submitted Anki card for "${session.expression}".`, false);
+      } else {
+        const msg = await writeEditedAnkiCard(session.expression, fields);
+        ankiEditorSession = null;
+        session.resolve(msg);
+      }
+    } catch (err) {
+      ankiEditorError = String(err);
+    } finally {
+      ankiEditorSaving = false;
     }
   }
 
@@ -753,5 +893,17 @@
         refreshCustomPopupAssets();
       }
     }}
+  />
+
+  <AnkiCardEditorModal
+    open={ankiEditorSession !== null}
+    expression={ankiEditorSession?.expression ?? ''}
+    deck={ankiEditorSession?.deck ?? ''}
+    model={ankiEditorSession?.model ?? ''}
+    fields={ankiEditorSession?.fields ?? []}
+    saving={ankiEditorSaving}
+    error={ankiEditorError}
+    onCancel={handleAnkiEditorCancel}
+    onConfirm={handleAnkiEditorConfirm}
   />
 {/if}

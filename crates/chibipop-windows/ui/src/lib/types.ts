@@ -363,3 +363,11 @@ export interface SentenceSearchDto {
   cards: SearchCardDto[];
   error: string | null;
 }
+
+export interface OpenAnkiEditorEvent {
+  request_id: number;
+  expression: string;
+  deck: string;
+  model: string;
+  fields: [string, string][];
+}

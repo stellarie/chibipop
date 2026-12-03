@@ -47,6 +47,15 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         js: String,
     }
 
+    #[derive(Clone, Serialize)]
+    struct OpenAnkiEditorEvent {
+        request_id: u64,
+        expression: String,
+        deck: String,
+        model: String,
+        fields: Vec<(String, String)>,
+    }
+
     chibipop::update::cleanup_old();
     let exe = std::env::current_exe()?;
     let exe_dir = exe
@@ -283,6 +292,29 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                             PopupAssetsEvent { css, html, js },
                         );
                     }
+                    DaemonToClient::OpenAnkiEditor {
+                        request_id,
+                        expression,
+                        deck,
+                        model,
+                        fields,
+                    } => {
+                        if let Some(win) = handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                        let _ = handle.emit(
+                            "settings://open-anki-editor",
+                            OpenAnkiEditorEvent {
+                                request_id,
+                                expression,
+                                deck,
+                                model,
+                                fields,
+                            },
+                        );
+                    }
                     DaemonToClient::Shutdown => {
                         handle.exit(0);
                     }
@@ -350,6 +382,8 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::search_dictionary,
             commands::search_sentence,
             commands::search_add_to_anki,
+            commands::submit_anki_editor,
+            commands::write_edited_anki_card,
             commands::set_show_advanced,
             commands::quit_app,
         ])

@@ -215,6 +215,11 @@ pub enum ClientToDaemon {
         card_index: usize,
         entry_index: usize,
     },
+    AnkiEditorResult {
+        request_id: u64,
+        confirmed: bool,
+        fields: Vec<(String, String)>,
+    },
 }
 
 /// Messages sent to the settings window.
@@ -259,6 +264,13 @@ pub enum DaemonToClient {
         css: String,
         html: String,
         js: String,
+    },
+    OpenAnkiEditor {
+        request_id: u64,
+        expression: String,
+        deck: String,
+        model: String,
+        fields: Vec<(String, String)>,
     },
     Shutdown,
 }
