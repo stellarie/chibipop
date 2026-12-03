@@ -21,28 +21,54 @@ pub fn is_ready(plugin_dir: &Path) -> bool {
     venv_py.is_file() && pkg_dir.is_dir() && cache_non_empty
 }
 
-/// Finds a host Python 3 executable on PATH.
+/// Returns true for 64-bit Python 3.10 to 3.13.
+fn is_compatible_python(cmd: &Path, prefix: &[&str]) -> bool {
+    Command::new(cmd)
+        .args(prefix)
+        .args([
+            "-c",
+            "import sys, struct; raise SystemExit(0 if (3,10) <= sys.version_info[:2] <= (3,13) and struct.calcsize('P') == 8 else 1)",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Returns true when `uv` is available on PATH.
+fn has_uv() -> bool {
+    Command::new("uv")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Finds a compatible 64-bit Python on PATH.
 fn find_python() -> Result<(String, Vec<&'static str>)> {
     let candidates: &[(&str, &[&str])] = &[
-        ("py", &["-3"]),
+        ("py", &["-3.12-64"]),
+        ("py", &["-3.11-64"]),
+        ("py", &["-3.13-64"]),
+        ("py", &["-3.10-64"]),
         ("python", &[]),
         ("python3", &[]),
+        ("py", &["-3"]),
     ];
     for &(cmd, prefix) in candidates {
-        let ok = Command::new(cmd)
-            .args(prefix)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
+        if is_compatible_python(Path::new(cmd), prefix) {
             return Ok((cmd.to_string(), prefix.to_vec()));
         }
     }
-    bail!("Python 3 was not found on PATH. Install Python 3.10+ first.");
+    bail!(
+        "64-bit Python 3.10–3.13 was not found on PATH \
+         (onnxruntime requires 64-bit Python 3.10–3.13)."
+    );
 }
 
 /// Runs one hidden command and returns an error on non-zero exit.
@@ -87,21 +113,72 @@ where
         bail!("meikiocr plugin folder not found at {}", plugin_dir.display());
     }
 
-    on_step("Checking Python 3...");
-    let (py_cmd, py_prefix) = find_python()?;
-
+    on_step("Checking Python environment...");
+    let use_uv = has_uv();
     let venv_dir = plugin_dir.join(".venv");
     let venv_py = venv_dir.join("Scripts").join("python.exe");
+    if venv_py.is_file() && !is_compatible_python(&venv_py, &[]) {
+        std::fs::remove_dir_all(&venv_dir).context("removing incompatible .venv")?;
+    }
+
     if !venv_py.is_file() {
         on_step("Creating virtual environment...");
-        let mut args: Vec<&str> = py_prefix;
-        args.extend(["-m", "venv", ".venv"]);
-        run_step(Path::new(&py_cmd), &args, plugin_dir, &[], "venv creation")?;
+        if use_uv {
+            run_step(
+                Path::new("uv"),
+                &["venv", "--python", "3.12", "--seed", ".venv"],
+                plugin_dir,
+                &[],
+                "venv creation",
+            )?;
+        } else {
+            let (py_cmd, py_prefix) = find_python()?;
+            let mut args: Vec<&str> = py_prefix;
+            args.extend(["-m", "venv", ".venv"]);
+            run_step(Path::new(&py_cmd), &args, plugin_dir, &[], "venv creation")?;
+        }
     }
 
     on_step("Installing meikiocr packages...");
     let req = plugin_dir.join("requirements.txt");
-    if req.is_file() {
+    if use_uv {
+        let venv_py_str = venv_py.to_string_lossy();
+        if req.is_file() {
+            run_step(
+                Path::new("uv"),
+                &[
+                    "pip",
+                    "install",
+                    "--python",
+                    &venv_py_str,
+                    "--upgrade",
+                    "-r",
+                    "requirements.txt",
+                ],
+                plugin_dir,
+                &[],
+                "uv pip install",
+            )?;
+        } else {
+            run_step(
+                Path::new("uv"),
+                &[
+                    "pip",
+                    "install",
+                    "--python",
+                    &venv_py_str,
+                    "--upgrade",
+                    "meikiocr",
+                    "onnxruntime",
+                    "opencv-python-headless",
+                    "numpy",
+                ],
+                plugin_dir,
+                &[],
+                "uv pip install",
+            )?;
+        }
+    } else if req.is_file() {
         run_step(
             &venv_py,
             &["-m", "pip", "install", "--upgrade", "-r", "requirements.txt"],

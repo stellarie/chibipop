@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { ankiFetchFields, ankiTestAndRefresh } from '../api';
   import { DEFAULT_FIELD_SOURCES } from '../layout';
   import type { FieldMapping, ResolvedConfig } from '../types';
@@ -27,16 +28,80 @@
     onStatus,
   }: Props = $props();
 
+  const SAMPLE_CARD: Record<string, string> = {
+    expression: '猫',
+    reading: 'ねこ',
+    furigana: '猫[ねこ]',
+    main_definition: 'cat (esp. domestic cat)',
+    glossary: '1. cat (esp. domestic cat)<br>2. shamisen',
+    glossary_html: '<ol><li>cat (esp. domestic cat)</li><li>shamisen</li></ol>',
+    sentence: '吾輩は猫である。',
+    pitch_positions: '[1]',
+    pitch_categories: 'atamadaka',
+    pitch_html: 'ね╲こ',
+    screenshot: '<img src="shot.webp">',
+    dictionary: 'Jitendex',
+    frequency: '1234',
+    audio: '[sound:neko.mp3]',
+  };
+
   let decks = $state<string[]>([]);
   let models = $state<string[]>([]);
   let modelFields = $state<string[]>([]);
   let testing = $state(false);
   let connectionNote = $state('');
   let connectionOk = $state<boolean | null>(null);
+  let activeRow = $state<number | null>(null);
+  let expandedRows = $state<Record<number, boolean>>({});
+  let inputRefs: (HTMLInputElement | null)[] = [];
 
   let availableSources = $derived(
     fieldSources.length > 0 ? fieldSources : DEFAULT_FIELD_SOURCES,
   );
+
+  function resolveFieldValue(source: string, fields: Record<string, string>): string | null {
+    if (!source.includes('{')) {
+      const val = fields[source];
+      return val && val.length > 0 ? val : null;
+    }
+    const reading = fields.reading ?? '';
+    const expr = fields.expression ?? '';
+    const readingRedundant = reading.length === 0 || reading === expr;
+    const template = readingRedundant ? source.replaceAll('[{reading}]', '') : source;
+    let out = '';
+    let rest = template;
+    while (true) {
+      const open = rest.indexOf('{');
+      if (open === -1) break;
+      out += rest.slice(0, open);
+      const after = rest.slice(open + 1);
+      const close = after.indexOf('}');
+      if (close === -1) {
+        out += '{';
+        rest = after;
+        continue;
+      }
+      const key = after.slice(0, close);
+      if (Object.prototype.hasOwnProperty.call(fields, key)) {
+        out += fields[key];
+      }
+      rest = after.slice(close + 1);
+    }
+    out += rest;
+    return out.length > 0 ? out : null;
+  }
+
+  function tokenTooltip(token: string): string {
+    const sample = SAMPLE_CARD[token];
+    return sample ? `{${token}} -> ${sample}` : `Insert {${token}}`;
+  }
+
+  function toggleTokens(index: number) {
+    expandedRows = {
+      ...expandedRows,
+      [index]: !expandedRows[index],
+    };
+  }
 
   async function handleTestAndRefresh() {
     testing = true;
@@ -87,20 +152,57 @@
   function removeRow(index: number) {
     const copy = fieldMap.slice();
     copy.splice(index, 1);
+    const nextExpanded: Record<number, boolean> = {};
+    for (const [key, val] of Object.entries(expandedRows)) {
+      const idx = Number(key);
+      if (idx < index) nextExpanded[idx] = val;
+      else if (idx > index) nextExpanded[idx - 1] = val;
+    }
+    expandedRows = nextExpanded;
+    if (activeRow === index) activeRow = null;
+    else if (activeRow !== null && activeRow > index) activeRow -= 1;
     onFieldMapChange(copy);
     onDirty();
   }
 
-  function insertToken(index: number, token: string) {
+  async function insertToken(index: number, token: string, isSnippet = false) {
     if (!token) return;
-    const current = fieldMap[index].source;
-    const next =
-      current.trim().length === 0
-        ? token
-        : current.includes('{')
-          ? `${current}{${token}}`
-          : `{${current}}{${token}}`;
+    const current = fieldMap[index]?.source ?? '';
+    const input = inputRefs[index];
+    const insertion = isSnippet ? token : `{${token}}`;
+    let next: string;
+    let caretPos: number;
+
+    if (current.trim().length === 0) {
+      next = insertion;
+      caretPos = next.length;
+    } else if (!current.includes('{')) {
+      const start = input?.selectionStart ?? current.length;
+      const end = input?.selectionEnd ?? current.length;
+      if (start === 0 && end === current.length) {
+        next = insertion;
+        caretPos = next.length;
+      } else if (start === 0 && end === 0) {
+        next = `${insertion}{${current}}`;
+        caretPos = insertion.length;
+      } else {
+        next = `{${current}}${insertion}`;
+        caretPos = next.length;
+      }
+    } else {
+      const start = input?.selectionStart ?? current.length;
+      const end = input?.selectionEnd ?? current.length;
+      next = current.slice(0, start) + insertion + current.slice(end);
+      caretPos = start + insertion.length;
+    }
+
     updateRow(index, { source: next });
+    await tick();
+    const el = inputRefs[index];
+    if (el) {
+      el.focus();
+      el.setSelectionRange(caretPos, caretPos);
+    }
   }
 </script>
 
@@ -233,26 +335,27 @@
     </div>
   </div>
 
-  <table class="data-table">
+  <table class="data-table field-map-table">
     <thead>
       <tr>
-        <th>Anki field</th>
+        <th style="width:170px;">Anki field</th>
         <th>Value or template</th>
-        <th>Insert token</th>
-        <th style="width:70px;"></th>
+        <th style="width:150px;">Actions</th>
       </tr>
     </thead>
     <tbody>
       {#if fieldMap.length === 0}
         <tr>
-          <td colspan="4" style="color:var(--text-muted);text-align:center;padding:12px;">
+          <td colspan="3" style="color:var(--text-muted);text-align:center;padding:12px;">
             No field mappings configured.
           </td>
         </tr>
       {:else}
         {#each fieldMap as row, i}
-          <tr>
-            <td>
+          {@const preview = resolveFieldValue(row.source, SAMPLE_CARD)}
+          {@const showTokens = activeRow === i || !!expandedRows[i]}
+          <tr class:row-active={showTokens}>
+            <td class="cell-top">
               <input
                 type="text"
                 list="anki-model-fields-list"
@@ -261,33 +364,73 @@
                 style="width:160px;"
               />
             </td>
-            <td>
-              <input
-                type="text"
-                list="anki-field-sources-list"
-                value={row.source}
-                placeholder="e.g. expression or &#123;expression&#125;[&#123;reading&#125;]"
-                oninput={(e) => updateRow(i, { source: (e.currentTarget as HTMLInputElement).value })}
-                style="width:100%;min-width:210px;"
-              />
+            <td class="cell-top">
+              <div class="template-cell">
+                <input
+                  bind:this={inputRefs[i]}
+                  type="text"
+                  list="anki-field-sources-list"
+                  value={row.source}
+                  placeholder="e.g. expression or &#123;expression&#125;[&#123;reading&#125;]"
+                  onfocus={() => (activeRow = i)}
+                  onblur={() => {
+                    if (activeRow === i) activeRow = null;
+                  }}
+                  oninput={(e) => updateRow(i, { source: (e.currentTarget as HTMLInputElement).value })}
+                  style="width:100%;min-width:210px;"
+                />
+                <div class="preview-line" class:preview-empty={!preview}>
+                  <span class="preview-label">Preview:</span>
+                  <span class="preview-value">
+                    {#if preview}
+                      {preview}
+                    {:else if row.source.trim().length === 0}
+                      (empty)
+                    {:else}
+                      (unknown source)
+                    {/if}
+                  </span>
+                </div>
+                {#if showTokens}
+                  <div class="token-bar" role="group" aria-label="Insert field token">
+                    {#each availableSources as src}
+                      <button
+                        type="button"
+                        class="token-chip"
+                        title={tokenTooltip(src)}
+                        onmousedown={(e) => e.preventDefault()}
+                        onclick={() => insertToken(i, src)}
+                      >
+                        &#123;{src}&#125;
+                      </button>
+                    {/each}
+                    <button
+                      type="button"
+                      class="token-chip token-chip-snippet"
+                      title="Insert furigana template -> 猫[ねこ]"
+                      onmousedown={(e) => e.preventDefault()}
+                      onclick={() => insertToken(i, '{expression}[{reading}]', true)}
+                    >
+                      &#123;expression&#125;[&#123;reading&#125;]
+                    </button>
+                  </div>
+                {/if}
+              </div>
             </td>
-            <td>
-              <select
-                value=""
-                onchange={(e) => {
-                  const sel = e.currentTarget as HTMLSelectElement;
-                  insertToken(i, sel.value);
-                  sel.value = '';
-                }}
-              >
-                <option value="">+ token...</option>
-                {#each availableSources as src}
-                  <option value={src}>{src}</option>
-                {/each}
-              </select>
-            </td>
-            <td>
-              <button type="button" class="danger" onclick={() => removeRow(i)}>Remove</button>
+            <td class="cell-top">
+              <div class="row-actions">
+                <button
+                  type="button"
+                  class="tokens-toggle"
+                  class:active={!!expandedRows[i]}
+                  aria-expanded={showTokens}
+                  onmousedown={(e) => e.preventDefault()}
+                  onclick={() => toggleTokens(i)}
+                >
+                  Tokens
+                </button>
+                <button type="button" class="danger" onclick={() => removeRow(i)}>Remove</button>
+              </div>
             </td>
           </tr>
         {/each}
@@ -524,3 +667,106 @@
     </div>
   {/if}
 </section>
+
+<style>
+  .field-map-table .cell-top {
+    vertical-align: top;
+  }
+
+  .field-map-table tr.row-active td {
+    background: rgba(79, 140, 255, 0.04);
+  }
+
+  .template-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .preview-line {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--text-secondary);
+    padding: 0 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .preview-line.preview-empty {
+    color: var(--text-muted);
+  }
+
+  .preview-label {
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .preview-value {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .token-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .token-chip {
+    padding: 2px 7px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    line-height: 1.4;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .token-chip:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  .token-chip-snippet {
+    background: var(--accent-soft);
+    border-color: rgba(79, 140, 255, 0.4);
+    color: var(--accent-hover);
+  }
+
+  .token-chip-snippet:hover {
+    background: rgba(79, 140, 255, 0.26);
+    border-color: var(--accent-hover);
+    color: var(--text-primary);
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tokens-toggle {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  .tokens-toggle.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-hover);
+  }
+</style>

@@ -280,6 +280,7 @@ body,
   border-radius: var(--radius-md);
   padding: 15px 17px;
   margin-bottom: 14px;
+  overflow: hidden;
 }
 
 .section-header {
@@ -757,6 +758,12 @@ button.danger:hover:not(:disabled) {
   color: #ff8a80;
 }
 
+.table-wrap {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -765,10 +772,17 @@ button.danger:hover:not(:disabled) {
 
 .data-table th,
 .data-table td {
-  padding: 7px 8px;
+  padding: 6px 6px;
   border-bottom: 1px solid var(--border-subtle);
   text-align: left;
   vertical-align: middle;
+}
+
+.data-table input,
+.data-table select {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .data-table th {
