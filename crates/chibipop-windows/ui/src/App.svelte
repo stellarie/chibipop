@@ -9,11 +9,12 @@
     dictionaryStageRemove,
     getInitialState,
     installMeikiocr,
-    loadPopupCss,
+    loadPopupAssets,
     onExternalConfigUpdated,
     onLogUpdate,
     onMeikiocrProgress,
     onOpenSentenceSearch,
+    onPopupAssetsUpdated,
     onProgress,
     onRuntimeStatus,
     onSelectTab,
@@ -67,7 +68,11 @@
   let statusText = $state('');
   let statusIsError = $state(false);
   let cssModalOpen = $state(false);
-  let customPopupCss = $state('');
+  let popupAssets = $state<{ css: string; html: string; js: string }>({
+    css: '',
+    html: '',
+    js: '',
+  });
   let screenshotResetTargets = $state(false);
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
@@ -207,6 +212,9 @@
           pendingSentence = sentence;
           activeTab = 'sentence-search';
         }
+      }),
+      onPopupAssetsUpdated((assets) => {
+        popupAssets = { css: assets.css, html: assets.html, js: assets.js };
       }),
       onExternalConfigUpdated(() => {
         if (!dirty) {
@@ -403,19 +411,19 @@
     dirty = true;
   }
 
-  function refreshCustomPopupCss() {
-    loadPopupCss()
-      .then((doc) => {
-        customPopupCss = doc.content;
+  function refreshCustomPopupAssets() {
+    loadPopupAssets()
+      .then((assets) => {
+        popupAssets = { css: assets.css, html: assets.html, js: assets.js };
       })
       .catch(() => {
-        customPopupCss = '';
+        popupAssets = { css: '', html: '', js: '' };
       });
   }
 
   $effect(() => {
     if (state?.cfg.popup.theme === 'custom') {
-      refreshCustomPopupCss();
+      refreshCustomPopupAssets();
     }
   });
 </script>
@@ -574,12 +582,18 @@
             {:else if activeTab === 'dictionary-search'}
               <SearchTab
                 themeName={state.cfg.popup.theme}
-                customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+                customCss={state.cfg.popup.theme === 'custom' ? popupAssets.css : ''}
+                customHtml={state.cfg.popup.theme === 'custom' ? popupAssets.html : ''}
+                customJs={state.cfg.popup.theme === 'custom' ? popupAssets.js : ''}
+                ankiEnabled={state.cfg.anki.enabled}
               />
             {:else if activeTab === 'sentence-search'}
               <SentenceSearchTab
                 themeName={state.cfg.popup.theme}
-                customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+                customCss={state.cfg.popup.theme === 'custom' ? popupAssets.css : ''}
+                customHtml={state.cfg.popup.theme === 'custom' ? popupAssets.html : ''}
+                customJs={state.cfg.popup.theme === 'custom' ? popupAssets.js : ''}
+                ankiEnabled={state.cfg.anki.enabled}
                 initialSentence={pendingSentence}
                 onConsumedInitialSentence={() => (pendingSentence = null)}
               />
@@ -736,7 +750,7 @@
     onSaved={(msg) => {
       setStatus(msg, false);
       if (state?.cfg.popup.theme === 'custom') {
-        refreshCustomPopupCss();
+        refreshCustomPopupAssets();
       }
     }}
   />

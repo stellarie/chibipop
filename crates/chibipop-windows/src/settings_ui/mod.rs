@@ -14,6 +14,7 @@ pub struct SettingsUiArgs {
     pub mode: String,
     pub ipc_pipe: Option<String>,
     pub tab: Option<String>,
+    pub sentence: Option<String>,
 }
 
 /// Runs the Tauri v2 settings window event loop.
@@ -108,7 +109,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             logs: String::new(),
             installed_fonts,
             ocr_languages,
-            pending_sentence: None,
+            pending_sentence: args.sentence,
             popup_show: None,
             popup_visible: false,
         }),
@@ -348,6 +349,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::open_search,
             commands::search_dictionary,
             commands::search_sentence,
+            commands::search_add_to_anki,
             commands::set_show_advanced,
             commands::quit_app,
         ])

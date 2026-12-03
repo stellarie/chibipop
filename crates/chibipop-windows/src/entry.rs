@@ -480,34 +480,20 @@ pub fn run() -> Result<()> {
                 println!();
             }
         }
-        Command::Search { dict, rules, config, sentence, text } => {
+        Command::Search { dict, rules: _, config, sentence, text } => {
             let dict = dict_path(dict);
             let config_path = config.unwrap_or_else(default_config_path);
-            let cfg = chibipop::config::load_or_create(&config_path)?;
-            let dicts = SqliteDictionary::open(&dict)?.dicts()?;
-            let session = chibipop::config::ProfileCatalog::new(&cfg, &dicts)?.session(None)?;
-            chibipop_windows::text::capture::init_dpi_awareness()?;
-            let mode = if sentence { chibipop::search::SearchMode::Sentence }
-                else { chibipop::search::SearchMode::Dictionary };
-            let mut search = chibipop_windows::ui::search_window::SearchWindow::open_mode(
-                &dict, rules.as_deref(), session, mode, text.as_deref())?;
-            search.set_resource_config_path(&config_path);
-            while search.is_visible() {
-                use windows::Win32::UI::WindowsAndMessaging::{MSG, PeekMessageW, TranslateMessage, DispatchMessageW, PM_REMOVE};
-                let mut message = MSG::default();
-                // SAFETY: Messages belong to this thread. Search handles only its own control messages.
-                unsafe {
-                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                        if !search.handle_message(&message) {
-                            let _ = TranslateMessage(&message);
-                            DispatchMessageW(&message);
-                        }
-                    }
-                }
-                search.poll();
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Ok(())
+            let _cfg = chibipop::config::load_or_create(&config_path)
+                .with_context(|| format!("loading config from {}", config_path.display()))?;
+            let tab = if sentence { "sentence-search" } else { "dictionary-search" };
+            chibipop_windows::settings_ui::run(chibipop_windows::settings_ui::SettingsUiArgs {
+                config: Some(config_path),
+                dict: Some(dict),
+                mode: "standalone".to_string(),
+                ipc_pipe: None,
+                tab: Some(tab.to_string()),
+                sentence: text,
+            })
         }
         Command::Settings { dict, config } => {
             let dict = dict_path(dict);
@@ -520,6 +506,7 @@ pub fn run() -> Result<()> {
                 mode: "standalone".to_string(),
                 ipc_pipe: None,
                 tab: None,
+                sentence: None,
             })
         }
         Command::SettingsUi { config, dict, mode, ipc_pipe, tab } => {
@@ -529,6 +516,7 @@ pub fn run() -> Result<()> {
                 mode,
                 ipc_pipe,
                 tab,
+                sentence: None,
             })
         }
         Command::Run { dict, rules, config } => {

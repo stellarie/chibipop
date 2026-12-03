@@ -6,6 +6,9 @@
   interface Props {
     themeName: string;
     customCss?: string;
+    customHtml?: string;
+    customJs?: string;
+    ankiEnabled?: boolean;
     initialSentence?: string | null;
     onConsumedInitialSentence?: () => void;
   }
@@ -13,6 +16,9 @@
   let {
     themeName,
     customCss = '',
+    customHtml = '',
+    customJs = '',
+    ankiEnabled = false,
     initialSentence = null,
     onConsumedInitialSentence,
   }: Props = $props();
@@ -184,7 +190,15 @@
     {:else}
       <div class="card-list">
         {#each cards as card, idx (`${card.expression}-${card.reading ?? ''}-${idx}`)}
-          <PopupCardView {card} {themeName} {customCss} />
+          <PopupCardView
+            {card}
+            {themeName}
+            {customCss}
+            {customHtml}
+            {customJs}
+            {ankiEnabled}
+            sentence={text.trim() || null}
+          />
         {/each}
       </div>
     {/if}

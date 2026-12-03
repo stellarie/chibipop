@@ -1228,7 +1228,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             crate::ui::tray::trace("loop", msg.hwnd, msg.message, msg.wParam, msg.lParam);
         }
 
-        let mut search_focused = crate::ui::search_window::is_foreground();
+        let search_focused = crate::ui::search_window::is_foreground();
         if search_focused && !search_was_focused {
             capture_guard_prev_visible.set(false);
             overlay_prev_visible.set(false);
@@ -1374,21 +1374,23 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         capture_guard_prev_visible.set(false);
                         overlay_prev_visible.set(false);
                         drive!(Event::DismissRequested);
-                        let mode = if action == crate::config::BindAction::Search {
-                            chibipop::search::SearchMode::Dictionary
+                        let tab = if action == crate::config::BindAction::Search {
+                            "dictionary-search"
                         } else {
-                            chibipop::search::SearchMode::Sentence
+                            "sentence-search"
                         };
-                        open_search_window_mode(
-                            &mut search_windows,
-                            &db_path,
-                            rules_path.as_deref(),
-                            bind_session,
+                        if let Err(e) = settings_child.ensure_running(
                             config_path,
-                            mode,
-                            None,
-                        );
-                        search_focused = crate::ui::search_window::is_foreground();
+                            &db_path,
+                            settings_ipc.pipe_name(),
+                            Some(tab),
+                        ) {
+                            eprintln!("chibipop: opening search failed: {e:#}");
+                        }
+                        settings_ipc.send(&DaemonToClient::ShowWindow {
+                            tab: Some(tab.to_string()),
+                            sentence: None,
+                        });
                     }
                     crate::config::BindAction::SelectedText => {
                         drive!(Event::SelectedTextRequested {
@@ -1507,16 +1509,18 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                                     && !text.trim().is_empty()
                                 {
                                     drive!(Event::DismissRequested);
-                                    open_search_window_mode(
-                                        &mut search_windows,
-                                        &db_path,
-                                        rules_path.as_deref(),
-                                        session.clone(),
+                                    if let Err(e) = settings_child.ensure_running(
                                         config_path,
-                                        chibipop::search::SearchMode::Sentence,
-                                        Some(&text),
-                                    );
-                                    search_focused = crate::ui::search_window::is_foreground();
+                                        &db_path,
+                                        settings_ipc.pipe_name(),
+                                        Some("sentence-search"),
+                                    ) {
+                                        eprintln!("chibipop: opening sentence search failed: {e:#}");
+                                    }
+                                    settings_ipc.send(&DaemonToClient::ShowWindow {
+                                        tab: Some("sentence-search".to_string()),
+                                        sentence: Some(text),
+                                    });
                                 }
                             }
                             _ => {}
@@ -1739,25 +1743,25 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             }
                         }
                     }
-                    ClientToDaemon::OpenSearch { mode, profile_id } => {
-                        let search_mode = if mode == "sentence" {
-                            chibipop::search::SearchMode::Sentence
+                    ClientToDaemon::OpenSearch { mode, profile_id: _ } => {
+                        let tab = if mode == "sentence" {
+                            "sentence-search"
                         } else {
-                            chibipop::search::SearchMode::Dictionary
+                            "dictionary-search"
                         };
-                        if let Ok(session) = catalog.session(Some(&profile_id)) {
-                            drive!(Event::DismissRequested);
-                            open_search_window_mode(
-                                &mut search_windows,
-                                &db_path,
-                                rules_path.as_deref(),
-                                session,
-                                config_path,
-                                search_mode,
-                                None,
-                            );
-                            search_focused = crate::ui::search_window::is_foreground();
+                        drive!(Event::DismissRequested);
+                        if let Err(e) = settings_child.ensure_running(
+                            config_path,
+                            &db_path,
+                            settings_ipc.pipe_name(),
+                            Some(tab),
+                        ) {
+                            eprintln!("chibipop: opening search failed: {e:#}");
                         }
+                        settings_ipc.send(&DaemonToClient::ShowWindow {
+                            tab: Some(tab.to_string()),
+                            sentence: None,
+                        });
                     }
                     ClientToDaemon::RestartApp => {
                         settings_ipc.shutdown();
@@ -2049,15 +2053,18 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     capture_guard_prev_visible.set(false);
                     overlay_prev_visible.set(false);
                     drive!(Event::DismissRequested);
-                    open_search_window_mode(
-                        &mut search_windows,
-                        &db_path,
-                        rules_path.as_deref(),
-                        catalog.session(None)?,
+                    if let Err(e) = settings_child.ensure_running(
                         config_path,
-                        chibipop::search::SearchMode::Dictionary,
-                        None,
-                    );
+                        &db_path,
+                        settings_ipc.pipe_name(),
+                        Some("dictionary-search"),
+                    ) {
+                        eprintln!("chibipop: opening search failed: {e:#}");
+                    }
+                    settings_ipc.send(&DaemonToClient::ShowWindow {
+                        tab: Some("dictionary-search".to_string()),
+                        sentence: None,
+                    });
                 }
                 TrayCommand::SetDefaultProfile(id) => {
                     let previous = cfg.clone();
@@ -3377,6 +3384,7 @@ fn search_windows_handle_message(
 }
 
 
+#[cfg(test)]
 fn open_search_window_mode(
     windows: &mut Vec<crate::ui::search_window::SearchWindow>,
     database: &Path,

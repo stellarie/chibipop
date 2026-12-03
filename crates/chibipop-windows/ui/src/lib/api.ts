@@ -115,6 +115,17 @@ export function searchSentence(text: string, tokenIndex?: number): Promise<Sente
   });
 }
 
+export function searchAddToAnki(args: {
+  expression: string;
+  reading: string | null;
+  sentence: string | null;
+  glossary: string;
+  glossary_html: string;
+  edit_before_add: boolean;
+}): Promise<string> {
+  return invoke<string>('search_add_to_anki', args);
+}
+
 export function setShowAdvanced(show_advanced: boolean): Promise<void> {
   return invoke<void>('set_show_advanced', { show_advanced });
 }

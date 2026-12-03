@@ -1286,6 +1286,73 @@ pub fn search_sentence(
     search::search_sentence(&state.dict_path, &cfg, text, token_index)
 }
 
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn search_add_to_anki(
+    state: State<'_, AppState>,
+    expression: String,
+    reading: Option<String>,
+    sentence: Option<String>,
+    glossary: String,
+    glossary_html: String,
+    edit_before_add: bool,
+) -> Result<String, String> {
+    let anki_cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.anki.clone()
+    };
+    if !anki_cfg.enabled {
+        return Err("Anki integration is disabled in Settings.".to_string());
+    }
+    let reading_str = reading.unwrap_or_default();
+    let furigana = if !reading_str.is_empty() && reading_str != expression {
+        format!("{expression}[{reading_str}]")
+    } else {
+        expression.clone()
+    };
+    let mut fields = HashMap::from([
+        ("expression".to_string(), expression.clone()),
+        ("reading".to_string(), reading_str),
+        ("furigana".to_string(), furigana),
+        ("glossary".to_string(), glossary.clone()),
+        ("glossary_html".to_string(), glossary_html.clone()),
+        ("main_definition".to_string(), glossary),
+        ("main_definition_html".to_string(), glossary_html),
+    ]);
+    if let Some(s) = sentence.filter(|v| !v.is_empty()) {
+        fields.insert("sentence".to_string(), s);
+    }
+    let result = if edit_before_add || anki_cfg.edit_before_add {
+        let preview = anki::preview_mapped_fields(&fields, &anki_cfg.field_map);
+        let Some(mapped) = crate::ui::anki_editor::edit_fields_modal(&expression, &preview) else {
+            return Ok("Cancelled".to_string());
+        };
+        anki::write_mapped_note(
+            &anki_cfg.url,
+            &anki_cfg.deck,
+            &anki_cfg.model,
+            &mapped,
+            None,
+            anki_cfg.overwrite_duplicates,
+            &expression,
+        )
+    } else {
+        anki::write_note(
+            &anki_cfg.url,
+            &anki_cfg.deck,
+            &anki_cfg.model,
+            &fields,
+            &anki_cfg.field_map,
+            None,
+            anki_cfg.overwrite_duplicates,
+        )
+    };
+    match result {
+        Ok(anki::WriteResult::Added(_)) => Ok("Added to Anki".to_string()),
+        Ok(anki::WriteResult::Updated(_)) => Ok("Updated in Anki".to_string()),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_show_advanced(state: State<'_, AppState>, show_advanced: bool) -> Result<(), String> {
     {

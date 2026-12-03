@@ -6,9 +6,18 @@
   interface Props {
     themeName: string;
     customCss?: string;
+    customHtml?: string;
+    customJs?: string;
+    ankiEnabled?: boolean;
   }
 
-  let { themeName, customCss = '' }: Props = $props();
+  let {
+    themeName,
+    customCss = '',
+    customHtml = '',
+    customJs = '',
+    ankiEnabled = false,
+  }: Props = $props();
 
   let query = $state('');
   let loading = $state(false);
@@ -90,7 +99,7 @@
 
     <div class="card-list">
       {#each cards as card, idx (`${card.expression}-${card.reading ?? ''}-${idx}`)}
-        <PopupCardView {card} {themeName} {customCss} />
+        <PopupCardView {card} {themeName} {customCss} {customHtml} {customJs} {ankiEnabled} />
       {/each}
     </div>
   {/if}
