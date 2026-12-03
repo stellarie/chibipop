@@ -55,6 +55,27 @@
     'root.querySelector(".headword")',
   ];
 
+  const HTML_TOKEN_BAR = [
+    '{{expression}}',
+    '{{reading}}',
+    '{{{pitch_html}}}',
+    '{{frequency}}',
+    '{{tags}}',
+    '{{inflections}}',
+    '{{{definitions_html}}}',
+    '{{{collapsed_html}}}',
+    '{{{action_bar_html}}}',
+    '{{sentence}}',
+  ];
+
+  const HTML_TEMPLATES_STORAGE_KEY = 'chibipop.popup.htmlTemplates.v1';
+
+  interface HtmlTemplate {
+    id: string;
+    name: string;
+    html: string;
+  }
+
   const DEFAULT_HTML_LAYOUT = `<!-- Default chibipop Svelte popup layout -->
 <div class="popup-layout">
   <div class="popup-main-col">
@@ -87,6 +108,59 @@
   </div>
 </div>`;
 
+  const COMPACT_HTML_LAYOUT = `<!-- Compact chibipop popup layout -->
+<div class="popup-layout">
+  <div class="popup-main-col">
+    {{{action_bar_html}}}
+    <div class="popup-scroll-body">
+      <header class="popup-header-row">
+        <span class="headword">{{expression}}</span>
+        <span class="reading">{{{pitch_html}}}</span>
+        <span class="frequency">{{frequency}}</span>
+      </header>
+      <div class="separator"></div>
+      {{{definitions_html}}}
+    </div>
+  </div>
+</div>`;
+
+  const BLANK_HTML_LAYOUT = `<div class="popup-layout">
+  <!-- Build your custom popup here using the token bar above -->
+  <div class="headword">{{expression}}</div>
+  {{{definitions_html}}}
+</div>`;
+
+  const BUILTIN_HTML_TEMPLATES: HtmlTemplate[] = [
+    { id: 'builtin:default', name: 'Default', html: DEFAULT_HTML_LAYOUT },
+    { id: 'builtin:compact', name: 'Compact', html: COMPACT_HTML_LAYOUT },
+    { id: 'builtin:blank', name: 'Blank (from scratch)', html: BLANK_HTML_LAYOUT },
+  ];
+
+  function loadCustomHtmlTemplates(): HtmlTemplate[] {
+    try {
+      const raw = localStorage.getItem(HTML_TEMPLATES_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is HtmlTemplate =>
+          typeof item?.id === 'string' &&
+          typeof item?.name === 'string' &&
+          typeof item?.html === 'string',
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  function persistCustomHtmlTemplates(templates: HtmlTemplate[]) {
+    try {
+      localStorage.setItem(HTML_TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+    } catch {
+      // Ignore storage quota or restricted-context errors
+    }
+  }
+
   const STARTER_JS = `// Runs after each popup render with (chibipop, root)
 const hw = root.querySelector('.headword');
 if (hw) {
@@ -106,9 +180,17 @@ if (hw) {
   let backdrop = $state<'dark' | 'light'>('dark');
   let showHints = $state(false);
   let showDefaultHtmlRef = $state(true);
+  let customHtmlTemplates = $state<HtmlTemplate[]>(loadCustomHtmlTemplates());
+  let selectedHtmlTemplateId = $state('');
+  let savingTemplate = $state(false);
+  let newTemplateName = $state('');
   let editorEl = $state<HTMLTextAreaElement | null>(null);
   let previewRootEl = $state<HTMLDivElement | null>(null);
   let previewActionLog = $state('');
+
+  const isCustomTemplateSelected = $derived(
+    customHtmlTemplates.some((tpl) => tpl.id === selectedHtmlTemplateId),
+  );
 
   const parsed = $derived(parsePopupCss(cssContent));
   const t = $derived(parsed.theme);
@@ -255,10 +337,69 @@ if (hw) {
 
   function loadDefaultHtmlLayout() {
     htmlContent = DEFAULT_HTML_LAYOUT;
+    selectedHtmlTemplateId = 'builtin:default';
     status = 'Loaded default Svelte popup HTML layout into editor (unsaved).';
     queueMicrotask(() => {
       editorEl?.focus();
     });
+  }
+
+  function applyHtmlTemplate(id: string) {
+    selectedHtmlTemplateId = id;
+    if (!id) return;
+    const tpl =
+      BUILTIN_HTML_TEMPLATES.find((item) => item.id === id) ??
+      customHtmlTemplates.find((item) => item.id === id);
+    if (!tpl) return;
+    htmlContent = tpl.html;
+    status = `Loaded "${tpl.name}" HTML template into editor (unsaved).`;
+    queueMicrotask(() => {
+      editorEl?.focus();
+    });
+  }
+
+  function openSaveTemplateForm() {
+    const existing = customHtmlTemplates.find((item) => item.id === selectedHtmlTemplateId);
+    newTemplateName = existing ? existing.name : '';
+    savingTemplate = true;
+  }
+
+  function confirmSaveHtmlTemplate() {
+    const trimmed = newTemplateName.trim();
+    if (!trimmed) {
+      status = 'Enter a template name before saving.';
+      return;
+    }
+    const existingIdx = customHtmlTemplates.findIndex(
+      (item) => item.name.toLowerCase() === trimmed.toLowerCase(),
+    );
+    let savedId: string;
+    if (existingIdx !== -1) {
+      savedId = customHtmlTemplates[existingIdx].id;
+      customHtmlTemplates = customHtmlTemplates.map((item, idx) =>
+        idx === existingIdx ? { ...item, name: trimmed, html: htmlContent } : item,
+      );
+    } else {
+      savedId = `custom:${Date.now()}`;
+      customHtmlTemplates = [
+        ...customHtmlTemplates,
+        { id: savedId, name: trimmed, html: htmlContent },
+      ];
+    }
+    persistCustomHtmlTemplates(customHtmlTemplates);
+    selectedHtmlTemplateId = savedId;
+    savingTemplate = false;
+    newTemplateName = '';
+    status = `Saved HTML template "${trimmed}".`;
+  }
+
+  function deleteSelectedHtmlTemplate() {
+    const target = customHtmlTemplates.find((item) => item.id === selectedHtmlTemplateId);
+    if (!target) return;
+    customHtmlTemplates = customHtmlTemplates.filter((item) => item.id !== target.id);
+    persistCustomHtmlTemplates(customHtmlTemplates);
+    selectedHtmlTemplateId = '';
+    status = `Deleted HTML template "${target.name}".`;
   }
 
   function insertAtCursor(snippet: string) {
@@ -516,6 +657,81 @@ if (hw) {
               {/if}
             </div>
           {:else if activeTab === 'html'}
+            <div class="html-template-bar">
+              <select
+                class="html-template-select"
+                aria-label="HTML template preset"
+                value={selectedHtmlTemplateId}
+                disabled={loading || saving}
+                onchange={(e) => applyHtmlTemplate((e.currentTarget as HTMLSelectElement).value)}
+              >
+                <option value="">Template presets…</option>
+                <optgroup label="Built-in">
+                  {#each BUILTIN_HTML_TEMPLATES as tpl (tpl.id)}
+                    <option value={tpl.id}>{tpl.name}</option>
+                  {/each}
+                </optgroup>
+                {#if customHtmlTemplates.length > 0}
+                  <optgroup label="Saved">
+                    {#each customHtmlTemplates as tpl (tpl.id)}
+                      <option value={tpl.id}>{tpl.name}</option>
+                    {/each}
+                  </optgroup>
+                {/if}
+              </select>
+
+              {#if savingTemplate}
+                <input
+                  type="text"
+                  class="html-template-input"
+                  placeholder="Template name…"
+                  bind:value={newTemplateName}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      confirmSaveHtmlTemplate();
+                    } else if (e.key === 'Escape') {
+                      savingTemplate = false;
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  class="mini-btn primary"
+                  disabled={loading || saving}
+                  onclick={confirmSaveHtmlTemplate}
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  onclick={() => (savingTemplate = false)}
+                >
+                  Cancel
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={openSaveTemplateForm}
+                >
+                  + Save as template
+                </button>
+                {#if isCustomTemplateSelected}
+                  <button
+                    type="button"
+                    class="mini-btn danger-btn"
+                    disabled={loading || saving}
+                    onclick={deleteSelectedHtmlTemplate}
+                  >
+                    Delete
+                  </button>
+                {/if}
+              {/if}
+            </div>
+
             {#if htmlContent.trim() === ''}
               <div class="default-html-card">
                 <div class="default-html-header">
@@ -543,6 +759,20 @@ if (hw) {
               </div>
             {/if}
 
+            <div class="html-token-bar" role="toolbar" aria-label="Insert HTML template token">
+              {#each HTML_TOKEN_BAR as tok (tok)}
+                <button
+                  type="button"
+                  class="cheat-chip"
+                  disabled={loading || saving}
+                  title={`Insert ${tok}`}
+                  onclick={() => insertAtCursor(tok)}
+                >
+                  {tok}
+                </button>
+              {/each}
+            </div>
+
             <textarea
               bind:this={editorEl}
               class="css-textarea studio-textarea"
@@ -550,7 +780,7 @@ if (hw) {
               onkeydown={handleEditorKeydown}
               disabled={loading || saving}
               spellcheck="false"
-              placeholder="Leave empty to use the built-in Svelte popup layout, or click 'Load default layout' above to customize..."
+              placeholder="Leave empty to use the built-in Svelte popup layout, or pick a template preset above to customize..."
             ></textarea>
 
             <div class="diagnostics-bar" aria-live="polite">
@@ -1042,6 +1272,54 @@ if (hw) {
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .html-template-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .html-template-select {
+    flex: 1;
+    min-width: 150px;
+    max-width: 240px;
+    padding: 4px 8px;
+    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-alt);
+    color: var(--text-primary);
+  }
+
+  .html-template-input {
+    flex: 1;
+    min-width: 120px;
+    padding: 4px 8px;
+    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .danger-btn {
+    color: var(--danger);
+    border-color: var(--danger);
+  }
+
+  .html-token-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 5px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-alt);
     flex-shrink: 0;
   }
 
