@@ -63,9 +63,14 @@
           <option value="light">Light</option>
           <option value="custom">Custom</option>
         </select>
-        {#if cfg.popup.theme === 'custom'}
-          <button type="button" onclick={onOpenCssEditor}>Edit CSS / HTML / JS...</button>
-        {/if}
+        <button
+          type="button"
+          disabled={cfg.popup.theme !== 'custom'}
+          title={cfg.popup.theme === 'custom' ? 'Edit custom popup CSS, HTML, and JS' : 'Select Custom theme to open Popup Studio'}
+          onclick={onOpenCssEditor}
+        >
+          Open Popup Studio...
+        </button>
       </div>
     </div>
 
@@ -83,17 +88,14 @@
         <div class="field-help">Changes the font used inside dictionary results.</div>
       </div>
       <div class="field-control">
-        <input
-          type="text"
-          list="installed-fonts-list"
-          bind:value={cfg.popup.font}
-          oninput={onDirty}
-        />
-        <datalist id="installed-fonts-list">
+        <select bind:value={cfg.popup.font} onchange={onDirty}>
+          {#if fontMissing}
+            <option value={cfg.popup.font}>{cfg.popup.font} (not installed)</option>
+          {/if}
           {#each installedFonts as font}
-            <option value={font}></option>
+            <option value={font}>{font}</option>
           {/each}
-        </datalist>
+        </select>
       </div>
       {#if fontMissing}
         <div class="inline-note">
@@ -102,18 +104,6 @@
       {/if}
     </div>
   </div>
-
-  {#if showAdvanced || cfg.popup.theme === 'custom'}
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Advanced popup style</span></div>
-        <div class="field-help">Opens the style editor for colors, spacing, and other details.</div>
-      </div>
-      <div class="field-control">
-        <button type="button" onclick={onOpenCssEditor}>Open Popup Studio...</button>
-      </div>
-    </div>
-  {/if}
 
   <div class="field-grid-2">
     <div class="stacked-field">
