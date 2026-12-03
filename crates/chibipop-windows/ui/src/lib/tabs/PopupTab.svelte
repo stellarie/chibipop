@@ -36,65 +36,74 @@
 </script>
 
 <section class="section-card">
-  <h2 class="section-title">Appearance</h2>
-
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main">
-        <span>Color theme</span>
-        {#if hasOverride('popup.theme')}
-          <span class="override-badge">
-            Override
-            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.theme')}>Reset</button>
-          </span>
-        {/if}
-      </div>
-      <div class="field-help">Dark and light use built-in colors. Custom uses popup.css.</div>
-    </div>
-    <div class="field-control">
-      <select bind:value={cfg.popup.theme} onchange={onDirty}>
-        <option value="dark">Dark</option>
-        <option value="light">Light</option>
-        <option value="custom">Custom</option>
-      </select>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Appearance & Size</h2>
+      <p class="section-subtitle">Configure theme, typography, and popup dimensions.</p>
     </div>
   </div>
 
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main">
-        <span>Popup font</span>
-        {#if hasOverride('popup.font')}
-          <span class="override-badge">
-            Override
-            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.font')}>Reset</button>
-          </span>
+  <div class="field-grid-2">
+    <div class="stacked-field">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Color theme</span>
+          {#if hasOverride('popup.theme')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.theme')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">Dark and light use built-in colors. Custom uses popup.css.</div>
+      </div>
+      <div class="field-control">
+        <select bind:value={cfg.popup.theme} onchange={onDirty}>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+          <option value="custom">Custom</option>
+        </select>
+        {#if cfg.popup.theme === 'custom'}
+          <button type="button" onclick={onOpenCssEditor}>Edit CSS...</button>
         {/if}
       </div>
-      <div class="field-help">Changes the font used inside dictionary results.</div>
+    </div>
+
+    <div class="stacked-field">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Popup font</span>
+          {#if hasOverride('popup.font')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.font')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">Changes the font used inside dictionary results.</div>
+      </div>
+      <div class="field-control">
+        <input
+          type="text"
+          list="installed-fonts-list"
+          bind:value={cfg.popup.font}
+          oninput={onDirty}
+        />
+        <datalist id="installed-fonts-list">
+          {#each installedFonts as font}
+            <option value={font}></option>
+          {/each}
+        </datalist>
+      </div>
       {#if fontMissing}
         <div class="inline-note">
           Font "{cfg.popup.font}" is not installed on this system; Windows will fall back to Yu Gothic UI.
         </div>
       {/if}
     </div>
-    <div class="field-control">
-      <input
-        type="text"
-        list="installed-fonts-list"
-        bind:value={cfg.popup.font}
-        oninput={onDirty}
-        style="width: 220px;"
-      />
-      <datalist id="installed-fonts-list">
-        {#each installedFonts as font}
-          <option value={font}></option>
-        {/each}
-      </datalist>
-    </div>
   </div>
 
-  {#if showAdvanced}
+  {#if showAdvanced || cfg.popup.theme === 'custom'}
     <div class="field-row">
       <div class="field-label">
         <div class="field-label-main"><span>Advanced popup style</span></div>
@@ -105,58 +114,56 @@
       </div>
     </div>
   {/if}
-</section>
 
-<section class="section-card">
-  <h2 class="section-title">Size</h2>
-
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main">
-        <span>Maximum width</span>
-        {#if hasOverride('popup.max_width_percent')}
-          <span class="override-badge">
-            Override
-            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.max_width_percent')}>Reset</button>
-          </span>
-        {/if}
+  <div class="field-grid-2">
+    <div class="stacked-field">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Maximum width</span>
+          {#if hasOverride('popup.max_width_percent')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.max_width_percent')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">Percentage of the screen width (10–90).</div>
       </div>
-      <div class="field-help">Percentage of the screen width (10–90).</div>
-    </div>
-    <div class="field-control">
-      <input
-        type="number"
-        min="10"
-        max="90"
-        bind:value={cfg.popup.max_width_percent}
-        oninput={onDirty}
-      />
-      <span>%</span>
-    </div>
-  </div>
-
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main">
-        <span>Maximum height</span>
-        {#if hasOverride('popup.max_height_percent')}
-          <span class="override-badge">
-            Override
-            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.max_height_percent')}>Reset</button>
-          </span>
-        {/if}
+      <div class="field-control">
+        <input
+          type="number"
+          min="10"
+          max="90"
+          bind:value={cfg.popup.max_width_percent}
+          oninput={onDirty}
+        />
+        <span>%</span>
       </div>
-      <div class="field-help">Percentage of the screen height (10–90).</div>
     </div>
-    <div class="field-control">
-      <input
-        type="number"
-        min="10"
-        max="90"
-        bind:value={cfg.popup.max_height_percent}
-        oninput={onDirty}
-      />
-      <span>%</span>
+
+    <div class="stacked-field">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Maximum height</span>
+          {#if hasOverride('popup.max_height_percent')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.max_height_percent')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">Percentage of the screen height (10–90).</div>
+      </div>
+      <div class="field-control">
+        <input
+          type="number"
+          min="10"
+          max="90"
+          bind:value={cfg.popup.max_height_percent}
+          oninput={onDirty}
+        />
+        <span>%</span>
+      </div>
     </div>
   </div>
 
@@ -189,9 +196,56 @@
 </section>
 
 <section class="section-card">
-  <h2 class="section-title">Behavior</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Interaction & Behavior</h2>
+      <p class="section-subtitle">Control how the popup opens, scrolls, and dismisses.</p>
+    </div>
+  </div>
+
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main">
+        <span>Keep popup open on Hold release while hovered</span>
+        {#if hasOverride('popup.keep_on_hold_release')}
+          <span class="override-badge">
+            Override
+            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.keep_on_hold_release')}>Reset</button>
+          </span>
+        {/if}
+      </div>
+      <div class="field-help">When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.</div>
+    </div>
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.popup.keep_on_hold_release} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 
   {#if showAdvanced}
+    <div class="field-row">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Hide popup on cursor exit</span>
+          {#if hasOverride('popup.hide_on_cursor_exit')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.hide_on_cursor_exit')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">When off, the popup stays until you click outside it. That click only closes the popup.</div>
+      </div>
+      <div class="field-control">
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.hide_on_cursor_exit} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+    </div>
+
     <div class="field-row">
       <div class="field-label">
         <div class="field-label-main">
@@ -206,7 +260,10 @@
         <div class="field-help">Shows which screen word the popup currently defines.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.highlight_match} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.highlight_match} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -224,7 +281,10 @@
         <div class="field-help">Uses the mouse wheel when a result is taller than the popup.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.scroll_popup} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.scroll_popup} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -242,12 +302,15 @@
         <div class="field-help">Scrolls when a selection reaches the top or bottom edge.</div>
       </div>
       <div class="field-control">
-        <input
-          type="checkbox"
-          bind:checked={cfg.popup.edge_autoscroll}
-          disabled={!cfg.popup.scroll_popup}
-          onchange={onDirty}
-        />
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            bind:checked={cfg.popup.edge_autoscroll}
+            disabled={!cfg.popup.scroll_popup}
+            onchange={onDirty}
+          />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -265,48 +328,13 @@
         <div class="field-help">Places additional dictionary results beside the main result.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.side_panel} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.side_panel} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main">
-          <span>Hide popup on cursor exit</span>
-          {#if hasOverride('popup.hide_on_cursor_exit')}
-            <span class="override-badge">
-              Override
-              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.hide_on_cursor_exit')}>Reset</button>
-            </span>
-          {/if}
-        </div>
-        <div class="field-help">When off, the popup stays until you click outside it. That click only closes the popup.</div>
-      </div>
-      <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.hide_on_cursor_exit} onchange={onDirty} />
-      </div>
-    </div>
-  {/if}
-
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main">
-        <span>Keep popup open on Hold release while hovered</span>
-        {#if hasOverride('popup.keep_on_hold_release')}
-          <span class="override-badge">
-            Override
-            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.keep_on_hold_release')}>Reset</button>
-          </span>
-        {/if}
-      </div>
-      <div class="field-help">When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.</div>
-    </div>
-    <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.popup.keep_on_hold_release} onchange={onDirty} />
-    </div>
-  </div>
-
-  {#if showAdvanced}
     <div class="field-row">
       <div class="field-label">
         <div class="field-label-main">
@@ -321,7 +349,10 @@
         <div class="field-help">Hover over popup text to open another definition.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.sub_popups} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.sub_popups} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -369,7 +400,10 @@
         <div class="field-help">Keeps the popup out of screenshots and screen recordings.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.exclude_from_capture} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.exclude_from_capture} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
   {/if}
@@ -377,7 +411,12 @@
 
 {#if showAdvanced}
   <section class="section-card">
-    <h2 class="section-title">Result content</h2>
+    <div class="section-header">
+      <div class="section-header-text">
+        <h2 class="section-title">Result content</h2>
+        <p class="section-subtitle">Choose which dictionary details appear inside the popup.</p>
+      </div>
+    </div>
 
     <div class="field-row">
       <div class="field-label">
@@ -414,7 +453,10 @@
         <div class="field-help">Keeps colors and formatting supplied by the dictionary.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.dictionary_styling} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.dictionary_styling} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -432,7 +474,10 @@
         <div class="field-help">Shows the example sentences that a dictionary entry supplies.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.show_examples} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.show_examples} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -450,7 +495,10 @@
         <div class="field-help">Shows the source and the notes that a dictionary entry supplies.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.show_attributions} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.show_attributions} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -468,7 +516,10 @@
         <div class="field-help">Hides the images inside definitions. Their alternative text remains.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.show_images} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.show_images} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -486,7 +537,10 @@
         <div class="field-help">Shows labels such as noun, verb, and adjective.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.show_part_of_speech} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.show_part_of_speech} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -504,7 +558,10 @@
         <div class="field-help">Shows the conjugation steps of the matched word, such as past or te form.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.popup.show_inflections} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.show_inflections} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
   </section>

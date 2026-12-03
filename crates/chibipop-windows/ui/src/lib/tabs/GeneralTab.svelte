@@ -47,7 +47,12 @@
 </script>
 
 <section class="section-card">
-  <h2 class="section-title">Window behavior</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Window behavior</h2>
+      <p class="section-subtitle">Choose what happens when you close the settings window.</p>
+    </div>
+  </div>
 
   <div class="field-row">
     <div class="field-label">
@@ -67,26 +72,12 @@
 </section>
 
 <section class="section-card">
-  <h2 class="section-title">About</h2>
-
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main"><span>About chibipop</span></div>
-      <div class="field-help">Shows the version number and the project repository link.</div>
-      <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px;">
-        <div><strong>Version:</strong> {version}</div>
-        <div>
-          <strong>Repository:</strong>
-          <a href={repoUrl} target="_blank" rel="noreferrer" style="color:var(--accent-hover);">
-            {repoUrl}
-          </a>
-        </div>
-        {#if updateMessage}
-          <div class="field-help" style="color:var(--text-secondary);">{updateMessage}</div>
-        {/if}
-      </div>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">About</h2>
+      <p class="section-subtitle">Version information, project repository, and update checks.</p>
     </div>
-    <div class="field-control">
+    <div class="section-actions">
       {#if restartRequired}
         <button type="button" class="primary" onclick={handleRestart}>
           Restart now
@@ -98,4 +89,24 @@
       {/if}
     </div>
   </div>
+
+  <div class="field-grid-2">
+    <div class="stacked-field">
+      <div class="sub-field-label">Version</div>
+      <div><strong>{version}</strong></div>
+    </div>
+
+    <div class="stacked-field">
+      <div class="sub-field-label">Repository</div>
+      <div>
+        <a href={repoUrl} target="_blank" rel="noreferrer" style="color:var(--accent-hover);">
+          {repoUrl}
+        </a>
+      </div>
+    </div>
+  </div>
+
+  {#if updateMessage}
+    <div class="field-help" style="color:var(--text-secondary);margin-top:8px;">{updateMessage}</div>
+  {/if}
 </section>

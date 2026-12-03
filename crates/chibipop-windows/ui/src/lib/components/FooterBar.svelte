@@ -32,19 +32,30 @@
 
 <footer class="footer-bar">
   <div class="footer-left">
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;">
-      <input
-        type="checkbox"
-        checked={showAdvanced}
-        onchange={(e) => onToggleAdvanced((e.currentTarget as HTMLInputElement).checked)}
-      />
+    <label class="advanced-toggle">
+      <span class="toggle-switch">
+        <input
+          type="checkbox"
+          checked={showAdvanced}
+          onchange={(e) => onToggleAdvanced((e.currentTarget as HTMLInputElement).checked)}
+        />
+        <span class="toggle-slider"></span>
+      </span>
       <span>Show advanced</span>
     </label>
 
     {#if mode === 'live'}
-      <span class="runtime-pill">
-        {runtimeStatus.scanning} | {runtimeStatus.ocr_backend} | Anki: {runtimeStatus.anki_enabled ? 'On' : 'Off'}
-      </span>
+      <div class="runtime-pills">
+        <span class="runtime-pill" title="Scanning status">{runtimeStatus.scanning}</span>
+        <span class="runtime-pill" title="Active OCR backend">OCR: {runtimeStatus.ocr_backend}</span>
+        <span class="runtime-pill" class:ok={runtimeStatus.anki_enabled} title="Anki integration">
+          Anki: {runtimeStatus.anki_enabled ? 'On' : 'Off'}
+        </span>
+      </div>
+    {/if}
+
+    {#if dirty}
+      <span class="unsaved-badge">Unsaved changes</span>
     {/if}
 
     {#if statusText}

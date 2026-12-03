@@ -19,7 +19,12 @@
 </script>
 
 <section class="section-card">
-  <h2 class="section-title">Diagnostics</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Diagnostics</h2>
+      <p class="section-subtitle">Visual overlays, reader logging, and in-memory cache controls.</p>
+    </div>
+  </div>
 
   <div class="field-row">
     <div class="field-label">
@@ -27,7 +32,10 @@
       <div class="field-help">Shows the exact screen area used for each lookup.</div>
     </div>
     <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.debug.show_scan_region} onchange={onDirty} />
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.debug.show_scan_region} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 
@@ -37,7 +45,10 @@
       <div class="field-help">Displays which reader handled the latest lookup.</div>
     </div>
     <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.debug.show_engine_log} onchange={onDirty} />
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.debug.show_engine_log} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 
@@ -47,7 +58,10 @@
       <div class="field-help">Displays diagnostic messages from the selected text reader.</div>
     </div>
     <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.debug.show_adapter_log} onchange={onDirty} />
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.debug.show_adapter_log} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 

@@ -21,10 +21,15 @@
 </script>
 
 <section class="section-card">
-  <h2 class="section-title">Language and reader</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Language and reader</h2>
+      <p class="section-subtitle">Select the OCR backend and target text language.</p>
+    </div>
+  </div>
 
-  {#if showAdvanced}
-    <div class="field-row">
+  <div class="field-grid-2">
+    <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Text reader</span></div>
         <div class="field-help">Built-in uses Windows OCR. Extensions can provide another reader.</div>
@@ -41,29 +46,29 @@
         </select>
       </div>
     </div>
-  {/if}
 
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main"><span>Text language</span></div>
-      <div class="field-help">For the built-in reader, unavailable languages require Windows language support.</div>
+    <div class="stacked-field">
+      <div class="field-label">
+        <div class="field-label-main"><span>Text language</span></div>
+        <div class="field-help">For the built-in reader, unavailable languages require Windows language support.</div>
+      </div>
+      <div class="field-control">
+        <select bind:value={cfg.ocr.language} onchange={onDirty}>
+          {#each ocrLanguages as lang}
+            <option value={lang.tag}>
+              {lang.label.includes(`(${lang.tag})`) ? lang.label : `${lang.label} (${lang.tag})`}{lang.available ? '' : ' — not installed'}
+            </option>
+          {/each}
+          {#if !ocrLanguages.some((l) => l.tag === cfg.ocr.language)}
+            <option value={cfg.ocr.language}>{cfg.ocr.language}</option>
+          {/if}
+        </select>
+      </div>
       {#if cfg.ocr.engine === 'builtin' && selectedLanguage && !selectedLanguage.available}
         <div class="inline-note">
           Windows OCR language pack for "{selectedLanguage.label}" is not installed.
         </div>
       {/if}
-    </div>
-    <div class="field-control">
-      <select bind:value={cfg.ocr.language} onchange={onDirty}>
-        {#each ocrLanguages as lang}
-          <option value={lang.tag}>
-            {lang.label.includes(`(${lang.tag})`) ? lang.label : `${lang.label} (${lang.tag})`}{lang.available ? '' : ' — not installed'}
-          </option>
-        {/each}
-        {#if !ocrLanguages.some((l) => l.tag === cfg.ocr.language)}
-          <option value={cfg.ocr.language}>{cfg.ocr.language}</option>
-        {/if}
-      </select>
     </div>
   </div>
 
@@ -87,7 +92,12 @@
 </section>
 
 <section class="section-card">
-  <h2 class="section-title">Reading area</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Reading area</h2>
+      <p class="section-subtitle">Adjust the capture box and recognition behavior around the cursor.</p>
+    </div>
+  </div>
 
   <div class="field-row">
     <div class="field-label">
@@ -95,8 +105,8 @@
       <div class="field-help">Sets the area read around the pointer. Vertical mode swaps width and height.</div>
     </div>
     <div class="field-control">
-      <label style="display:flex;align-items:center;gap:4px;">
-        <span>W</span>
+      <label class="sub-field">
+        <span class="sub-field-label">Width (px)</span>
         <input
           type="number"
           min="100"
@@ -105,8 +115,8 @@
           oninput={onDirty}
         />
       </label>
-      <label style="display:flex;align-items:center;gap:4px;">
-        <span>H</span>
+      <label class="sub-field">
+        <span class="sub-field-label">Height (px)</span>
         <input
           type="number"
           min="80"
@@ -115,7 +125,6 @@
           oninput={onDirty}
         />
       </label>
-      <span>px</span>
     </div>
   </div>
 
@@ -125,7 +134,10 @@
       <div class="field-help">Use for manga and visual novels with vertical writing.</div>
     </div>
     <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.ocr.prefer_vertical} onchange={onDirty} />
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.ocr.prefer_vertical} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 
@@ -135,7 +147,10 @@
       <div class="field-help">Allows English words, romaji, and numbers.</div>
     </div>
     <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.ocr.scan_alphanumeric} onchange={onDirty} />
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.ocr.scan_alphanumeric} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 
@@ -146,7 +161,10 @@
         <div class="field-help">Prevents small pronunciation text from becoming separate lookup text.</div>
       </div>
       <div class="field-control">
-        <input type="checkbox" bind:checked={cfg.ocr.discard_furigana} onchange={onDirty} />
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.ocr.discard_furigana} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
   {/if}
@@ -157,7 +175,10 @@
       <div class="field-help">Starts a new lookup as the pointer crosses each character. Follow pointer mode only.</div>
     </div>
     <div class="field-control">
-      <input type="checkbox" bind:checked={cfg.trigger.per_character_lookup} onchange={onDirty} />
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.trigger.per_character_lookup} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 </section>

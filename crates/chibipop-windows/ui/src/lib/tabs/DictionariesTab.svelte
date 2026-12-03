@@ -73,22 +73,13 @@
 
 {#if mode === 'live'}
   <section class="section-card">
-    <h2 class="section-title">Search</h2>
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Open dictionary search</span></div>
-        <div class="field-help">Opens a search window.</div>
+    <div class="toolbar-row">
+      <div>
+        <h2 class="section-title" style="margin:0;">Quick Search</h2>
+        <p class="section-subtitle">Open interactive lookup windows using the active profile.</p>
       </div>
-      <div class="field-control">
+      <div class="section-actions">
         <button type="button" onclick={() => onOpenSearch('dictionary')}>Open dictionary search</button>
-      </div>
-    </div>
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Open sentence search</span></div>
-        <div class="field-help">Opens a search window for a complete sentence.</div>
-      </div>
-      <div class="field-control">
         <button type="button" onclick={() => onOpenSearch('sentence')}>Open sentence search</button>
       </div>
     </div>
@@ -134,18 +125,20 @@
 {/if}
 
 <section class="section-card">
-  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-    <h2 class="section-title" style="margin:0;">Word definitions</h2>
-    <button type="button" disabled={busy} onclick={onAddDictionaries}>+ Add .zip dictionary...</button>
-  </div>
-  <div class="field-help" style="margin-bottom:10px;">
-    Set lookup order. Clear a check box to disable a dictionary.
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Word definitions</h2>
+      <p class="section-subtitle">Set lookup order. Toggle off to disable a dictionary.</p>
+    </div>
+    <div class="section-actions">
+      <button type="button" class="primary" disabled={busy} onclick={onAddDictionaries}>+ Add .zip dictionary...</button>
+    </div>
   </div>
 
   <table class="data-table">
     <thead>
       <tr>
-        <th style="width:40px;">On</th>
+        <th style="width:52px;">On</th>
         <th>Dictionary</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
@@ -161,11 +154,14 @@
         {#each terms as item, i (item.name)}
           <tr>
             <td>
-              <input
-                type="checkbox"
-                checked={item.enabled}
-                onchange={(e) => toggleItem(terms, i, (e.currentTarget as HTMLInputElement).checked, onTermsChange)}
-              />
+              <label class="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={item.enabled}
+                  onchange={(e) => toggleItem(terms, i, (e.currentTarget as HTMLInputElement).checked, onTermsChange)}
+                />
+                <span class="toggle-slider"></span>
+              </label>
             </td>
             <td>{item.name}</td>
             <td>
@@ -183,29 +179,31 @@
 </section>
 
 <section class="section-card">
-  <h2 class="section-title">Word frequency</h2>
-  <div class="field-row" style="margin-bottom:8px;">
-    <div class="field-label">
-      <div class="field-label-main"><span>Ranking strategy</span></div>
-      <div class="field-help">Set ranking rules and priority. Clear a check box to disable a list.</div>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Word frequency</h2>
+      <p class="section-subtitle">Set ranking rules and priority. Toggle off to disable a list.</p>
     </div>
-    <div class="field-control">
-      <select
-        value={rankingStrategy}
-        onchange={(e) => onRankingChange((e.currentTarget as HTMLSelectElement).value as RankingStrategy)}
-      >
-        <option value="harmonic">Harmonic mean</option>
-        <option value="min">Minimum (best rank)</option>
-        <option value="average">Average</option>
-        <option value="priority">Priority order</option>
-      </select>
+    <div class="section-actions">
+      <label class="sub-field">
+        <span class="sub-field-label">Ranking strategy</span>
+        <select
+          value={rankingStrategy}
+          onchange={(e) => onRankingChange((e.currentTarget as HTMLSelectElement).value as RankingStrategy)}
+        >
+          <option value="harmonic">Harmonic mean</option>
+          <option value="min">Minimum (best rank)</option>
+          <option value="average">Average</option>
+          <option value="priority">Priority order</option>
+        </select>
+      </label>
     </div>
   </div>
 
   <table class="data-table">
     <thead>
       <tr>
-        <th style="width:40px;">On</th>
+        <th style="width:52px;">On</th>
         <th>Frequency list</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
@@ -221,11 +219,14 @@
         {#each frequency as item, i (item.name)}
           <tr>
             <td>
-              <input
-                type="checkbox"
-                checked={item.enabled}
-                onchange={(e) => toggleItem(frequency, i, (e.currentTarget as HTMLInputElement).checked, onFrequencyChange)}
-              />
+              <label class="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={item.enabled}
+                  onchange={(e) => toggleItem(frequency, i, (e.currentTarget as HTMLInputElement).checked, onFrequencyChange)}
+                />
+                <span class="toggle-slider"></span>
+              </label>
             </td>
             <td>{item.name}</td>
             <td>
@@ -243,15 +244,17 @@
 </section>
 
 <section class="section-card">
-  <h2 class="section-title">Pitch accent</h2>
-  <div class="field-help" style="margin-bottom:10px;">
-    Set display order. Clear a check box to hide a dictionary's pitch accents.
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Pitch accent</h2>
+      <p class="section-subtitle">Set display order. Toggle off to hide a dictionary's pitch accents.</p>
+    </div>
   </div>
 
   <table class="data-table">
     <thead>
       <tr>
-        <th style="width:40px;">On</th>
+        <th style="width:52px;">On</th>
         <th>Pitch accent dictionary</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
@@ -267,11 +270,14 @@
         {#each pitch as item, i (item.name)}
           <tr>
             <td>
-              <input
-                type="checkbox"
-                checked={item.enabled}
-                onchange={(e) => toggleItem(pitch, i, (e.currentTarget as HTMLInputElement).checked, onPitchChange)}
-              />
+              <label class="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={item.enabled}
+                  onchange={(e) => toggleItem(pitch, i, (e.currentTarget as HTMLInputElement).checked, onPitchChange)}
+                />
+                <span class="toggle-slider"></span>
+              </label>
             </td>
             <td>{item.name}</td>
             <td>

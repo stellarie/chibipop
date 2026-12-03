@@ -61,9 +61,13 @@
 </script>
 
 <section class="section-card">
-  <h2 class="section-title">Manage profiles</h2>
-  <div class="field-help" style="margin-bottom:12px;">
-    Create full or derived profiles, select the default, rename profiles, or remove unreferenced profiles.
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Manage profiles</h2>
+      <p class="section-subtitle">
+        Create full or derived profiles, select the default, rename profiles, or remove unreferenced profiles.
+      </p>
+    </div>
   </div>
 
   <table class="data-table">
@@ -87,12 +91,14 @@
             {/if}
           </td>
           <td>
-            {#if p.id === defaultProfileId}
-              <span class="mode-badge live">Default</span>
-            {/if}
-            {#if p.id === profileId}
-              <span class="mode-badge">Editing</span>
-            {/if}
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              {#if p.id === defaultProfileId}
+                <span class="mode-badge live">Default</span>
+              {/if}
+              {#if p.id === profileId}
+                <span class="mode-badge">Editing</span>
+              {/if}
+            </div>
           </td>
           <td>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -127,7 +133,13 @@
 </section>
 
 <section class="section-card">
-  <h2 class="section-title">Create or duplicate</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Create or duplicate</h2>
+      <p class="section-subtitle">Create a standalone profile, duplicate the active profile, or derive from a parent.</p>
+    </div>
+  </div>
+
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>New profile name</span></div>
@@ -164,7 +176,12 @@
 
 {#if activeProfile}
   <section class="section-card">
-    <h2 class="section-title">Active profile: {activeProfile.name}</h2>
+    <div class="section-header">
+      <div class="section-header-text">
+        <h2 class="section-title">Active profile: {activeProfile.name}</h2>
+        <p class="section-subtitle">Rename the active profile or inspect derived overrides.</p>
+      </div>
+    </div>
 
     <div class="field-row">
       <div class="field-label">

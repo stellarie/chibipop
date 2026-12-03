@@ -100,7 +100,12 @@
 </script>
 
 <section class="section-card">
-  <h2 class="section-title">Lookup behavior</h2>
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Lookup behavior</h2>
+      <p class="section-subtitle">Choose between continuous pointer tracking and hotkey triggers.</p>
+    </div>
+  </div>
 
   <div class="field-row">
     <div class="field-label">
@@ -115,24 +120,30 @@
       {/if}
     </div>
     <div class="field-control">
-      <input
-        type="checkbox"
-        checked={followPointer}
-        disabled={hasEnabledLookupBind}
-        onchange={(e) => toggleFollowPointer((e.currentTarget as HTMLInputElement).checked)}
-      />
+      <label class="toggle-switch">
+        <input
+          type="checkbox"
+          checked={followPointer}
+          disabled={hasEnabledLookupBind}
+          onchange={(e) => toggleFollowPointer((e.currentTarget as HTMLInputElement).checked)}
+        />
+        <span class="toggle-slider"></span>
+      </label>
     </div>
   </div>
 </section>
 
 <section class="section-card">
-  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-    <h2 class="section-title" style="margin:0;">Configured shortcuts</h2>
-    <button type="button" onclick={addBind}>+ Add shortcut</button>
-  </div>
-
-  <div class="field-help" style="margin-bottom:10px;">
-    Edit actions, Windows chords, lookup modes, enabled state, and profile overrides.
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Configured shortcuts</h2>
+      <p class="section-subtitle">
+        Edit actions, Windows chords, lookup modes, enabled state, and profile overrides.
+      </p>
+    </div>
+    <div class="section-actions">
+      <button type="button" onclick={addBind}>+ Add shortcut</button>
+    </div>
   </div>
 
   {#if captureError}
@@ -145,12 +156,12 @@
   <table class="data-table">
     <thead>
       <tr>
-        <th style="width:40px;">On</th>
+        <th style="width:52px;">On</th>
         <th>Action</th>
         <th>Windows chord</th>
         <th>Mode</th>
         <th>Profile</th>
-        <th style="width:60px;"></th>
+        <th style="width:70px;"></th>
       </tr>
     </thead>
     <tbody>
@@ -165,11 +176,14 @@
           {@const actionMeta = BIND_ACTIONS.find((a) => a.value === bind.action)}
           <tr>
             <td>
-              <input
-                type="checkbox"
-                checked={bind.enabled}
-                onchange={(e) => updateBind(i, { enabled: (e.currentTarget as HTMLInputElement).checked })}
-              />
+              <label class="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={bind.enabled}
+                  onchange={(e) => updateBind(i, { enabled: (e.currentTarget as HTMLInputElement).checked })}
+                />
+                <span class="toggle-slider"></span>
+              </label>
             </td>
             <td>
               <select
@@ -183,13 +197,14 @@
               </select>
             </td>
             <td>
-              <div style="display:flex;gap:4px;align-items:center;">
+              <div style="display:flex;gap:6px;align-items:center;">
                 <input
                   type="text"
                   readonly
-                  value={capturingId === bind.id ? 'Press shortcut...' : bind.windows}
+                  class="kbd-pill"
+                  class:recording={capturingId === bind.id}
+                  value={capturingId === bind.id ? 'Recording...' : bind.windows}
                   placeholder="Click to record"
-                  style="width:130px;cursor:pointer;"
                   onfocus={() => (capturingId = bind.id)}
                   onblur={() => {
                     if (capturingId === bind.id) capturingId = null;
@@ -245,19 +260,31 @@
       {/if}
     </tbody>
   </table>
+</section>
 
-  {#if showAdvanced}
-    <div class="field-row" style="margin-top:12px;">
+{#if showAdvanced}
+  <section class="section-card">
+    <div class="section-header">
+      <div class="section-header-text">
+        <h2 class="section-title">Clipboard & Selection Actions</h2>
+        <p class="section-subtitle">Configure how OCR copy and selected-text shortcuts open search.</p>
+      </div>
+    </div>
+
+    <div class="field-row">
       <div class="field-label">
         <div class="field-label-main"><span>After copying, open sentence search</span></div>
         <div class="field-help">Turn this off to copy the text only.</div>
       </div>
       <div class="field-control">
-        <input
-          type="checkbox"
-          checked={getOcrOpenSentence()}
-          onchange={(e) => setOcrOpenSentence((e.currentTarget as HTMLInputElement).checked)}
-        />
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            checked={getOcrOpenSentence()}
+            onchange={(e) => setOcrOpenSentence((e.currentTarget as HTMLInputElement).checked)}
+          />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
@@ -267,12 +294,15 @@
         <div class="field-help">Turn this off to show the normal dictionary popup near the selection.</div>
       </div>
       <div class="field-control">
-        <input
-          type="checkbox"
-          bind:checked={cfg.actions.search.selected_opens_sentence_search}
-          onchange={onDirty}
-        />
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            bind:checked={cfg.actions.search.selected_opens_sentence_search}
+            onchange={onDirty}
+          />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
-  {/if}
-</section>
+  </section>
+{/if}

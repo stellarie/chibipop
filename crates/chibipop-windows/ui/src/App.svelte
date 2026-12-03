@@ -20,7 +20,7 @@
     reloadFromDisk,
     setShowAdvanced,
   } from './lib/api';
-  import { TABS } from './lib/layout';
+  import { TAB_GROUPS, TABS } from './lib/layout';
   import type {
     Bind,
     DictionaryItemDto,
@@ -66,9 +66,25 @@
     TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
   );
 
+  let activeTabMeta = $derived(
+    TABS.find((t) => t.id === activeTab) ?? TABS[0],
+  );
+
   let activeProfile = $derived(
     state?.profiles.find((p) => p.id === state?.profile_id) ?? null,
   );
+
+  let stagedDictCount = $derived(
+    state ? state.staged_adds.length + state.staged_removes.length : 0,
+  );
+
+  function tabHasWarning(tabId: TabId): boolean {
+    if (!state) return false;
+    if (tabId === 'dictionaries') return state.setup_warnings.no_dictionaries;
+    if (tabId === 'text-recognition') return state.setup_warnings.ocr_language_unavailable;
+    if (tabId === 'anki') return state.setup_warnings.anki_unmapped;
+    return false;
+  }
 
   function setStatus(text: string, isError = false) {
     statusText = text;
@@ -356,15 +372,31 @@
 
     <div class="app-body">
       <nav class="sidebar" aria-label="Settings sections">
-        {#each visibleTabs as tab (tab.id)}
-          <button
-            type="button"
-            class="nav-item"
-            class:active={activeTab === tab.id}
-            onclick={() => (activeTab = tab.id)}
-          >
-            <span>{tab.label}</span>
-          </button>
+        {#each TAB_GROUPS as group}
+          {@const groupTabs = visibleTabs.filter((t) => t.group === group)}
+          {#if groupTabs.length > 0}
+            <div class="nav-group">
+              <div class="nav-group-title">{group}</div>
+              {#each groupTabs as tab (tab.id)}
+                <button
+                  type="button"
+                  class="nav-item"
+                  class:active={activeTab === tab.id}
+                  onclick={() => (activeTab = tab.id)}
+                >
+                  <span>{tab.label}</span>
+                  <span class="nav-badges">
+                    {#if tab.id === 'dictionaries' && stagedDictCount > 0}
+                      <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                    {/if}
+                    {#if tabHasWarning(tab.id)}
+                      <span class="nav-dot" title="Needs attention"></span>
+                    {/if}
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
         {/each}
       </nav>
 
@@ -376,136 +408,143 @@
         />
 
         <div class="tab-scroll">
-          {#if activeTab === 'popup'}
-            <PopupTab
-              cfg={state.cfg}
-              profiles={state.profiles}
-              installedFonts={state.installed_fonts}
-              overriddenFields={activeProfile?.overridden_fields ?? []}
-              showAdvanced={state.show_advanced}
-              onDirty={markDirty}
-              onOpenCssEditor={() => (cssModalOpen = true)}
-              onResetOverride={(path) => handleProfileAction({ kind: 'reset_override', path })}
-            />
-          {:else if activeTab === 'general'}
-            <GeneralTab
-              backgroundOnClose={state.cfg.application['background-on-close']}
-              version={state.version}
-              repoUrl={state.repo_url}
-              onChangeBackgroundOnClose={(next) => {
-                if (!state) return;
-                state.cfg.application['background-on-close'] = next;
-                dirty = true;
-              }}
-              onStatus={setStatus}
-            />
-          {:else if activeTab === 'shortcuts'}
-            <ShortcutsTab
-              cfg={state.cfg}
-              binds={state.binds}
-              profiles={state.profiles}
-              showAdvanced={state.show_advanced}
-              onDirty={markDirty}
-              onBindsChange={(next: Bind[]) => {
-                if (state) state.binds = next;
-              }}
-            />
-          {:else if activeTab === 'profiles'}
-            <ProfilesTab
-              profiles={state.profiles}
-              profileId={state.profile_id}
-              defaultProfileId={state.default_profile_id}
-              {busy}
-              onProfileAction={handleProfileAction}
-            />
-          {:else if activeTab === 'dictionaries'}
-            <DictionariesTab
-              mode={state.mode}
-              terms={state.terms}
-              frequency={state.frequency}
-              pitch={state.pitch}
-              rankingStrategy={state.cfg.dictionaries.ranking_strategy}
-              stagedAdds={state.staged_adds}
-              stagedRemoves={state.staged_removes}
-              unreadable={state.unreadable}
-              staleEntries={state.stale_entries}
-              driftNotice={state.drift_notice}
-              {busy}
-              {progressStatus}
-              onTermsChange={(next: DictionaryItemDto[]) => {
-                if (state) {
-                  state.terms = next;
+          <div class="tab-content">
+            <header class="page-header">
+              <h2 class="page-title">{activeTabMeta.label}</h2>
+              <p class="page-subtitle">{activeTabMeta.description}</p>
+            </header>
+
+            {#if activeTab === 'popup'}
+              <PopupTab
+                cfg={state.cfg}
+                profiles={state.profiles}
+                installedFonts={state.installed_fonts}
+                overriddenFields={activeProfile?.overridden_fields ?? []}
+                showAdvanced={state.show_advanced}
+                onDirty={markDirty}
+                onOpenCssEditor={() => (cssModalOpen = true)}
+                onResetOverride={(path) => handleProfileAction({ kind: 'reset_override', path })}
+              />
+            {:else if activeTab === 'general'}
+              <GeneralTab
+                backgroundOnClose={state.cfg.application['background-on-close']}
+                version={state.version}
+                repoUrl={state.repo_url}
+                onChangeBackgroundOnClose={(next) => {
+                  if (!state) return;
+                  state.cfg.application['background-on-close'] = next;
                   dirty = true;
-                }
-              }}
-              onFrequencyChange={(next: DictionaryItemDto[]) => {
-                if (state) {
-                  state.frequency = next;
+                }}
+                onStatus={setStatus}
+              />
+            {:else if activeTab === 'shortcuts'}
+              <ShortcutsTab
+                cfg={state.cfg}
+                binds={state.binds}
+                profiles={state.profiles}
+                showAdvanced={state.show_advanced}
+                onDirty={markDirty}
+                onBindsChange={(next: Bind[]) => {
+                  if (state) state.binds = next;
+                }}
+              />
+            {:else if activeTab === 'profiles'}
+              <ProfilesTab
+                profiles={state.profiles}
+                profileId={state.profile_id}
+                defaultProfileId={state.default_profile_id}
+                {busy}
+                onProfileAction={handleProfileAction}
+              />
+            {:else if activeTab === 'dictionaries'}
+              <DictionariesTab
+                mode={state.mode}
+                terms={state.terms}
+                frequency={state.frequency}
+                pitch={state.pitch}
+                rankingStrategy={state.cfg.dictionaries.ranking_strategy}
+                stagedAdds={state.staged_adds}
+                stagedRemoves={state.staged_removes}
+                unreadable={state.unreadable}
+                staleEntries={state.stale_entries}
+                driftNotice={state.drift_notice}
+                {busy}
+                {progressStatus}
+                onTermsChange={(next: DictionaryItemDto[]) => {
+                  if (state) {
+                    state.terms = next;
+                    dirty = true;
+                  }
+                }}
+                onFrequencyChange={(next: DictionaryItemDto[]) => {
+                  if (state) {
+                    state.frequency = next;
+                    dirty = true;
+                  }
+                }}
+                onPitchChange={(next: DictionaryItemDto[]) => {
+                  if (state) {
+                    state.pitch = next;
+                    dirty = true;
+                  }
+                }}
+                onRankingChange={(next: RankingStrategy) => {
+                  if (state) {
+                    state.cfg.dictionaries.ranking_strategy = next;
+                    dirty = true;
+                  }
+                }}
+                onAddDictionaries={handleAddDictionaries}
+                onRemoveDictionary={handleRemoveDictionary}
+                onOpenSearch={handleOpenSearch}
+              />
+            {:else if activeTab === 'text-recognition'}
+              <OcrTab
+                cfg={state.cfg}
+                ocrLanguages={state.ocr_languages}
+                plugins={state.plugins}
+                showAdvanced={state.show_advanced}
+                onDirty={markDirty}
+              />
+            {:else if activeTab === 'anki'}
+              <AnkiTab
+                cfg={state.cfg}
+                fieldMap={state.field_map}
+                fieldSources={state.field_sources}
+                showAdvanced={state.show_advanced}
+                {screenshotResetTargets}
+                onDirty={markDirty}
+                onFieldMapChange={(next: FieldMapping[]) => {
+                  if (state) state.field_map = next;
+                }}
+                onResetScreenshotTargets={() => {
+                  screenshotResetTargets = true;
                   dirty = true;
-                }
-              }}
-              onPitchChange={(next: DictionaryItemDto[]) => {
-                if (state) {
-                  state.pitch = next;
-                  dirty = true;
-                }
-              }}
-              onRankingChange={(next: RankingStrategy) => {
-                if (state) {
-                  state.cfg.dictionaries.ranking_strategy = next;
-                  dirty = true;
-                }
-              }}
-              onAddDictionaries={handleAddDictionaries}
-              onRemoveDictionary={handleRemoveDictionary}
-              onOpenSearch={handleOpenSearch}
-            />
-          {:else if activeTab === 'text-recognition'}
-            <OcrTab
-              cfg={state.cfg}
-              ocrLanguages={state.ocr_languages}
-              plugins={state.plugins}
-              showAdvanced={state.show_advanced}
-              onDirty={markDirty}
-            />
-          {:else if activeTab === 'anki'}
-            <AnkiTab
-              cfg={state.cfg}
-              fieldMap={state.field_map}
-              fieldSources={state.field_sources}
-              showAdvanced={state.show_advanced}
-              {screenshotResetTargets}
-              onDirty={markDirty}
-              onFieldMapChange={(next: FieldMapping[]) => {
-                if (state) state.field_map = next;
-              }}
-              onResetScreenshotTargets={() => {
-                screenshotResetTargets = true;
-                dirty = true;
-              }}
-              onStatus={setStatus}
-            />
-          {:else if activeTab === 'extensions'}
-            <ExtensionsTab
-              plugins={state.plugins}
-              enabledPlugins={state.cfg.plugins.enabled}
-              {meikiocrProgress}
-              onTogglePlugin={handleTogglePlugin}
-              onInstallMeikiocr={handleInstallMeikiocr}
-            />
-          {:else if activeTab === 'debug'}
-            <DebugTab
-              cfg={state.cfg}
-              mode={state.mode}
-              onDirty={markDirty}
-              onClearCache={handleClearCache}
-            />
-          {:else if activeTab === 'logs'}
-            <LogsTab
-              logs={state.logs}
-              onCopyStatus={(text) => setStatus(text, false)}
-            />
-          {/if}
+                }}
+                onStatus={setStatus}
+              />
+            {:else if activeTab === 'extensions'}
+              <ExtensionsTab
+                plugins={state.plugins}
+                enabledPlugins={state.cfg.plugins.enabled}
+                {meikiocrProgress}
+                onTogglePlugin={handleTogglePlugin}
+                onInstallMeikiocr={handleInstallMeikiocr}
+              />
+            {:else if activeTab === 'debug'}
+              <DebugTab
+                cfg={state.cfg}
+                mode={state.mode}
+                onDirty={markDirty}
+                onClearCache={handleClearCache}
+              />
+            {:else if activeTab === 'logs'}
+              <LogsTab
+                logs={state.logs}
+                onCopyStatus={(text) => setStatus(text, false)}
+              />
+            {/if}
+          </div>
         </div>
       </main>
     </div>

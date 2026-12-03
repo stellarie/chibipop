@@ -9,6 +9,8 @@
   let preEl = $state<HTMLPreElement | null>(null);
   let followTail = $state(true);
 
+  let lineCount = $derived(logs ? logs.split('\n').length : 0);
+
   $effect(() => {
     // Re-run whenever `logs` changes and followTail is active.
     const _len = logs.length;
@@ -34,18 +36,23 @@
 </script>
 
 <section class="section-card">
-  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-    <h2 class="section-title" style="margin:0;">Live logs</h2>
-    <div style="display:flex;align-items:center;gap:10px;">
-      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);">
-        <input type="checkbox" bind:checked={followTail} />
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Live logs</h2>
+      <p class="section-subtitle">
+        Shows recent Chibipop diagnostic messages ({lineCount} {lineCount === 1 ? 'line' : 'lines'}). Scrolling up pauses auto-scroll.
+      </p>
+    </div>
+    <div class="section-actions">
+      <label class="advanced-toggle">
+        <span class="toggle-switch">
+          <input type="checkbox" bind:checked={followTail} />
+          <span class="toggle-slider"></span>
+        </span>
         <span>Follow tail</span>
       </label>
       <button type="button" onclick={copyLogs}>Copy logs</button>
     </div>
-  </div>
-  <div class="field-help" style="margin-bottom:10px;">
-    Shows recent Chibipop diagnostic messages. Scrolling up pauses auto-scroll.
   </div>
 
   <pre class="log-viewer" bind:this={preEl} onscroll={handleScroll}>{logs || 'No log messages yet.'}</pre>

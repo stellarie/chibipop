@@ -1,22 +1,80 @@
 import type { BindAction, TabId } from './types';
 
+export type TabGroup = 'Lookup' | 'Content & Anki' | 'System';
+
+export const TAB_GROUPS: TabGroup[] = ['Lookup', 'Content & Anki', 'System'];
+
 export interface TabMeta {
   id: TabId;
   label: string;
+  group: TabGroup;
+  description: string;
   advancedOnly?: boolean;
 }
 
 export const TABS: TabMeta[] = [
-  { id: 'popup', label: 'Popup' },
-  { id: 'general', label: 'General' },
-  { id: 'shortcuts', label: 'Shortcuts' },
-  { id: 'profiles', label: 'Profiles', advancedOnly: true },
-  { id: 'dictionaries', label: 'Dictionaries' },
-  { id: 'text-recognition', label: 'Text recognition' },
-  { id: 'anki', label: 'Anki' },
-  { id: 'extensions', label: 'Extensions', advancedOnly: true },
-  { id: 'debug', label: 'Debug', advancedOnly: true },
-  { id: 'logs', label: 'Logs' },
+  {
+    id: 'popup',
+    label: 'Popup',
+    group: 'Lookup',
+    description: 'Theme, font, dimensions, interaction behavior, and result content.',
+  },
+  {
+    id: 'shortcuts',
+    label: 'Shortcuts',
+    group: 'Lookup',
+    description: 'Pointer tracking, keyboard hotkeys, and clipboard actions.',
+  },
+  {
+    id: 'text-recognition',
+    label: 'Text recognition',
+    group: 'Lookup',
+    description: 'OCR reader engine, language pack, and screen capture area.',
+  },
+  {
+    id: 'dictionaries',
+    label: 'Dictionaries',
+    group: 'Content & Anki',
+    description: 'Word definitions, frequency ranking, and pitch accent archives.',
+  },
+  {
+    id: 'anki',
+    label: 'Anki',
+    group: 'Content & Anki',
+    description: 'AnkiConnect deck, note type, field mapping templates, and screenshots.',
+  },
+  {
+    id: 'profiles',
+    label: 'Profiles',
+    group: 'Content & Anki',
+    description: 'Manage full and derived configuration profiles.',
+    advancedOnly: true,
+  },
+  {
+    id: 'extensions',
+    label: 'Extensions',
+    group: 'System',
+    description: 'Manage OCR text readers and plugins.',
+  },
+  {
+    id: 'general',
+    label: 'General',
+    group: 'System',
+    description: 'Window close behavior, version info, and updates.',
+  },
+  {
+    id: 'debug',
+    label: 'Debug',
+    group: 'System',
+    description: 'Scan region overlays, reader diagnostics, and lookup cache.',
+    advancedOnly: true,
+  },
+  {
+    id: 'logs',
+    label: 'Logs',
+    group: 'System',
+    description: 'Live diagnostic log stream from Chibipop.',
+  },
 ];
 
 export const BIND_ACTIONS: { value: BindAction; label: string; allowsProfile: boolean }[] = [
