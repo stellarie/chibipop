@@ -55,16 +55,37 @@
     'root.querySelector(".headword")',
   ];
 
-  const STARTER_HTML = `{{{action_bar_html}}}
-<div class="popup-header-row">
-  <span class="headword">{{expression}}</span>
-  <span class="frequency">{{frequency}}</span>
-</div>
-<div class="reading">{{{pitch_html}}}</div>
-<div class="dimmed">{{tags}}</div>
-{{{definitions_html}}}
-<div class="separator"></div>
-{{{collapsed_html}}}`;
+  const DEFAULT_HTML_LAYOUT = `<!-- Default chibipop Svelte popup layout -->
+<div class="popup-layout">
+  <div class="popup-main-col">
+    <!-- Action bar: Back, Anki (+ Add / Edit & Add), Copy, Sentence, Shot, Dismiss -->
+    {{{action_bar_html}}}
+
+    <div class="popup-scroll-body">
+      <!-- Headword + frequency -->
+      <header class="popup-header-row">
+        <div class="headword">{{expression}}</div>
+        <span class="frequency">{{frequency}}</span>
+      </header>
+
+      <!-- Pitch accent (or use {{reading}} for plain kana) -->
+      <div class="reading">{{{pitch_html}}}</div>
+
+      <!-- Part-of-speech tags and inflections -->
+      <div class="dimmed meta-row">{{tags}} {{inflections}}</div>
+
+      <!-- Dictionary blocks (.dict-block > .dict-label + .body) -->
+      <div class="separator"></div>
+      {{{definitions_html}}}
+
+      <!-- Collapsed related cards (.collapsed.collapsed-row) -->
+      <div class="separator"></div>
+      <div class="collapsed-list">
+        {{{collapsed_html}}}
+      </div>
+    </div>
+  </div>
+</div>`;
 
   const STARTER_JS = `// Runs after each popup render with (chibipop, root)
 const hw = root.querySelector('.headword');
@@ -84,6 +105,7 @@ if (hw) {
   let saving = $state(false);
   let backdrop = $state<'dark' | 'light'>('dark');
   let showHints = $state(false);
+  let showDefaultHtmlRef = $state(true);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
   let previewRootEl = $state<HTMLDivElement | null>(null);
   let previewActionLog = $state('');
@@ -229,6 +251,14 @@ if (hw) {
   function loadTemplate(theme: 'dark' | 'light') {
     cssContent = themeToCss(theme === 'dark' ? DARK_THEME : LIGHT_THEME);
     status = `Loaded ${theme} CSS template into editor (unsaved).`;
+  }
+
+  function loadDefaultHtmlLayout() {
+    htmlContent = DEFAULT_HTML_LAYOUT;
+    status = 'Loaded default Svelte popup HTML layout into editor (unsaved).';
+    queueMicrotask(() => {
+      editorEl?.focus();
+    });
   }
 
   function insertAtCursor(snippet: string) {
@@ -397,12 +427,9 @@ if (hw) {
                   type="button"
                   class="mini-btn"
                   disabled={loading || saving}
-                  onclick={() => {
-                    htmlContent = STARTER_HTML;
-                    status = 'Loaded starter popup.html template (unsaved).';
-                  }}
+                  onclick={loadDefaultHtmlLayout}
                 >
-                  Starter
+                  Load default layout
                 </button>
                 <button
                   type="button"
@@ -489,6 +516,33 @@ if (hw) {
               {/if}
             </div>
           {:else if activeTab === 'html'}
+            {#if htmlContent.trim() === ''}
+              <div class="default-html-card">
+                <div class="default-html-header">
+                  <button
+                    type="button"
+                    class="default-html-toggle"
+                    aria-expanded={showDefaultHtmlRef}
+                    onclick={() => (showDefaultHtmlRef = !showDefaultHtmlRef)}
+                  >
+                    <span class="default-html-caret">{showDefaultHtmlRef ? '▾' : '▸'}</span>
+                    <span>Default layout reference</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn primary"
+                    disabled={loading || saving}
+                    onclick={loadDefaultHtmlLayout}
+                  >
+                    Load default layout
+                  </button>
+                </div>
+                {#if showDefaultHtmlRef}
+                  <pre class="default-html-pre"><code>{DEFAULT_HTML_LAYOUT}</code></pre>
+                {/if}
+              </div>
+            {/if}
+
             <textarea
               bind:this={editorEl}
               class="css-textarea studio-textarea"
@@ -496,7 +550,7 @@ if (hw) {
               onkeydown={handleEditorKeydown}
               disabled={loading || saving}
               spellcheck="false"
-              placeholder="Leave empty to use the built-in Svelte popup layout..."
+              placeholder="Leave empty to use the built-in Svelte popup layout, or click 'Load default layout' above to customize..."
             ></textarea>
 
             <div class="diagnostics-bar" aria-live="polite">
@@ -975,9 +1029,65 @@ if (hw) {
 
   .studio-textarea {
     flex: 1;
-    min-height: 200px;
+    min-height: 160px;
     resize: none;
     line-height: 1.45;
+    tab-size: 2;
+  }
+
+  .default-html-card {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-alt);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .default-html-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .default-html-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .default-html-toggle:hover {
+    color: var(--text-primary);
+  }
+
+  .default-html-caret {
+    font-size: 11px;
+    width: 10px;
+    display: inline-block;
+    text-align: center;
+  }
+
+  .default-html-pre {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 195px;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.42;
+    color: var(--text-secondary);
+    user-select: text;
     tab-size: 2;
   }
 
