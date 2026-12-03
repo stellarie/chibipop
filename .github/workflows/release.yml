@@ -81,11 +81,14 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: crates/chibipop-windows/ui/pnpm-lock.yaml
 
-      - name: Build Windows settings UI
+      - name: Check and build Windows Tauri UI
         shell: bash
         run: |
           pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile
+          pnpm --dir crates/chibipop-windows/ui check
           pnpm --dir crates/chibipop-windows/ui build
+          test -f crates/chibipop-windows/ui/dist/index.html
+          test -f crates/chibipop-windows/ui/dist/popup.html
 
       # Tagging a red commit is the one mistake a release process must not
       # make quietly.
