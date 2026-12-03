@@ -3,7 +3,6 @@
   import {
     DARK_THEME,
     LIGHT_THEME,
-    SELECTOR_INFO,
     parsePopupCss,
     rgbCss,
     rgbaCss,
@@ -32,19 +31,27 @@
     '{{{definitions_html}}}',
     '{{{collapsed_html}}}',
     '{{{action_bar_html}}}',
-    'data-chibipop-action="anki_add"',
-    'data-chibipop-action="copy_term"',
   ];
 
-  const JS_API_PILLS = [
-    'chibipop.getState()',
-    'chibipop.addNote()',
-    'chibipop.editAndAdd()',
-    'chibipop.copyTerm()',
-    'chibipop.sentenceSearch()',
-    'chibipop.pickScreenshot()',
-    'chibipop.back()',
-    'chibipop.dismiss()',
+  const ACTION_ATTRS = [
+    'anki_add',
+    'anki_edit_add',
+    'copy_term',
+    'sentence_search',
+    'pick_screenshot',
+    'back',
+    'dismiss',
+  ];
+
+  const JS_HOOKS = [
+    'window.chibipop.getState()',
+    'window.chibipop.addNote()',
+    'window.chibipop.editAndAdd()',
+    'window.chibipop.copyTerm()',
+    'window.chibipop.sentenceSearch()',
+    'window.chibipop.pickScreenshot()',
+    'window.chibipop.back()',
+    'window.chibipop.dismiss()',
     'root.querySelector(".headword")',
   ];
 
@@ -76,6 +83,7 @@ if (hw) {
   let loading = $state(false);
   let saving = $state(false);
   let backdrop = $state<'dark' | 'light'>('dark');
+  let showHints = $state(false);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
   let previewRootEl = $state<HTMLDivElement | null>(null);
   let previewActionLog = $state('');
@@ -263,6 +271,43 @@ if (hw) {
     });
   }
 
+  function handleHintClick(selector: string) {
+    if (activeTab === 'css') {
+      if (selector === ':root --accent') {
+        const idx = cssContent.indexOf('--accent');
+        if (idx !== -1 && editorEl) {
+          editorEl.focus();
+          editorEl.setSelectionRange(idx, idx + '--accent'.length);
+          const linesBefore = cssContent.slice(0, idx).split('\n').length - 1;
+          editorEl.scrollTop = Math.max(0, linesBefore * 18 - 40);
+        } else {
+          jumpToSelector(':root');
+        }
+      } else {
+        jumpToSelector(selector);
+      }
+      previewActionLog = `Selected ${selector} in CSS editor`;
+      return;
+    }
+
+    if (activeTab === 'html') {
+      const snippet =
+        selector === ':root --accent'
+          ? 'data-chibipop-action="anki_add"'
+          : `class="${selector.replace(/^\./, '')}"`;
+      insertAtCursor(snippet);
+      previewActionLog = `Inserted ${snippet} into HTML editor`;
+      return;
+    }
+
+    const jsSnippet =
+      selector === ':root --accent'
+        ? 'window.chibipop.addNote()'
+        : `root.querySelector('${selector}')`;
+    insertAtCursor(jsSnippet);
+    previewActionLog = `Inserted ${jsSnippet} into JS editor`;
+  }
+
   function handleEditorKeydown(e: KeyboardEvent) {
     if (e.key !== 'Tab' || !editorEl) return;
     e.preventDefault();
@@ -293,76 +338,121 @@ if (hw) {
       </div>
 
       <div class="studio-body">
-        <!-- Left pane: 3-tab Editor + Presets/Pills + Diagnostics -->
+        <!-- Left pane: Clean 3-tab Editor + Compact Controls + Diagnostics -->
         <div class="studio-editor-pane">
-          <div class="studio-tabs" role="tablist" aria-label="Popup asset tabs">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'css'}
-              class="mini-btn"
-              class:active-pill={activeTab === 'css'}
-              onclick={() => (activeTab = 'css')}
-            >
-              CSS (popup.css)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'html'}
-              class="mini-btn"
-              class:active-pill={activeTab === 'html'}
-              onclick={() => (activeTab = 'html')}
-            >
-              HTML (popup.html)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'js'}
-              class="mini-btn"
-              class:active-pill={activeTab === 'js'}
-              onclick={() => (activeTab = 'js')}
-            >
-              JS (popup.js)
-            </button>
+          <div class="studio-top-bar">
+            <div class="studio-tabs" role="tablist" aria-label="Popup asset tabs">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'css'}
+                class="mini-btn"
+                class:active-pill={activeTab === 'css'}
+                onclick={() => (activeTab = 'css')}
+              >
+                CSS
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'html'}
+                class="mini-btn"
+                class:active-pill={activeTab === 'html'}
+                onclick={() => (activeTab = 'html')}
+              >
+                HTML
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'js'}
+                class="mini-btn"
+                class:active-pill={activeTab === 'js'}
+                onclick={() => (activeTab = 'js')}
+              >
+                JS
+              </button>
+            </div>
+
+            <div class="studio-top-actions">
+              {#if activeTab === 'css'}
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={() => loadTemplate('dark')}
+                >
+                  Dark
+                </button>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={() => loadTemplate('light')}
+                >
+                  Light
+                </button>
+              {:else if activeTab === 'html'}
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={() => {
+                    htmlContent = STARTER_HTML;
+                    status = 'Loaded starter popup.html template (unsaved).';
+                  }}
+                >
+                  Starter
+                </button>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={() => {
+                    htmlContent = '';
+                    status = 'Cleared popup.html (uses default layout).';
+                  }}
+                >
+                  Clear
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={() => {
+                    jsContent = STARTER_JS;
+                    status = 'Loaded starter popup.js hook (unsaved).';
+                  }}
+                >
+                  Starter
+                </button>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={loading || saving}
+                  onclick={() => {
+                    jsContent = '';
+                    status = 'Cleared popup.js.';
+                  }}
+                >
+                  Clear
+                </button>
+              {/if}
+
+              <button
+                type="button"
+                class="mini-btn hints-toggle-btn"
+                class:active-pill={showHints}
+                aria-pressed={showHints}
+                onclick={() => (showHints = !showHints)}
+              >
+                ? Hints
+              </button>
+            </div>
           </div>
 
           {#if activeTab === 'css'}
-            <div class="studio-toolbar">
-              <span class="toolbar-label">Presets:</span>
-              <button
-                type="button"
-                class="mini-btn"
-                disabled={loading || saving}
-                onclick={() => loadTemplate('dark')}
-              >
-                Load Dark template
-              </button>
-              <button
-                type="button"
-                class="mini-btn"
-                disabled={loading || saving}
-                onclick={() => loadTemplate('light')}
-              >
-                Load Light template
-              </button>
-            </div>
-
-            <div class="selector-pills" aria-label="Supported CSS selectors">
-              {#each SELECTOR_INFO as info}
-                <button
-                  type="button"
-                  class="selector-pill"
-                  title={`${info.description}\nProperties: ${info.properties.join(', ')}`}
-                  disabled={loading || saving}
-                  onclick={() => jumpToSelector(info.selector)}
-                >
-                  {info.selector}
-                </button>
-              {/each}
-            </div>
-
             <textarea
               bind:this={editorEl}
               class="css-textarea studio-textarea"
@@ -399,45 +489,6 @@ if (hw) {
               {/if}
             </div>
           {:else if activeTab === 'html'}
-            <div class="studio-toolbar">
-              <span class="toolbar-label">Optional HTML template (empty = default layout):</span>
-              <button
-                type="button"
-                class="mini-btn"
-                disabled={loading || saving}
-                onclick={() => {
-                  htmlContent = STARTER_HTML;
-                  status = 'Loaded starter popup.html template (unsaved).';
-                }}
-              >
-                Insert starter
-              </button>
-              <button
-                type="button"
-                class="mini-btn"
-                disabled={loading || saving}
-                onclick={() => {
-                  htmlContent = '';
-                  status = 'Cleared popup.html (uses default layout).';
-                }}
-              >
-                Clear (use default)
-              </button>
-            </div>
-
-            <div class="selector-pills" aria-label="Template placeholders">
-              {#each HTML_TOKENS as tok}
-                <button
-                  type="button"
-                  class="selector-pill"
-                  disabled={loading || saving}
-                  onclick={() => insertAtCursor(tok)}
-                >
-                  {tok}
-                </button>
-              {/each}
-            </div>
-
             <textarea
               bind:this={editorEl}
               class="css-textarea studio-textarea"
@@ -454,45 +505,6 @@ if (hw) {
               </div>
             </div>
           {:else}
-            <div class="studio-toolbar">
-              <span class="toolbar-label">Optional JS hook (receives chibipop, root):</span>
-              <button
-                type="button"
-                class="mini-btn"
-                disabled={loading || saving}
-                onclick={() => {
-                  jsContent = STARTER_JS;
-                  status = 'Loaded starter popup.js hook (unsaved).';
-                }}
-              >
-                Insert starter
-              </button>
-              <button
-                type="button"
-                class="mini-btn"
-                disabled={loading || saving}
-                onclick={() => {
-                  jsContent = '';
-                  status = 'Cleared popup.js.';
-                }}
-              >
-                Clear
-              </button>
-            </div>
-
-            <div class="selector-pills" aria-label="Chibipop JS helper API">
-              {#each JS_API_PILLS as api}
-                <button
-                  type="button"
-                  class="selector-pill"
-                  disabled={loading || saving}
-                  onclick={() => insertAtCursor(api)}
-                >
-                  {api}
-                </button>
-              {/each}
-            </div>
-
             <textarea
               bind:this={editorEl}
               class="css-textarea studio-textarea"
@@ -515,18 +527,27 @@ if (hw) {
           {/if}
         </div>
 
-        <!-- Right pane: Live Japanese Popup Preview -->
+        <!-- Right pane: Live Japanese Popup Preview + Interactive Hints Overlay -->
         <div class="studio-preview-pane">
           <div class="preview-header">
             <span class="toolbar-label">Live preview</span>
-            <div class="backdrop-toggle" role="group" aria-label="Preview backdrop">
+            <div class="backdrop-toggle" role="group" aria-label="Preview controls">
+              <button
+                type="button"
+                class="mini-btn hints-toggle-btn"
+                class:active-pill={showHints}
+                aria-pressed={showHints}
+                onclick={() => (showHints = !showHints)}
+              >
+                ? Hints
+              </button>
               <button
                 type="button"
                 class="mini-btn"
                 class:active-pill={backdrop === 'dark'}
                 onclick={() => (backdrop = 'dark')}
               >
-                Dark backdrop
+                Dark
               </button>
               <button
                 type="button"
@@ -534,7 +555,7 @@ if (hw) {
                 class:active-pill={backdrop === 'light'}
                 onclick={() => (backdrop = 'light')}
               >
-                Light backdrop
+                Light
               </button>
             </div>
           </div>
@@ -551,8 +572,20 @@ if (hw) {
             <div
               bind:this={previewRootEl}
               class="popup-card"
+              class:hints-active={showHints}
               style={`background-color: ${rgbCss(t.background)}; border: ${t.border_width}px solid ${rgbCss(t.border)}; border-radius: ${t.corner_radius}px; padding: ${t.padding}px; font-family: "${t.font_name}", "Yu Gothic UI", sans-serif; opacity: ${t.opacity};`}
             >
+              {#if showHints}
+                <button
+                  type="button"
+                  class="hint-badge hint-badge-card"
+                  title="Click to jump to or insert .popup"
+                  onclick={() => handleHintClick('.popup')}
+                >
+                  .popup
+                </button>
+              {/if}
+
               {#if htmlContent.trim()}
                 {@html renderPreviewTemplate(htmlContent)}
               {:else}
@@ -562,10 +595,20 @@ if (hw) {
                   style={`border-bottom-color: ${rgbCss(t.separator)};`}
                 >
                   <span
-                    class="popup-add-btn"
+                    class="popup-add-btn hint-region"
                     style={`color: ${rgbCss(t.accent)}; border-color: ${rgbaCss(t.accent, 0.55)}; background-color: ${rgbaCss(t.accent, 0.14)};`}
                   >
                     + Add
+                    {#if showHints}
+                      <button
+                        type="button"
+                        class="hint-badge hint-badge-top"
+                        title="Click to jump to or insert :root --accent"
+                        onclick={() => handleHintClick(':root --accent')}
+                      >
+                        :root --accent
+                      </button>
+                    {/if}
                   </span>
                   <span class="preview-act-btn" style={`color: ${rgbCss(t.body_text)}; border-color: ${rgbCss(t.border)};`}>
                     Edit &amp; Add
@@ -584,29 +627,59 @@ if (hw) {
                 <!-- Header row: Headword + Frequency -->
                 <div class="popup-header-row">
                   <span
-                    class="popup-headword headword"
+                    class="popup-headword headword hint-region"
                     style={textStyle(t.headword_text, t.headword_size, t.headword_weight, t.headword_italic)}
                   >
                     猫
+                    {#if showHints}
+                      <button
+                        type="button"
+                        class="hint-badge hint-badge-right"
+                        title="Click to jump to or insert .headword"
+                        onclick={() => handleHintClick('.headword')}
+                      >
+                        .headword
+                      </button>
+                    {/if}
                   </span>
                   <span
-                    class="popup-frequency frequency"
+                    class="popup-frequency frequency hint-region"
                     style={textStyle(t.frequency_text, t.frequency_size, t.frequency_weight, t.frequency_italic)}
                   >
                     freq 412
+                    {#if showHints}
+                      <button
+                        type="button"
+                        class="hint-badge hint-badge-top-right"
+                        title="Click to jump to or insert .frequency"
+                        onclick={() => handleHintClick('.frequency')}
+                      >
+                        .frequency
+                      </button>
+                    {/if}
                   </span>
                 </div>
 
                 <!-- Pitch accent row -->
                 <div class="popup-reading-row">
                   <span
-                    class="popup-reading reading"
+                    class="popup-reading reading hint-region"
                     style={textStyle(t.reading_text, t.reading_size, t.reading_weight, t.reading_italic)}
                   >
                     <span
                       class="pitch-high-drop"
                       style={`border-top-color: ${rgbCss(t.reading_text)}; border-right-color: ${rgbCss(t.reading_text)};`}
                     >ね</span><span>こ</span>
+                    {#if showHints}
+                      <button
+                        type="button"
+                        class="hint-badge hint-badge-right"
+                        title="Click to jump to or insert .reading"
+                        onclick={() => handleHintClick('.reading')}
+                      >
+                        .reading
+                      </button>
+                    {/if}
                   </span>
                   <span
                     class="popup-pitch-src dimmed"
@@ -618,39 +691,70 @@ if (hw) {
 
                 <!-- POS row -->
                 <div
-                  class="popup-pos-row dimmed"
+                  class="popup-pos-row dimmed hint-region"
                   style={textStyle(t.dimmed_text, t.dimmed_size, t.dimmed_weight, t.dimmed_italic)}
                 >
                   名詞 · 普通名詞
+                  {#if showHints}
+                    <button
+                      type="button"
+                      class="hint-badge hint-badge-top-right"
+                      title="Click to jump to or insert .dimmed"
+                      onclick={() => handleHintClick('.dimmed')}
+                    >
+                      .dimmed
+                    </button>
+                  {/if}
                 </div>
 
                 <!-- Dictionary entry block -->
                 <div class="popup-dict-block">
                   <div class="popup-dict-header">
                     <span
-                      class="popup-check"
+                      class="popup-check hint-region"
                       style={`background-color: ${rgbCss(t.accent)}; border-color: ${rgbCss(t.accent)};`}
+                      title=":root --accent"
                     >✓</span>
                     <span
-                      class="dict-label"
+                      class="dict-label hint-region"
                       style={textStyle(t.dict_label_text, t.dict_label_size, t.dict_label_weight, t.dict_label_italic)}
                     >
                       Jitendex
+                      {#if showHints}
+                        <button
+                          type="button"
+                          class="hint-badge hint-badge-right"
+                          title="Click to jump to or insert .dict-label"
+                          onclick={() => handleHintClick('.dict-label')}
+                        >
+                          .dict-label
+                        </button>
+                      {/if}
                     </span>
                   </div>
 
                   <div
-                    class="popup-gloss-list body"
+                    class="popup-gloss-list body hint-region"
                     style={textStyle(t.body_text, t.body_size, t.body_weight, t.body_italic)}
                   >
                     <div class="popup-gloss-line">
                       1. <span class="popup-selection" style={`background-color: ${rgbaCss(t.accent, 0.22)};`}>cat (esp. the domestic cat, Felis catus)</span>
                     </div>
                     <div class="popup-gloss-line">2. shamisen; geisha</div>
+                    {#if showHints}
+                      <button
+                        type="button"
+                        class="hint-badge hint-badge-top-right"
+                        title="Click to jump to or insert .body"
+                        onclick={() => handleHintClick('.body')}
+                      >
+                        .body
+                      </button>
+                    {/if}
                   </div>
 
                   <div
-                    class="popup-example dimmed"
+                    class="popup-example dimmed hint-region"
                     style={textStyle(t.dimmed_text, t.dimmed_size, t.dimmed_weight, t.dimmed_italic)}
                   >
                     吾輩は猫である。 — I am a cat.
@@ -658,21 +762,101 @@ if (hw) {
                 </div>
 
                 <!-- Separator -->
-                <div
-                  class="popup-separator separator"
-                  style={`background-color: ${rgbCss(t.separator)}; height: ${t.separator_height}px;`}
-                ></div>
+                <div class="separator-hint-wrap hint-region">
+                  <div
+                    class="popup-separator separator"
+                    style={`background-color: ${rgbCss(t.separator)}; height: ${t.separator_height}px;`}
+                  ></div>
+                  {#if showHints}
+                    <button
+                      type="button"
+                      class="hint-badge hint-badge-top-right"
+                      title="Click to jump to or insert .separator"
+                      onclick={() => handleHintClick('.separator')}
+                    >
+                      .separator
+                    </button>
+                  {/if}
+                </div>
 
                 <!-- Collapsed related entry -->
                 <div
-                  class="popup-collapsed collapsed"
+                  class="popup-collapsed collapsed hint-region"
                   style={textStyle(t.collapsed_text, t.collapsed_size, t.collapsed_weight, t.collapsed_italic)}
                 >
                   子猫 【こねこ】 — kitten; small cat…
+                  {#if showHints}
+                    <button
+                      type="button"
+                      class="hint-badge hint-badge-top-right"
+                      title="Click to jump to or insert .collapsed"
+                      onclick={() => handleHintClick('.collapsed')}
+                    >
+                      .collapsed
+                    </button>
+                  {/if}
                 </div>
               {/if}
             </div>
           </div>
+
+          {#if showHints && (activeTab === 'html' || activeTab === 'js')}
+            <div class="hints-cheatsheet" aria-label="HTML and JS cheat sheet">
+              {#if activeTab === 'html'}
+                <div class="cheatsheet-group">
+                  <div class="cheatsheet-title">Template tokens (click to insert)</div>
+                  <div class="cheatsheet-chips">
+                    {#each HTML_TOKENS as tok}
+                      <button
+                        type="button"
+                        class="cheat-chip"
+                        onclick={() => insertAtCursor(tok)}
+                      >
+                        {tok}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+
+              <div class="cheatsheet-group">
+                <div class="cheatsheet-title">data-chibipop-action attributes</div>
+                <div class="cheatsheet-chips">
+                  {#each ACTION_ATTRS as act}
+                    <button
+                      type="button"
+                      class="cheat-chip"
+                      onclick={() =>
+                        insertAtCursor(
+                          activeTab === 'html'
+                            ? `data-chibipop-action="${act}"`
+                            : `window.chibipop.action('${act}')`,
+                        )}
+                    >
+                      {act}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              {#if activeTab === 'js'}
+                <div class="cheatsheet-group">
+                  <div class="cheatsheet-title">window.chibipop JS hooks</div>
+                  <div class="cheatsheet-chips">
+                    {#each JS_HOOKS as hook}
+                      <button
+                        type="button"
+                        class="cheat-chip"
+                        onclick={() => insertAtCursor(hook)}
+                      >
+                        {hook}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            </div>
+          {/if}
 
           {#if previewActionLog}
             <div class="field-help">{previewActionLog}</div>
@@ -745,13 +929,7 @@ if (hw) {
     gap: 8px;
   }
 
-  .studio-tabs {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .studio-toolbar,
+  .studio-top-bar,
   .preview-header {
     display: flex;
     align-items: center;
@@ -760,8 +938,12 @@ if (hw) {
     flex-wrap: wrap;
   }
 
-  .studio-toolbar {
-    justify-content: flex-start;
+  .studio-tabs,
+  .studio-top-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
   }
 
   .toolbar-label {
@@ -772,7 +954,7 @@ if (hw) {
 
   .backdrop-toggle {
     display: inline-flex;
-    gap: 6px;
+    gap: 5px;
   }
 
   .mini-btn {
@@ -787,25 +969,8 @@ if (hw) {
     color: var(--text-primary);
   }
 
-  .selector-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  .selector-pill {
-    padding: 2px 7px;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    border-radius: 999px;
-    background: var(--bg-surface-alt);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-secondary);
-  }
-
-  .selector-pill:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--text-primary);
+  .hints-toggle-btn {
+    font-weight: 600;
   }
 
   .studio-textarea {
@@ -1019,6 +1184,121 @@ if (hw) {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .popup-card.hints-active {
+    outline: 1.5px dashed var(--accent);
+    outline-offset: 4px;
+  }
+
+  .popup-card.hints-active .hint-region {
+    position: relative;
+    outline: 1px dashed rgba(122, 162, 247, 0.72);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+
+  .popup-card.hints-active .popup-collapsed {
+    overflow: visible;
+  }
+
+  .separator-hint-wrap {
+    position: relative;
+  }
+
+  .hint-badge {
+    position: absolute;
+    z-index: 6;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    background: #131826;
+    color: #9dc0ff;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    transition: transform 0.1s ease, background-color 0.1s ease;
+  }
+
+  .hint-badge:hover {
+    background: var(--accent);
+    color: #0e1117;
+    transform: translateY(-1px);
+  }
+
+  .hint-badge-card {
+    top: -15px;
+    left: 6px;
+  }
+
+  .hint-badge-top {
+    top: -16px;
+    left: 0;
+  }
+
+  .hint-badge-right {
+    top: 50%;
+    left: calc(100% + 6px);
+    transform: translateY(-50%);
+  }
+
+  .hint-badge-right:hover {
+    transform: translateY(calc(-50% - 1px));
+  }
+
+  .hint-badge-top-right {
+    top: -10px;
+    right: 0;
+  }
+
+  .hints-cheatsheet {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-alt);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 156px;
+    overflow-y: auto;
+  }
+
+  .cheatsheet-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .cheatsheet-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .cheatsheet-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .cheat-chip {
+    padding: 2px 6px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .cheat-chip:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
   }
 
   .footer-left,

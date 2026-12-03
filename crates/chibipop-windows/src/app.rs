@@ -2123,41 +2123,56 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             settings_ipc.send(&DaemonToClient::PopupHide);
             disarm_for_selection();
             let screenshot = pending.session.config().actions.screenshot.clone();
-            let selected = match crate::action::screenshot::select_target(
-                &mut region_selection,
-                &screenshot,
-            ) {
-                Ok(Some(target)) => {
-                    let previous = cfg.clone();
-                    let previous_dicts = dicts.clone();
-                    match persist_screenshot_target(&pending.session, &target, config_path) {
-                        Ok(Some(updated)) => {
-                            install_runtime_catalog!(updated, previous, previous_dicts);
-                            settings_ipc.send(&DaemonToClient::ConfigUpdated);
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            eprintln!("chibipop: saving screenshot target failed: {error:#}");
-                        }
-                    }
-                    match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
-                        Ok(cap) => Some((target, cap)),
-                        Err(error) => {
-                            eprintln!("chibipop: grabbing the screenshot failed: {error:#}");
-                            None
-                        }
+            let auto_target = if !crate::action::screenshot::has_pinned_target(&screenshot) {
+                crate::action::screenshot::window_target_at(pending.anchor_point)
+            } else {
+                None
+            };
+            let selected = if let Some(target) = auto_target {
+                match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
+                    Ok(cap) => Some((target, cap)),
+                    Err(error) => {
+                        eprintln!("chibipop: grabbing the screenshot failed: {error:#}");
+                        None
                     }
                 }
-                Ok(None) => {
-                    if crate::action::selection::take_window_miss() {
-                        let msg = "No visible application window matched the clicked point; try holding Alt to drag a region.";
-                        eprintln!("chibipop: {msg}");
+            } else {
+                match crate::action::screenshot::select_target(
+                    &mut region_selection,
+                    &screenshot,
+                ) {
+                    Ok(Some(target)) => {
+                        let previous = cfg.clone();
+                        let previous_dicts = dicts.clone();
+                        match persist_screenshot_target(&pending.session, &target, config_path) {
+                            Ok(Some(updated)) => {
+                                install_runtime_catalog!(updated, previous, previous_dicts);
+                                settings_ipc.send(&DaemonToClient::ConfigUpdated);
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                eprintln!("chibipop: saving screenshot target failed: {error:#}");
+                            }
+                        }
+                        match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
+                            Ok(cap) => Some((target, cap)),
+                            Err(error) => {
+                                eprintln!("chibipop: grabbing the screenshot failed: {error:#}");
+                                None
+                            }
+                        }
                     }
-                    None
-                }
-                Err(error) => {
-                    eprintln!("chibipop: resolving the screenshot target failed: {error:#}");
-                    None
+                    Ok(None) => {
+                        if crate::action::selection::take_window_miss() {
+                            let msg = "No visible application window matched the clicked point; try holding Alt to drag a region.";
+                            eprintln!("chibipop: {msg}");
+                        }
+                        None
+                    }
+                    Err(error) => {
+                        eprintln!("chibipop: resolving the screenshot target failed: {error:#}");
+                        None
+                    }
                 }
             };
             for event in selection_release_events(Hooks::take_configured_binds()) {
@@ -2642,6 +2657,7 @@ struct PendingShot {
     session: ProfileSession,
     plan: crate::shot::ShotPlan,
     edit_before_add: bool,
+    anchor_point: PhysPoint,
 }
 
 struct PendingEdit {
@@ -2984,6 +3000,10 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
             let edit_before_add =
                 resolved.anki.edit_before_add || std::mem::take(x.force_edit_next_add);
             let root = crate::action::screenshot::save_root(&resolved.actions.screenshot, x.exe_dir);
+            let anchor_point = controller
+                .popup()
+                .map(|view| view.anchor.center())
+                .unwrap_or_else(cursor_now);
             let pending = crate::shot::plan_add(
                 &expr,
                 &fields,
@@ -2996,6 +3016,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                 session: session.clone(),
                 plan,
                 edit_before_add,
+                anchor_point,
             });
             if let Some(pending) = pending {
                 x.pending_shots.push_back(pending);
@@ -4636,6 +4657,7 @@ mod tests {
             session,
             plan: cat_add_plan(picture_path.clone()),
             edit_before_add: false,
+            anchor_point: PhysPoint { x: 0, y: 0 },
         };
 
         let command = parked_add_command(
