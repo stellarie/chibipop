@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ankiFetchFields,
+    ankiTestAndRefresh,
     applySettings,
     clearLookupCache,
     dictionaryStageAdd,
@@ -22,7 +24,7 @@
     setShowAdvanced,
     takePendingSentence,
   } from './lib/api';
-  import { TAB_GROUPS, TABS } from './lib/layout';
+  import { SIMPLE_TABS, TAB_GROUPS, TABS, type NavTabId } from './lib/layout';
   import type {
     Bind,
     DictionaryItemDto,
@@ -32,7 +34,6 @@
     ProfileActionDto,
     RankingStrategy,
     SettingsStateDto,
-    TabId,
   } from './lib/types';
 
   import CssEditorModal from './lib/components/CssEditorModal.svelte';
@@ -51,11 +52,15 @@
   import SearchTab from './lib/tabs/SearchTab.svelte';
   import SentenceSearchTab from './lib/tabs/SentenceSearchTab.svelte';
   import ShortcutsTab from './lib/tabs/ShortcutsTab.svelte';
+  import SimpleSetupTab from './lib/tabs/SimpleSetupTab.svelte';
 
   const MAX_LOG_CHARS = 120_000;
+  const TOP_GROUPS = TAB_GROUPS.filter((g) => g !== 'Search');
+  const SEARCH_TABS = TABS.filter((t) => t.group === 'Search');
+  const ALL_TABS = [...SIMPLE_TABS, ...TABS];
 
   let state = $state<SettingsStateDto | null>(null);
-  let activeTab = $state<TabId>('popup');
+  let activeTab = $state<NavTabId>('quick-setup');
   let dirty = $state(false);
   let busy = $state(false);
   let progressStatus = $state('');
@@ -67,13 +72,18 @@
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
   let pendingSentence = $state<string | null>(null);
+  let ankiDecks = $state<string[]>([]);
+  let ankiModels = $state<string[]>([]);
+  let ankiFields = $state<string[]>([]);
+  let ankiStatus = $state('');
+  let ankiTesting = $state(false);
 
   let visibleTabs = $derived(
     TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
   );
 
   let activeTabMeta = $derived(
-    TABS.find((t) => t.id === activeTab) ?? TABS[0],
+    ALL_TABS.find((t) => t.id === activeTab) ?? SIMPLE_TABS[0],
   );
 
   let activeProfile = $derived(
@@ -84,8 +94,15 @@
     state ? state.staged_adds.length + state.staged_removes.length : 0,
   );
 
-  function tabHasWarning(tabId: TabId): boolean {
+  function tabHasWarning(tabId: NavTabId): boolean {
     if (!state) return false;
+    if (tabId === 'quick-setup') {
+      return (
+        state.setup_warnings.no_dictionaries ||
+        state.setup_warnings.ocr_language_unavailable ||
+        state.setup_warnings.anki_unmapped
+      );
+    }
     if (tabId === 'dictionaries') return state.setup_warnings.no_dictionaries;
     if (tabId === 'text-recognition') return state.setup_warnings.ocr_language_unavailable;
     if (tabId === 'anki') return state.setup_warnings.anki_unmapped;
@@ -119,9 +136,15 @@
     if (next.pending_sentence && next.pending_sentence.trim().length > 0) {
       pendingSentence = next.pending_sentence;
       activeTab = 'sentence-search';
-    } else if (!preserveTab && next.initial_tab) {
-      const match = TABS.find((t) => t.id === next.initial_tab);
-      if (match) activeTab = match.id;
+    } else if (!preserveTab) {
+      if (next.initial_tab) {
+        const match = ALL_TABS.find((t) => t.id === next.initial_tab);
+        if (match) {
+          activeTab = match.id;
+          return;
+        }
+      }
+      activeTab = next.show_advanced ? 'popup' : 'quick-setup';
     }
   }
 
@@ -227,16 +250,49 @@
   async function handleToggleAdvanced(next: boolean) {
     if (!state) return;
     state.show_advanced = next;
-    if (!next) {
-      const currentMeta = TABS.find((t) => t.id === activeTab);
-      if (currentMeta?.advancedOnly) {
+    if (next) {
+      if (activeTab === 'quick-setup') {
         activeTab = 'popup';
       }
+    } else if (activeTab !== 'dictionary-search' && activeTab !== 'sentence-search') {
+      activeTab = 'quick-setup';
     }
     try {
       await setShowAdvanced(next);
     } catch (err) {
       setStatus(String(err), true);
+    }
+  }
+
+  async function handleAnkiTest() {
+    if (!state) return;
+    ankiTesting = true;
+    ankiStatus = 'Testing AnkiConnect...';
+    try {
+      const res = await ankiTestAndRefresh(state.cfg.anki.url, state.cfg.anki.model);
+      ankiDecks = res.decks;
+      ankiModels = res.models;
+      ankiFields = res.fields;
+      ankiStatus = res.status;
+    } catch (err) {
+      ankiStatus = String(err);
+    } finally {
+      ankiTesting = false;
+    }
+  }
+
+  async function handleAnkiModelChange(model: string) {
+    if (!state) return;
+    state.cfg.anki.model = model;
+    dirty = true;
+    if (!model) {
+      ankiFields = [];
+      return;
+    }
+    try {
+      ankiFields = await ankiFetchFields(state.cfg.anki.url, model);
+    } catch {
+      ankiFields = [];
     }
   }
 
@@ -403,39 +459,80 @@
 
     <div class="app-body">
       <nav class="sidebar" aria-label="Settings sections">
-        {#each TAB_GROUPS as group}
-          {@const groupTabs = visibleTabs.filter((t) => t.group === group)}
-          {#if groupTabs.length > 0}
-            <div class="nav-group">
-              <div class="nav-group-title">{group}</div>
-              {#each groupTabs as tab (tab.id)}
-                <button
-                  type="button"
-                  class="nav-item"
-                  class:active={activeTab === tab.id}
-                  onclick={() => (activeTab = tab.id)}
-                >
-                  <span>{tab.label}</span>
-                  <span class="nav-badges">
-                    {#if tab.id === 'dictionaries' && stagedDictCount > 0}
-                      <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
-                    {/if}
-                    {#if tabHasWarning(tab.id)}
-                      <span class="nav-dot" title="Needs attention"></span>
-                    {/if}
-                  </span>
-                </button>
-              {/each}
-            </div>
-          {/if}
-        {/each}
+        {#if !state.show_advanced}
+          <div class="nav-group">
+            <div class="nav-group-title">Setup</div>
+            {#each SIMPLE_TABS as tab (tab.id)}
+              <button
+                type="button"
+                class="nav-item"
+                class:active={activeTab === tab.id}
+                onclick={() => (activeTab = tab.id)}
+              >
+                <span>{tab.label}</span>
+                <span class="nav-badges">
+                  {#if stagedDictCount > 0}
+                    <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                  {/if}
+                  {#if tabHasWarning(tab.id)}
+                    <span class="nav-dot" title="Needs attention"></span>
+                  {/if}
+                </span>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          {#each TOP_GROUPS as group}
+            {@const groupTabs = visibleTabs.filter((t) => t.group === group)}
+            {#if groupTabs.length > 0}
+              <div class="nav-group">
+                <div class="nav-group-title">{group}</div>
+                {#each groupTabs as tab (tab.id)}
+                  <button
+                    type="button"
+                    class="nav-item"
+                    class:active={activeTab === tab.id}
+                    onclick={() => (activeTab = tab.id)}
+                  >
+                    <span>{tab.label}</span>
+                    <span class="nav-badges">
+                      {#if tab.id === 'dictionaries' && stagedDictCount > 0}
+                        <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                      {/if}
+                      {#if tabHasWarning(tab.id)}
+                        <span class="nav-dot" title="Needs attention"></span>
+                      {/if}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {/each}
+        {/if}
+
+        <div
+          class="nav-group"
+          style="margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle);"
+        >
+          <div class="nav-group-title">Search</div>
+          {#each SEARCH_TABS as tab (tab.id)}
+            <button
+              type="button"
+              class="nav-item"
+              class:active={activeTab === tab.id}
+              onclick={() => (activeTab = tab.id)}
+            >
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+        </div>
       </nav>
 
       <main class="main-pane">
         <SetupBanners
           warnings={state.setup_warnings}
           runtimeStatus={state.runtime_status}
-          onNavigate={(tab) => (activeTab = tab)}
+          onNavigate={(tab) => (activeTab = state?.show_advanced ? tab : 'quick-setup')}
         />
 
         <div class="tab-scroll">
@@ -445,7 +542,36 @@
               <p class="page-subtitle">{activeTabMeta.description}</p>
             </header>
 
-            {#if activeTab === 'dictionary-search'}
+            {#if activeTab === 'quick-setup'}
+              <SimpleSetupTab
+                cfg={state.cfg}
+                binds={state.binds}
+                terms={state.terms}
+                stagedAdds={state.staged_adds}
+                stagedRemoves={state.staged_removes}
+                libraryEmpty={state.setup_warnings.no_dictionaries}
+                installedFonts={state.installed_fonts}
+                ocrLanguages={state.ocr_languages}
+                plugins={state.plugins}
+                enabledPlugins={state.cfg.plugins.enabled}
+                {meikiocrProgress}
+                fieldMap={state.field_map}
+                fieldSources={state.field_sources}
+                {ankiDecks}
+                {ankiModels}
+                {ankiFields}
+                {ankiStatus}
+                {ankiTesting}
+                onDirty={markDirty}
+                onAddDictionaries={handleAddDictionaries}
+                onRemoveDictionary={handleRemoveDictionary}
+                onOpenCssEditor={() => (cssModalOpen = true)}
+                onInstallMeikiocr={handleInstallMeikiocr}
+                onTogglePlugin={handleTogglePlugin}
+                onAnkiTest={handleAnkiTest}
+                onAnkiModelChange={handleAnkiModelChange}
+              />
+            {:else if activeTab === 'dictionary-search'}
               <SearchTab
                 themeName={state.cfg.popup.theme}
                 customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
