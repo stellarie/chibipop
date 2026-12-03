@@ -143,7 +143,7 @@ This table shows the differences that matter before you start.
 | **Other OCR engines** | yes, through plugins | not currently |
 | **Dictionary changes** | **Apply** edits the database in place | **Rebuild** reads every archive again |
 | **Settings file** | beside the program | `~/.config/chibipop/`, or beside the program in portable mode |
-| **Updates** | chibipop can replace itself | chibipop reports a new version and never replaces itself |
+| **Updates** | Multi-file self-updater preserves user files and offers **Restart now** | Reports a new version and never replaces itself |
 
 Everything else in this guide applies to both platforms unless a section
 says otherwise.
@@ -153,16 +153,24 @@ says otherwise.
 ## 5. Settings
 
 Use the settings window to change your preferences. Click **Apply** to
-save. While chibipop runs, most changes take effect at once. A change of
-the Windows OCR engine takes effect after a restart.
+save. While chibipop runs, most changes take effect at once, including
+switching the Windows OCR engine.
+
+On Windows, Settings offers two modes:
+
+- **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries,
+  Lookup & Shortcuts (`+ Add Screen lookup key` and release-to-hide toggle),
+  Popup, OCR + 1-click MeikiOCR, and Anki.
+- **Advanced Mode**: **Reading**, **Dictionaries & Anki**, **System**
+  (including **Live Logs** and **System Diagnostics** for CPU, RAM, GPU, and
+  Processes), and bottom-pinned **Search**.
 
 On Windows, `.\chibipop.exe settings` opens standalone settings. **Apply** saves
 preferences for the next start. Use settings in the running application for
 dictionary and frequency changes.
 
-**Show live logs** on the **Debug** tab opens recent and live log output.
-The X button of the settings window exits chibipop. The X button of the
-log window closes only the log window.
+With **background-on-close** off (default), the X button of live Settings exits
+chibipop. When enabled, X hides Settings and keeps the daemon running.
 
 **Settings file.** chibipop saves your settings in `chibipop.toml`.
 On Windows, the default location is beside the program. On Linux, it is
@@ -264,12 +272,13 @@ instead of a popup.
 
 #### Sentence search
 
-1. Click **Open sentence search** on the **Dictionaries** tab.
+1. Open **Sentence search** from **Search** (Windows) or the **Dictionaries** tab (Linux).
 2. Paste a sentence.
 3. Click a word in the sentence view.
 
-chibipop highlights the word and shows its dictionary candidates below.
-The word boundaries come from enabled definition dictionaries.
+On Windows, Sentence search shows a plain clickable sentence with no
+auto-tokenization or furigana. Clicking a word highlights it and shows
+dictionary candidates below.
 
 #### Copy screen text
 
@@ -376,16 +385,26 @@ this mapping.
 |---|---|
 | `expression` | the word |
 | `reading` | the reading of the word |
-| `glossary` | numbered definitions with basic HTML separators and an optional heading |
+| `glossary` | numbered definitions with `<br>` newlines and an optional heading |
 | `glossary_html` | the definitions with the formatting of the dictionary |
+| `main_definition` | primary definition text |
+| `main_definition_html` | primary definition HTML |
 | `frequency` | how common the word is |
-| `pitch_html` | the pitch accent of the word, as HTML |
+| `pitch_html` | the pitch accent of the word, as HTML (with kana-only fallback) |
+| `pitch_positions` | numeric pitch downstep positions |
+| `pitch_categories` | pitch accent category labels |
 | `sentence` | the sentence that contains the word |
 | `screenshot` | a screenshot of what you read |
 
+On Windows, you can also combine fields with dynamic templates such as
+`{expression}[{reading}]` and check the result in the live sample card preview.
+Enable **Edit before adding** (`anki.edit_before_add`) to open the Anki Card
+Editor modal before sending a note.
+
 Click **Apply** after you change the field map. To add the current word,
-click the Anki button under the popup. The **Add current result to Anki**
-shortcut performs the same action.
+use the Contextual Popup Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`,
+`Shot`, `Back`, `×`) or press the **Add current result to Anki** shortcut.
+chibipop checks duplicates with `canAddNotesWithErrorDetail`.
 
 A heading and a line separate the definitions of different dictionaries.
 **Include the dictionary name** shows or hides these headings.
@@ -434,7 +453,9 @@ word.
 
 Choose a mode with **Screenshot source** on the **Anki** tab.
 
-- **Choose a region** is the default. You select a region for each screenshot.
+- **Auto-window** (Windows default) captures the window under the lookup anchor
+  automatically, with sticky window or crop override.
+- **Choose a region** selects a region for each screenshot (Linux default).
 - **Choose a window** selects one visible window for each screenshot.
 - **Reuse one region** asks for one region on first use, then reuses its
   saved rectangle.
@@ -562,11 +583,14 @@ The repository has four ready-made themes in the [`themes/`](../themes/)
 folder: **midnight-purple**, **ocean-breeze**, **sakura-light**, and
 **warm-paper**. The download does not include them.
 
-On Windows:
+On Windows, the live popup renders real WebView2 CSS3 and custom HTML/JS
+templates. Customize it in **Popup Studio**:
 
-1. On the **Popup** tab, click **Advanced popup style**.
-2. Paste a theme, or make your own changes.
-3. Click **Save & Apply**. The popup changes at once.
+1. Open **Popup Studio** from **Popup** settings.
+2. Edit in the 3-tab (`CSS | HTML | JS`) editor with live preview. Use
+   **? Hints**, the default HTML layout reference, and the **Available Tags**
+   + **Custom Tags & Preview** modal to build templates.
+3. Click **Save & Apply**. The popup updates at once.
 
 On Linux, copy a theme file to `popup.css` beside the active configuration
 file. The search windows use it on the next search.
@@ -598,53 +622,18 @@ chibipop handles dictionary lookup, the popup, and the highlight.
 
 [meikiocr](https://github.com/rtr46/meikiocr) is an OCR engine for Japanese
 game text. The Windows download includes its adapter in `plugins/meikiocr/`.
-It does not include Python, the Python packages, or the plugin's model
-cache.
 
-#### Prepare Python and the models
+**1-click install (recommended):**
 
-Open PowerShell in the extracted chibipop folder. The following steps need
-an internet connection. chibipop must find the same Python environment
-through `PATH` when it starts the plugin.
+1. Open **Extensions** (or **Quick Setup > OCR**).
+2. Click **Install meikiocr** inside the meikiocr row.
 
-1. Install meikiocr and its dependencies:
+The installer uses 64-bit Python 3.10–3.13 or `uv`, creates a local `.venv`,
+pre-warms the Hugging Face model cache, and switches `ocr.engine` to `meikiocr`
+automatically.
 
-   ```powershell
-   python -m pip install meikiocr
-   ```
-
-2. Select the plugin's model cache for this PowerShell session:
-
-   ```powershell
-   $env:HF_HOME = Join-Path $PWD "plugins\meikiocr\hf-cache"
-   ```
-
-3. Download the models before you enable the plugin:
-
-   ```powershell
-   python -c "from meikiocr import MeikiOCR; MeikiOCR()"
-   ```
-
-The plugin uses offline mode by default. Its default model cache is
-`plugins/meikiocr/hf-cache/`. In `plugins/meikiocr/config.toml`, `hf_home`
-can select another populated cache. An existing `HF_HOME` environment
-variable takes priority.
-
-#### Select the plugin
-
-1. On the **Extensions** tab, check **Enable** beside **meikiocr**.
-2. On the **Text recognition** tab, choose **meikiocr** under **Text reader**.
-3. Click **Apply**. Apply changes the active OCR engine without a restart.
-
-If you use a virtual environment, start chibipop from that environment.
-For an existing installation, `meikiocr_path` must name the package's import
-folder, such as `Lib\site-packages`. This setting does not select a different
-Python executable. See
-[`plugins/meikiocr/config.toml`](../plugins/meikiocr/config.toml) for path and
-cache settings.
-
-If meikiocr cannot start, chibipop uses the built-in engine and prints the
-reason to its log.
+For manual setup, `config.toml` options, and troubleshooting, see
+[`docs/PLUGINS.md`](PLUGINS.md#add-meikiocr).
 
 ### Check which engine runs
 
@@ -911,11 +900,13 @@ for CUDA.
 
 ### Tests
 
-CI runs the automated gate on Windows and on Linux. The Linux gate has a ceiling
-on the pass count: 360 tests. The Windows gate has no ceiling. Core holds at most 200 tests. The
-Linux crate holds at most 160. No automated test launches `chibipop` or needs
-a real desktop. Each feature gets a manual test instead. See
-[`docs/REGRESSION.md`](REGRESSION.md) for the gate and the manual tests.
+Windows CI runs the Tier 0 gate: frontend checks (`pnpm install --frozen-lockfile`,
+`pnpm check`, `pnpm build`, and `dist/index.html` + `dist/popup.html` verification),
+`cargo test --workspace --exclude chibipop-linux`, and Clippy Pass 1 and Pass 2.
+The Linux CI gate is temporarily disabled until Linux UI parity is updated.
+Core holds at most 200 tests, and the Linux crate holds at most 160 (ceiling 360).
+No automated test launches `chibipop` or needs a real desktop. See
+[`docs/REGRESSION.md`](REGRESSION.md) for the gate and manual tests.
 
 ### The rest of the documentation
 

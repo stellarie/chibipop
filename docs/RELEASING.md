@@ -331,10 +331,12 @@ Windows-only release.
 ## What CI enforces
 
 `.github/workflows/ci.yml` runs the [`REGRESSION.md`](REGRESSION.md) automated gate on
-every push to `main` and every pull request, plus a mirrored Linux gate on
-ubuntu (both bins are named `chibipop`, so link-producing steps
-exclude the foreign bin crate — see the workspace `Cargo.toml`):
+every push to `main` and every pull request. The Linux CI gate is temporarily disabled
+(`if: false`) until Linux UI parity is updated. Both bins are named `chibipop`, so
+link-producing steps exclude the foreign bin crate (see the workspace `Cargo.toml`):
 
+- Frontend checks in `crates/chibipop-windows/ui/`: `pnpm install --frozen-lockfile`,
+  `pnpm check`, `pnpm build`, and verification that `dist/index.html` and `dist/popup.html` exist.
 - `cargo test --workspace --exclude chibipop-linux` **three times** — the
   wheel accumulator's process-global
   statics produced an intermittent red once that a single run missed.

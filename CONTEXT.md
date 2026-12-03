@@ -235,9 +235,10 @@ _Avoid_: process (code only), deconjugation steps, reasons
 ### Actions
 
 **Mining screenshot**:
-The user-drawn PNG file saved beside a mined card, attached to the Anki note as a picture.
-Core owns the rule with its guards, filename, picture field, and the AnkiConnect call.
-Each bin only picks a region and grabs pixels.
+The PNG or JPEG file saved beside a mined card and attached to the Anki note as a picture.
+On Windows, Auto-window mode captures the window under the lookup anchor by default, with
+sticky window or crop override. Core owns the rule with its guards, filename, picture field,
+and AnkiConnect call. Each bin picks the target and grabs pixels.
 _Avoid_: capture (that's RegionCapture), context image
 
 **Region selector**:
@@ -350,8 +351,9 @@ mechanism, not a scripting API.
 _Avoid_: IPC server, command socket
 
 **Settings process**:
-The separate `chibipop settings` process that owns the settings window on Linux. It
-applies changes when it saves the configuration and sends `reload`.
+On Windows, the embedded Tauri v2 + Svelte 5 UI (`chibipop.exe settings-ui`) communicates
+with the daemon over a Windows Named Pipe. On Linux, the separate `chibipop settings` iced
+process owns the settings window and sends `reload` over the control socket.
 _Avoid_: settings thread, settings dialog
 
 ### Platform
