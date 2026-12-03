@@ -130,6 +130,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         .manage(state)
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_title(&format!("Chibipop v{}", env!("CARGO_PKG_VERSION")));
                 if let Some((x, y)) = saved_pos {
                     let _ = win.set_position(PhysicalPosition::new(x, y));
                 }
