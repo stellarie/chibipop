@@ -1542,7 +1542,12 @@ fn collect_chibipop_pids() -> Vec<u32> {
     while let Some(pid) = queue.pop_front() {
         if let Some(children) = children_of.get(&pid) {
             for &child in children {
-                if visited.insert(child) {
+                let is_chibipop_child = name_of.get(&child).is_some_and(|n| {
+                    n.eq_ignore_ascii_case("chibipop.exe")
+                        || n.eq_ignore_ascii_case("python.exe")
+                        || n.eq_ignore_ascii_case("pythonw.exe")
+                });
+                if is_chibipop_child && visited.insert(child) {
                     queue.push_back(child);
                 }
             }
