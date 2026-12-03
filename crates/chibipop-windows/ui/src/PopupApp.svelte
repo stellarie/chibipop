@@ -199,6 +199,26 @@
       .join('');
   }
 
+  function expandCustomTags(template: string): string {
+    try {
+      const raw = localStorage.getItem('chibipop.popup.customTags.v1');
+      if (!raw) return template;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return template;
+      let out = template;
+      for (const item of parsed) {
+        if (!item || typeof item.name !== 'string' || typeof item.template !== 'string') continue;
+        const name = item.name.trim();
+        if (!name) continue;
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out.replace(new RegExp(`\\{\\{\\{${escaped}\\}\\}\\}|\\{\\{${escaped}\\}\\}`, 'g'), () => item.template);
+      }
+      return out;
+    } catch {
+      return template;
+    }
+  }
+
   function renderCustomTemplate(template: string, payload: PopupShowPayload): string {
     const top = payload.presentation.top;
     const expression = top?.expression ?? payload.presentation.surface ?? '';
@@ -212,18 +232,18 @@
     const collapsedHtml = renderCollapsedHtml(payload.presentation.collapsed);
     const actionBarHtml = renderActionBarHtml(payload);
 
-    return template
-      .replace(/\{\{\{pitch_html\}\}\}/g, pitchHtml)
-      .replace(/\{\{\{definitions_html\}\}\}/g, defsHtml)
-      .replace(/\{\{\{collapsed_html\}\}\}/g, collapsedHtml)
-      .replace(/\{\{\{action_bar_html\}\}\}/g, actionBarHtml)
-      .replace(/\{\{expression\}\}/g, escapeHtml(expression))
-      .replace(/\{\{reading\}\}/g, escapeHtml(reading))
-      .replace(/\{\{frequency\}\}/g, escapeHtml(frequency))
-      .replace(/\{\{tags\}\}/g, escapeHtml(tags))
-      .replace(/\{\{inflections\}\}/g, escapeHtml(inflections))
-      .replace(/\{\{sentence\}\}/g, escapeHtml(sentence))
-      .replace(/\{\{anki_status\}\}/g, escapeHtml(payload.anki_status));
+    return expandCustomTags(template)
+      .replace(/\{\{\{pitch_html\}\}\}/g, () => pitchHtml)
+      .replace(/\{\{\{definitions_html\}\}\}/g, () => defsHtml)
+      .replace(/\{\{\{collapsed_html\}\}\}/g, () => collapsedHtml)
+      .replace(/\{\{\{action_bar_html\}\}\}/g, () => actionBarHtml)
+      .replace(/\{\{expression\}\}/g, () => escapeHtml(expression))
+      .replace(/\{\{reading\}\}/g, () => escapeHtml(reading))
+      .replace(/\{\{frequency\}\}/g, () => escapeHtml(frequency))
+      .replace(/\{\{tags\}\}/g, () => escapeHtml(tags))
+      .replace(/\{\{inflections\}\}/g, () => escapeHtml(inflections))
+      .replace(/\{\{sentence\}\}/g, () => escapeHtml(sentence))
+      .replace(/\{\{anki_status\}\}/g, () => escapeHtml(payload.anki_status));
   }
 
   function runUserJs() {
@@ -709,7 +729,7 @@
     box-sizing: border-box;
   }
 
-  :where(.popup) {
+  :global(:where(.popup)) {
     display: inline-flex;
     flex-direction: column;
     width: max-content;
@@ -725,18 +745,18 @@
     min-width: 240px;
   }
 
-  :where(.popup.compact) {
+  :global(:where(.popup.compact)) {
     line-height: 1.32;
   }
 
-  .popup-layout {
+  :global(:where(.popup .popup-layout)) {
     display: flex;
     gap: 10px;
     min-height: 0;
     max-height: inherit;
   }
 
-  .popup-main-col {
+  :global(:where(.popup .popup-main-col)) {
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -745,7 +765,7 @@
     gap: 6px;
   }
 
-  :where(.popup-action-bar) {
+  :global(:where(.popup .popup-action-bar)) {
     display: flex;
     align-items: center;
     gap: 5px;
@@ -755,7 +775,8 @@
     user-select: none;
   }
 
-  :where(.action-btn) {
+  :global(:where(.popup .action-btn)),
+  :global(:where(.popup .popup-act-btn)) {
     appearance: none;
     background: rgba(128, 128, 140, 0.14);
     color: var(--popup-body, rgb(210, 212, 218));
@@ -769,39 +790,43 @@
     font-family: inherit;
   }
 
-  :where(.action-btn.action-dismiss) {
+  :global(:where(.popup .action-btn.action-dismiss)),
+  :global(:where(.popup .popup-act-btn.action-dismiss)) {
     margin-left: auto;
     padding: 2px 6px;
   }
 
-  :where(.action-btn:hover:not(:disabled)) {
+  :global(:where(.popup .action-btn:hover:not(:disabled))),
+  :global(:where(.popup .popup-act-btn:hover:not(:disabled))) {
     border-color: var(--accent, var(--popup-accent, rgb(80, 190, 255)));
     background: rgba(80, 190, 255, 0.18);
   }
 
-  :where(.action-btn:disabled) {
+  :global(:where(.popup .action-btn:disabled)),
+  :global(:where(.popup .popup-act-btn:disabled)) {
     opacity: 0.55;
     cursor: default;
   }
 
-  :where(.action-btn.anki-ready),
-  :where(.action-btn.anki-update) {
+  :global(:where(.popup .action-btn.anki-ready)),
+  :global(:where(.popup .action-btn.anki-update)),
+  :global(:where(.popup .popup-act-btn.accent)) {
     color: var(--accent, var(--popup-accent, rgb(80, 190, 255)));
     border-color: var(--accent, var(--popup-accent, rgb(80, 190, 255)));
     background: rgba(80, 190, 255, 0.14);
   }
 
-  :where(.action-btn.anki-added) {
+  :global(:where(.popup .action-btn.anki-added)) {
     color: #5cd68d;
     border-color: rgba(92, 214, 141, 0.45);
   }
 
-  :where(.action-btn.anki-err) {
+  :global(:where(.popup .action-btn.anki-err)) {
     color: #ff7a7a;
     border-color: rgba(255, 122, 122, 0.45);
   }
 
-  .popup-scroll-body {
+  :global(:where(.popup .popup-scroll-body)) {
     overflow-y: auto;
     overflow-x: hidden;
     display: flex;
@@ -811,20 +836,20 @@
     flex: 1;
   }
 
-  .popup-header-row {
+  :global(:where(.popup .popup-header-row)) {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 10px;
   }
 
-  :where(.headword) {
+  :global(:where(.popup .headword)) {
     color: var(--popup-headword, rgb(240, 240, 245));
     font-size: var(--popup-headword-size, 20px);
     line-height: 1.25;
   }
 
-  :where(.kanji-btn) {
+  :global(:where(.popup .kanji-btn)) {
     appearance: none;
     background: transparent;
     border: none;
@@ -835,18 +860,18 @@
     cursor: pointer;
   }
 
-  :where(.kanji-btn:hover) {
+  :global(:where(.popup .kanji-btn:hover)) {
     text-decoration: underline;
     color: var(--accent, var(--popup-accent, rgb(80, 190, 255)));
   }
 
-  :where(.frequency) {
+  :global(:where(.popup .frequency)) {
     color: var(--popup-frequency, rgb(110, 112, 120));
     font-size: var(--popup-frequency-size, 13px);
     white-space: nowrap;
   }
 
-  :where(.reading) {
+  :global(:where(.popup .reading)) {
     color: var(--popup-reading, rgb(170, 175, 185));
     font-size: var(--popup-reading-size, 15px);
     display: flex;
@@ -855,21 +880,21 @@
     gap: 8px;
   }
 
-  .pitch-item {
+  :global(:where(.popup .pitch-item)) {
     display: inline-flex;
     align-items: baseline;
     gap: 5px;
   }
 
-  .pitch-html :global(.pitch-high),
-  .pitch-html :global(.pitch-overbar) {
+  :global(:where(.popup .pitch-high)),
+  :global(:where(.popup .pitch-overbar)) {
     border-top: 1.5px solid currentColor;
     padding-top: 1px;
   }
 
-  .pitch-html :global(.pitch-high-drop),
-  .pitch-html :global(.pitch-drop),
-  .pitch-html :global(.pitch-downstep) {
+  :global(:where(.popup .pitch-high-drop)),
+  :global(:where(.popup .pitch-drop)),
+  :global(:where(.popup .pitch-downstep)) {
     border-top: 1.5px solid currentColor;
     border-right: 1.5px solid currentColor;
     padding-top: 1px;
@@ -877,12 +902,17 @@
     margin-right: 1px;
   }
 
-  :where(.dimmed) {
+  :global(:where(.popup .dimmed)) {
     color: var(--popup-dimmed, rgb(110, 112, 120));
     font-size: var(--popup-dimmed-size, 13px);
   }
 
-  :where(.separator) {
+  :global(:where(.popup .meta-row)) {
+    color: var(--popup-dimmed, rgb(110, 112, 120));
+    font-size: var(--popup-dimmed-size, 13px);
+  }
+
+  :global(:where(.popup .separator)) {
     width: 100%;
     height: var(--popup-separator-height, 1px);
     background-color: var(--popup-separator, rgb(50, 50, 56));
@@ -890,25 +920,25 @@
     margin: 2px 0;
   }
 
-  :where(.dict-block) {
+  :global(:where(.popup .dict-block)) {
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
-  :where(.dict-label) {
+  :global(:where(.popup .dict-label)) {
     color: var(--popup-dict-label, rgb(130, 170, 220));
     font-size: var(--popup-dict-label-size, 13px);
     font-weight: 600;
   }
 
-  .entry-row {
+  :global(:where(.popup .entry-row)) {
     display: flex;
     align-items: flex-start;
     gap: 6px;
   }
 
-  :where(.entry-check) {
+  :global(:where(.popup .entry-check)) {
     width: 15px;
     height: 15px;
     margin-top: 3px;
@@ -926,12 +956,12 @@
     padding: 0;
   }
 
-  :where(.entry-check.checked),
-  :where(.entry-check.partial) {
+  :global(:where(.popup .entry-check.checked)),
+  :global(:where(.popup .entry-check.partial)) {
     background: var(--accent, var(--popup-accent, rgb(80, 190, 255)));
   }
 
-  :where(.body) {
+  :global(:where(.popup .body)) {
     color: var(--popup-body, rgb(210, 212, 218));
     font-size: var(--popup-body-size, 15px);
     word-break: break-word;
@@ -939,52 +969,52 @@
     min-width: 0;
   }
 
-  .gloss-plain-list {
+  :global(:where(.popup .gloss-plain-list)) {
     margin: 0;
     padding-left: 1.35em;
   }
 
-  .gloss-html + .gloss-html {
+  :global(:where(.popup .gloss-html + .gloss-html)) {
     margin-top: 4px;
   }
 
-  :where(.body) :global(ol),
-  :where(.body) :global(ul) {
+  :global(:where(.popup .body ol)),
+  :global(:where(.popup .body ul)) {
     margin: 2px 0 4px 0;
     padding-left: 1.4em;
   }
 
-  :where(.body) :global(table) {
+  :global(:where(.popup .body table)) {
     border-collapse: collapse;
     margin: 4px 0;
     font-size: 0.92em;
   }
 
-  :where(.body) :global(th),
-  :where(.body) :global(td) {
+  :global(:where(.popup .body th)),
+  :global(:where(.popup .body td)) {
     border: 1px solid var(--popup-separator, rgb(50, 50, 56));
     padding: 2px 6px;
     text-align: left;
   }
 
-  :where(.body) :global(a) {
+  :global(:where(.popup .body a)) {
     color: var(--accent, var(--popup-accent, rgb(80, 190, 255)));
     text-decoration: underline;
     cursor: pointer;
   }
 
-  .collapsed-list {
+  :global(:where(.popup .collapsed-list)) {
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
 
-  :where(.collapsed) {
+  :global(:where(.popup .collapsed)) {
     color: var(--popup-collapsed, rgb(150, 152, 160));
     font-size: var(--popup-collapsed-size, 13px);
   }
 
-  :where(.collapsed-row) {
+  :global(:where(.popup .collapsed-row)) {
     appearance: none;
     background: transparent;
     border: none;
@@ -999,11 +1029,11 @@
     white-space: nowrap;
   }
 
-  :where(.collapsed-row:hover) {
+  :global(:where(.popup .collapsed-row:hover)) {
     background: rgba(128, 128, 140, 0.14);
   }
 
-  :where(.popup-side-panel) {
+  :global(:where(.popup .popup-side-panel)) {
     width: 170px;
     flex-shrink: 0;
     border-left: 1px solid var(--popup-separator, rgb(50, 50, 56));
@@ -1014,7 +1044,7 @@
     overflow-y: auto;
   }
 
-  :where(.popup-side-panel .collapsed-row) {
+  :global(:where(.popup .popup-side-panel .collapsed-row)) {
     white-space: normal;
   }
 </style>

@@ -19,19 +19,71 @@
 
   type StudioTab = 'css' | 'html' | 'js';
 
-  const HTML_TOKENS = [
-    '{{expression}}',
-    '{{reading}}',
-    '{{frequency}}',
-    '{{tags}}',
-    '{{inflections}}',
-    '{{sentence}}',
-    '{{anki_status}}',
-    '{{{pitch_html}}}',
-    '{{{definitions_html}}}',
-    '{{{collapsed_html}}}',
-    '{{{action_bar_html}}}',
+  interface BuiltinTagDef {
+    token: string;
+    label: string;
+    description: string;
+  }
+
+  const BUILTIN_TAGS: BuiltinTagDef[] = [
+    {
+      token: '{{expression}}',
+      label: 'expression',
+      description: 'Main headword or kanji term for the top dictionary entry.',
+    },
+    {
+      token: '{{reading}}',
+      label: 'reading',
+      description: 'Plain kana reading of the headword.',
+    },
+    {
+      token: '{{{pitch_html}}}',
+      label: 'pitch_html',
+      description: 'Formatted pitch accent overline and dictionary source.',
+    },
+    {
+      token: '{{frequency}}',
+      label: 'frequency',
+      description: 'Frequency rank badge for the current term.',
+    },
+    {
+      token: '{{tags}}',
+      label: 'tags',
+      description: 'Part-of-speech and dictionary metadata tags.',
+    },
+    {
+      token: '{{inflections}}',
+      label: 'inflections',
+      description: 'Deinflection chain (e.g. past · polite) when conjugated.',
+    },
+    {
+      token: '{{{definitions_html}}}',
+      label: 'definitions_html',
+      description: 'Dictionary blocks with labels and formatted glosses.',
+    },
+    {
+      token: '{{{collapsed_html}}}',
+      label: 'collapsed_html',
+      description: 'Collapsed secondary entries list below the main card.',
+    },
+    {
+      token: '{{{action_bar_html}}}',
+      label: 'action_bar_html',
+      description: 'Top action bar (+ Add, Edit & Add, Copy, Sentence, Shot).',
+    },
+    {
+      token: '{{sentence}}',
+      label: 'sentence',
+      description: 'Captured context sentence surrounding the looked-up term.',
+    },
+    {
+      token: '{{anki_status}}',
+      label: 'anki_status',
+      description: 'Current Anki card state (e.g. ready, added, duplicate).',
+    },
   ];
+
+  const HTML_TOKENS = BUILTIN_TAGS.map((item) => item.token);
 
   const ACTION_ATTRS = [
     'anki_add',
@@ -55,18 +107,49 @@
     'root.querySelector(".headword")',
   ];
 
-  const HTML_TOKEN_BAR = [
-    '{{expression}}',
-    '{{reading}}',
-    '{{{pitch_html}}}',
-    '{{frequency}}',
-    '{{tags}}',
-    '{{inflections}}',
-    '{{{definitions_html}}}',
-    '{{{collapsed_html}}}',
-    '{{{action_bar_html}}}',
-    '{{sentence}}',
-  ];
+  const CUSTOM_TAGS_STORAGE_KEY = 'chibipop.popup.customTags.v1';
+
+  interface CustomTag {
+    name: string;
+    template: string;
+  }
+
+  function loadCustomTags(): CustomTag[] {
+    try {
+      const raw = localStorage.getItem(CUSTOM_TAGS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is CustomTag =>
+          typeof item?.name === 'string' &&
+          item.name.trim().length > 0 &&
+          typeof item?.template === 'string',
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  function persistCustomTags(tags: CustomTag[]) {
+    try {
+      localStorage.setItem(CUSTOM_TAGS_STORAGE_KEY, JSON.stringify(tags));
+    } catch {
+      // Ignore storage quota or restricted-context errors
+    }
+  }
+
+  function normalizeTagName(raw: string): string {
+    return raw
+      .trim()
+      .replace(/^\{+|\}+$/g, '')
+      .replace(/\s+/g, '_')
+      .replace(/[^a-zA-Z0-9_-]/g, '');
+  }
+
+  function rgbLuma(rgb: [number, number, number]): number {
+    return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+  }
 
   const HTML_TEMPLATES_STORAGE_KEY = 'chibipop.popup.htmlTemplates.v1';
 
@@ -181,6 +264,7 @@ if (hw) {
   let showHints = $state(false);
   let showDefaultHtmlRef = $state(true);
   let customHtmlTemplates = $state<HtmlTemplate[]>(loadCustomHtmlTemplates());
+  let customTags = $state<CustomTag[]>(loadCustomTags());
   let selectedHtmlTemplateId = $state('');
   let savingTemplate = $state(false);
   let newTemplateName = $state('');
@@ -188,12 +272,40 @@ if (hw) {
   let previewRootEl = $state<HTMLDivElement | null>(null);
   let previewActionLog = $state('');
 
+  type TagModalState =
+    | { kind: 'builtin'; tag: BuiltinTagDef }
+    | { kind: 'custom'; originalName: string | null; name: string; template: string };
+
+  let tagModal = $state<TagModalState | null>(null);
+  let tagModalError = $state('');
+
   const isCustomTemplateSelected = $derived(
     customHtmlTemplates.some((tpl) => tpl.id === selectedHtmlTemplateId),
   );
 
   const parsed = $derived(parsePopupCss(cssContent));
-  const t = $derived(parsed.theme);
+  const t = $derived.by(() => {
+    const base = parsed.theme;
+    if (rgbLuma(base.background) <= 160) return base;
+    const ensureDark = (
+      rgb: [number, number, number],
+      fallback: [number, number, number],
+    ): [number, number, number] => (rgbLuma(rgb) > 160 ? fallback : rgb);
+    return {
+      ...base,
+      headword_text: ensureDark(base.headword_text, LIGHT_THEME.headword_text),
+      reading_text: ensureDark(base.reading_text, LIGHT_THEME.reading_text),
+      body_text: ensureDark(base.body_text, LIGHT_THEME.body_text),
+      dict_label_text: ensureDark(base.dict_label_text, LIGHT_THEME.dict_label_text),
+      collapsed_text: ensureDark(base.collapsed_text, LIGHT_THEME.collapsed_text),
+      dimmed_text: ensureDark(base.dimmed_text, LIGHT_THEME.dimmed_text),
+      frequency_text: ensureDark(base.frequency_text, LIGHT_THEME.frequency_text),
+    };
+  });
+
+  const popupCardStyle = $derived(
+    `background-color: ${rgbCss(t.background)}; border: ${t.border_width}px solid ${rgbCss(t.border)}; border-radius: ${t.corner_radius}px; padding: ${t.padding}px; font-family: "${t.font_name}", "Yu Gothic UI", sans-serif; opacity: ${t.opacity}; color: ${rgbCss(t.body_text)}; --p-accent: ${rgbCss(t.accent)}; --p-accent-soft: ${rgbaCss(t.accent, 0.16)}; --p-accent-border: ${rgbaCss(t.accent, 0.55)}; --p-border: ${rgbCss(t.border)}; --p-sep: ${rgbCss(t.separator)}; --p-sep-h: ${t.separator_height}px; --p-hw-color: ${rgbCss(t.headword_text)}; --p-hw-size: ${t.headword_size}px; --p-hw-weight: ${t.headword_weight}; --p-rd-color: ${rgbCss(t.reading_text)}; --p-rd-size: ${t.reading_size}px; --p-rd-weight: ${t.reading_weight}; --p-body-color: ${rgbCss(t.body_text)}; --p-body-size: ${t.body_size}px; --p-body-weight: ${t.body_weight}; --p-dl-color: ${rgbCss(t.dict_label_text)}; --p-dl-size: ${t.dict_label_size}px; --p-dl-weight: ${t.dict_label_weight}; --p-dim-color: ${rgbCss(t.dimmed_text)}; --p-dim-size: ${t.dimmed_size}px; --p-freq-color: ${rgbCss(t.frequency_text)}; --p-freq-size: ${t.frequency_size}px; --p-col-color: ${rgbCss(t.collapsed_text)}; --p-col-size: ${t.collapsed_size}px;`,
+  );
 
   const jsSyntaxError = $derived.by<string | null>(() => {
     if (!jsContent.trim()) return null;
@@ -231,12 +343,23 @@ if (hw) {
       });
   });
 
+  function expandCustomTags(template: string): string {
+    let out = template;
+    for (const tag of customTags) {
+      const escaped = tag.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`\\{\\{\\{?${escaped}\\}\\}\\}?`, 'g');
+      out = out.replace(re, tag.template);
+    }
+    return out;
+  }
+
   function renderPreviewTemplate(template: string): string {
-    const actionBar = `<div class="preview-action-bar"><button type="button" class="preview-act-btn accent" data-chibipop-action="anki_add">+ Add</button><button type="button" class="preview-act-btn" data-chibipop-action="anki_edit_add">Edit &amp; Add</button><button type="button" class="preview-act-btn" data-chibipop-action="copy_term">Copy</button><button type="button" class="preview-act-btn" data-chibipop-action="sentence_search">Sentence</button><button type="button" class="preview-act-btn" data-chibipop-action="pick_screenshot">Shot</button></div>`;
+    const expanded = expandCustomTags(template);
+    const actionBar = `<div class="popup-action-bar"><button type="button" class="popup-act-btn action-btn anki-ready accent" data-chibipop-action="anki_add">+ Add</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="anki_edit_add">Edit &amp; Add</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="copy_term">Copy</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="sentence_search">Sentence</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="pick_screenshot">Shot</button><button type="button" class="popup-act-btn action-btn action-dismiss" data-chibipop-action="dismiss" aria-label="Dismiss">×</button></div>`;
     const pitch = `<span class="pitch-high-drop">ね</span><span>こ</span> <span class="dimmed">NHK</span>`;
-    const defs = `<div class="dict-label">Jitendex</div><div class="body"><div>1. cat (esp. the domestic cat, Felis catus)</div><div>2. shamisen; geisha</div></div>`;
-    const collapsed = `<div class="collapsed">子猫 【こねこ】 — kitten; small cat…</div>`;
-    return template
+    const defs = `<section class="dict-block"><div class="dict-label">Jitendex</div><div class="body"><div>1. cat (esp. the domestic cat, Felis catus)</div><div>2. shamisen; geisha</div></div></section>`;
+    const collapsed = `<button type="button" class="collapsed collapsed-row">子猫 【こねこ】 — kitten; small cat…</button>`;
+    return expanded
       .replace(/\{\{\{action_bar_html\}\}\}/g, actionBar)
       .replace(/\{\{\{pitch_html\}\}\}/g, pitch)
       .replace(/\{\{\{definitions_html\}\}\}/g, defs)
@@ -245,9 +368,103 @@ if (hw) {
       .replace(/\{\{reading\}\}/g, 'ねこ')
       .replace(/\{\{frequency\}\}/g, 'freq 412')
       .replace(/\{\{tags\}\}/g, '名詞 · 普通名詞')
-      .replace(/\{\{inflections\}\}/g, '')
+      .replace(/\{\{inflections\}\}/g, 'past · polite')
       .replace(/\{\{sentence\}\}/g, '吾輩は猫である。')
       .replace(/\{\{anki_status\}\}/g, 'ready');
+  }
+
+  function openBuiltinTagModal(tag: BuiltinTagDef) {
+    tagModalError = '';
+    tagModal = { kind: 'builtin', tag };
+  }
+
+  function openCustomTagModal(tag: CustomTag) {
+    tagModalError = '';
+    tagModal = {
+      kind: 'custom',
+      originalName: tag.name,
+      name: tag.name,
+      template: tag.template,
+    };
+  }
+
+  function openNewCustomTagModal() {
+    tagModalError = '';
+    tagModal = {
+      kind: 'custom',
+      originalName: null,
+      name: '',
+      template: '<div class="headword">{{expression}}</div>\n<div class="reading">{{reading}}</div>',
+    };
+  }
+
+  function closeTagModal() {
+    tagModal = null;
+    tagModalError = '';
+  }
+
+  function saveCustomTagFromModal(): string | null {
+    if (!tagModal || tagModal.kind !== 'custom') return null;
+    const cleanName = normalizeTagName(tagModal.name);
+    if (!cleanName) {
+      tagModalError = 'Enter a tag name (letters, numbers, _ or -).';
+      return null;
+    }
+    const isBuiltin = BUILTIN_TAGS.some((item) => item.label === cleanName);
+    if (isBuiltin) {
+      tagModalError = `"${cleanName}" is a built-in tag name. Choose another name.`;
+      return null;
+    }
+    const duplicate = customTags.find(
+      (item) =>
+        item.name.toLowerCase() === cleanName.toLowerCase() &&
+        item.name !== tagModal!.originalName,
+    );
+    if (duplicate) {
+      tagModalError = `A custom tag named "${cleanName}" already exists.`;
+      return null;
+    }
+    const nextTag: CustomTag = { name: cleanName, template: tagModal.template };
+    if (tagModal.originalName !== null) {
+      customTags = customTags.map((item) =>
+        item.name === tagModal!.originalName ? nextTag : item,
+      );
+    } else {
+      customTags = [...customTags, nextTag];
+    }
+    persistCustomTags(customTags);
+    tagModal = {
+      kind: 'custom',
+      originalName: cleanName,
+      name: cleanName,
+      template: tagModal.template,
+    };
+    tagModalError = '';
+    status = `Saved custom tag "{{${cleanName}}}".`;
+    return `{{${cleanName}}}`;
+  }
+
+  function deleteCustomTagFromModal() {
+    if (!tagModal || tagModal.kind !== 'custom' || !tagModal.originalName) return;
+    const target = tagModal.originalName;
+    customTags = customTags.filter((item) => item.name !== target);
+    persistCustomTags(customTags);
+    status = `Deleted custom tag "{{${target}}}".`;
+    closeTagModal();
+  }
+
+  function insertTagFromModal() {
+    if (!tagModal) return;
+    if (tagModal.kind === 'builtin') {
+      const token = tagModal.tag.token;
+      closeTagModal();
+      insertAtCursor(token);
+      return;
+    }
+    const token = saveCustomTagFromModal();
+    if (!token) return;
+    closeTagModal();
+    insertAtCursor(token);
   }
 
   $effect(() => {
@@ -759,18 +976,56 @@ if (hw) {
               </div>
             {/if}
 
-            <div class="html-token-bar" role="toolbar" aria-label="Insert HTML template token">
-              {#each HTML_TOKEN_BAR as tok (tok)}
+            <div class="tags-section" aria-label="Available HTML tags">
+              <div class="tags-section-header">
+                <span class="tags-section-title">Available Tags</span>
                 <button
                   type="button"
-                  class="cheat-chip"
+                  class="mini-btn"
                   disabled={loading || saving}
-                  title={`Insert ${tok}`}
-                  onclick={() => insertAtCursor(tok)}
+                  onclick={openNewCustomTagModal}
                 >
-                  {tok}
+                  + New custom tag
                 </button>
-              {/each}
+              </div>
+
+              <div class="tags-group">
+                <span class="tags-group-label">Built-in tags</span>
+                <div class="tags-chip-list">
+                  {#each BUILTIN_TAGS as tag (tag.token)}
+                    <button
+                      type="button"
+                      class="cheat-chip tag-chip"
+                      disabled={loading || saving}
+                      title={`${tag.description} — click to preview or insert`}
+                      onclick={() => openBuiltinTagModal(tag)}
+                    >
+                      {tag.token}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="tags-group">
+                <span class="tags-group-label">Custom tags</span>
+                {#if customTags.length > 0}
+                  <div class="tags-chip-list">
+                    {#each customTags as tag (tag.name)}
+                      <button
+                        type="button"
+                        class="cheat-chip tag-chip custom-tag-chip"
+                        disabled={loading || saving}
+                        title="Click to preview, edit, or insert"
+                        onclick={() => openCustomTagModal(tag)}
+                      >
+                        {`{{${tag.name}}}`}
+                      </button>
+                    {/each}
+                  </div>
+                {:else}
+                  <span class="tags-empty">No custom tags yet — create reusable snippets with "+ New custom tag".</span>
+                {/if}
+              </div>
             </div>
 
             <textarea
@@ -857,7 +1112,7 @@ if (hw) {
               bind:this={previewRootEl}
               class="popup-card"
               class:hints-active={showHints}
-              style={`background-color: ${rgbCss(t.background)}; border: ${t.border_width}px solid ${rgbCss(t.border)}; border-radius: ${t.corner_radius}px; padding: ${t.padding}px; font-family: "${t.font_name}", "Yu Gothic UI", sans-serif; opacity: ${t.opacity}; color: ${rgbCss(t.body_text)}; --p-accent: ${rgbCss(t.accent)}; --p-accent-soft: ${rgbaCss(t.accent, 0.16)}; --p-accent-border: ${rgbaCss(t.accent, 0.55)}; --p-border: ${rgbCss(t.border)}; --p-sep: ${rgbCss(t.separator)}; --p-sep-h: ${t.separator_height}px; --p-hw-color: ${rgbCss(t.headword_text)}; --p-hw-size: ${t.headword_size}px; --p-hw-weight: ${t.headword_weight}; --p-rd-color: ${rgbCss(t.reading_text)}; --p-rd-size: ${t.reading_size}px; --p-rd-weight: ${t.reading_weight}; --p-body-color: ${rgbCss(t.body_text)}; --p-body-size: ${t.body_size}px; --p-body-weight: ${t.body_weight}; --p-dl-color: ${rgbCss(t.dict_label_text)}; --p-dl-size: ${t.dict_label_size}px; --p-dl-weight: ${t.dict_label_weight}; --p-dim-color: ${rgbCss(t.dimmed_text)}; --p-dim-size: ${t.dimmed_size}px; --p-freq-color: ${rgbCss(t.frequency_text)}; --p-freq-size: ${t.frequency_size}px; --p-col-color: ${rgbCss(t.collapsed_text)}; --p-col-size: ${t.collapsed_size}px;`}
+              style={popupCardStyle}
             >
               {#if showHints}
                 <button
@@ -1176,6 +1431,93 @@ if (hw) {
         </div>
       </div>
     </div>
+
+    {#if tagModal}
+      <div
+        class="tag-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label={tagModal.kind === 'builtin' ? `Tag preview: ${tagModal.tag.token}` : 'Custom tag editor'}
+      >
+        <div class="modal-card tag-modal-card">
+          <div class="modal-header">
+            <div class="tag-modal-title-row">
+              <strong>
+                {tagModal.kind === 'builtin'
+                  ? 'Tag Preview'
+                  : tagModal.originalName
+                    ? 'Edit Custom Tag'
+                    : 'New Custom Tag'}
+              </strong>
+              <code class="tag-token-badge">
+                {tagModal.kind === 'builtin'
+                  ? tagModal.tag.token
+                  : `{{${normalizeTagName(tagModal.name) || 'my_tag'}}}`}
+              </code>
+            </div>
+            <button type="button" class="mini-btn" onclick={closeTagModal}>Close</button>
+          </div>
+
+          <div class="tag-modal-body">
+            {#if tagModal.kind === 'builtin'}
+              <p class="tag-modal-desc">{tagModal.tag.description}</p>
+            {:else}
+              <label class="tag-field">
+                <span class="tag-field-label">Tag name</span>
+                <input
+                  type="text"
+                  class="html-template-input tag-name-input"
+                  placeholder="e.g. header_badge"
+                  bind:value={tagModal.name}
+                />
+              </label>
+              <label class="tag-field">
+                <span class="tag-field-label">HTML template (can use built-in tags like &#123;&#123;expression&#125;&#125;)</span>
+                <textarea
+                  class="css-textarea tag-template-textarea"
+                  bind:value={tagModal.template}
+                  spellcheck="false"
+                  rows="5"
+                ></textarea>
+              </label>
+              {#if tagModalError}
+                <div class="diag-item diag-item-err">{tagModalError}</div>
+              {/if}
+            {/if}
+
+            <div class="tag-preview-section">
+              <span class="tag-field-label">Live preview (active popup theme)</span>
+              <div class="tag-preview-stage" class:stage-light={backdrop === 'light'}>
+                <div class="popup-card tag-preview-card" style={popupCardStyle}>
+                  {@html renderPreviewTemplate(
+                    tagModal.kind === 'builtin' ? tagModal.tag.token : tagModal.template,
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <div class="footer-left">
+              {#if tagModal.kind === 'custom' && tagModal.originalName}
+                <button type="button" class="danger-btn" onclick={deleteCustomTagFromModal}>
+                  Delete tag
+                </button>
+              {/if}
+            </div>
+            <div class="footer-right">
+              <button type="button" onclick={closeTagModal}>Cancel</button>
+              {#if tagModal.kind === 'custom'}
+                <button type="button" onclick={saveCustomTagFromModal}>Save tag</button>
+              {/if}
+              <button type="button" class="primary" onclick={insertTagFromModal}>
+                Insert into HTML
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -1311,16 +1653,159 @@ if (hw) {
     border-color: var(--danger);
   }
 
-  .html-token-bar {
+  .tags-section {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 5px 7px;
+    flex-direction: column;
+    gap: 6px;
+    padding: 7px 9px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     background: var(--bg-surface-alt);
     flex-shrink: 0;
+  }
+
+  .tags-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tags-section-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .tags-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .tags-group-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .tags-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .custom-tag-chip {
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  .tags-empty {
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-style: italic;
+  }
+
+  .tag-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgba(8, 10, 16, 0.62);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .tag-modal-card {
+    width: min(560px, 94vw);
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .tag-modal-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .tag-token-badge {
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--accent);
+  }
+
+  .tag-modal-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+  }
+
+  .tag-modal-desc {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+
+  .tag-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .tag-field-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .tag-name-input {
+    max-width: 260px;
+  }
+
+  .tag-template-textarea {
+    min-height: 96px;
+    resize: vertical;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .tag-preview-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tag-preview-stage {
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: radial-gradient(circle at 20% 20%, #242938 0%, #141720 100%);
+    padding: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 88px;
+  }
+
+  .tag-preview-stage.stage-light {
+    background: radial-gradient(circle at 20% 20%, #f4f6fb 0%, #dfe5f0 100%);
+  }
+
+  .tag-preview-card {
+    width: 100%;
+    max-width: 440px;
   }
 
   .default-html-header {
@@ -1709,28 +2194,66 @@ if (hw) {
     gap: 6px;
   }
 
+  .popup-card :global(.popup-action-bar),
   .popup-card :global(.preview-action-bar) {
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    padding-bottom: 6px;
+    gap: 5px;
+    padding-bottom: 4px;
     border-bottom: 1px solid var(--p-sep);
   }
 
+  .popup-card :global(.popup-act-btn),
+  .popup-card :global(.action-btn),
   .popup-card :global(.preview-act-btn) {
-    font-size: 11px;
+    appearance: none;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.3;
     padding: 2px 7px;
     border-radius: 5px;
     border: 1px solid var(--p-border);
-    background: transparent;
+    background: rgba(128, 128, 140, 0.14);
     color: var(--p-body-color);
+    font-family: inherit;
+    cursor: pointer;
   }
 
+  .popup-card :global(.popup-act-btn.action-dismiss),
+  .popup-card :global(.action-btn.action-dismiss) {
+    margin-left: auto;
+    padding: 2px 6px;
+  }
+
+  .popup-card :global(.popup-act-btn.accent),
+  .popup-card :global(.action-btn.anki-ready),
   .popup-card :global(.preview-act-btn.accent) {
     color: var(--p-accent);
     border-color: var(--p-accent-border);
     background: var(--p-accent-soft);
     font-weight: 600;
+  }
+
+  .popup-card :global(.dict-block) {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .popup-card :global(.collapsed-row) {
+    appearance: none;
+    background: transparent;
+    border: none;
+    padding: 2px 4px;
+    border-radius: 4px;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .popup-card :global(.popup-header-row) {
