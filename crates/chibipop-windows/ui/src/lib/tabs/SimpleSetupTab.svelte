@@ -234,6 +234,30 @@
       <h2 class="section-title">2. Lookup & Shortcuts</h2>
       <p class="section-subtitle">Choose how you trigger lookups and add cards to Anki.</p>
     </div>
+    {#if !binds.some((b) => b.action === 'lookup')}
+      <div class="section-actions">
+        <button
+          type="button"
+          class="primary"
+          onclick={() => {
+            const id = `lookup-${Date.now()}`;
+            binds.push({
+              id,
+              action: 'lookup',
+              enabled: true,
+              mode: 'hold-key',
+              windows: 'Shift',
+              linux: '',
+              profile: null,
+            });
+            cfg.popup.lookup_mode = 'hold-key';
+            onDirty();
+          }}
+        >
+          + Add Screen lookup key
+        </button>
+      </div>
+    {/if}
   </div>
 
   <div class="field-row">
@@ -350,6 +374,28 @@
         {/if}
       </tbody>
     </table>
+  </div>
+
+  <div class="field-row" style="margin-top:12px;">
+    <div class="field-label">
+      <div class="field-label-main"><span>Hide popup when lookup key is released</span></div>
+      <div class="field-help">
+        When on, releasing a Hold lookup key closes the popup right away. When off, the popup stays open while hovered.
+      </div>
+    </div>
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input
+          type="checkbox"
+          checked={!cfg.popup.keep_on_hold_release}
+          onchange={(e) => {
+            cfg.popup.keep_on_hold_release = !(e.currentTarget as HTMLInputElement).checked;
+            onDirty();
+          }}
+        />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
   </div>
 </section>
 
