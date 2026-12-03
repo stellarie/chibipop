@@ -88,7 +88,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
 
     let exclude_from_capture = form.cfg.popup.exclude_from_capture;
     let is_live = args.mode == "live";
-    let show_main_on_start = !is_live || args.tab.is_some();
+    let show_main_on_start = true;
 
     let state = AppState {
         mode: args.mode,
