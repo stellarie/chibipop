@@ -1564,7 +1564,8 @@ fn filetime_to_u64(ft: windows::Win32::Foundation::FILETIME) -> u64 {
 pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagnosticsDto, String> {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     };
 
     let pids = collect_chibipop_pids();
@@ -1574,8 +1575,10 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
 
     for pid in pids {
         // SAFETY: Read-only query handle for a live PID; closed before loop ends.
-        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-        else {
+        let Ok(handle) = (unsafe {
+            OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)
+                .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
+        }) else {
             continue;
         };
         process_count = process_count.saturating_add(1);

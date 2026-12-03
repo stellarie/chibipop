@@ -33,7 +33,7 @@
     void refreshDiagnostics();
     const id = setInterval(() => {
       void refreshDiagnostics();
-    }, 2000);
+    }, 5000);
     return () => clearInterval(id);
   });
 
