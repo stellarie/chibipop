@@ -1,45 +1,89 @@
 <script lang="ts">
-  import { searchSentence } from '../api';
-  import type { SearchCardDto, SentenceSearchDto, SentenceTokenDto } from '../types';
+  import { searchDictionary } from '../api';
+  import type { SearchCardDto, SearchResultDto } from '../types';
 
   let text = $state('');
   let loading = $state(false);
-  let result = $state<SentenceSearchDto | null>(null);
+  let selectedIndex = $state<number | null>(null);
+  let result = $state<SearchResultDto | null>(null);
   let invokeError = $state<string | null>(null);
+  let requestSeq = 0;
 
-  let tokens = $derived<SentenceTokenDto[]>(result?.tokens ?? []);
+  let chars = $derived<string[]>([...text]);
+  let hasText = $derived(text.trim().length > 0);
   let cards = $derived<SearchCardDto[]>(result?.cards ?? []);
-  let selectedIndex = $derived<number | null>(result?.selected_index ?? null);
   let displayError = $derived<string | null>(invokeError ?? result?.error ?? null);
 
-  async function runAnalyze(tokenIndex?: number) {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      result = null;
-      invokeError = null;
-      return;
+  let matchLength = $derived.by(() => {
+    if (selectedIndex === null) return 0;
+    const slice = chars.slice(selectedIndex).join('');
+    const top = cards[0];
+    if (top?.expression && slice.startsWith(top.expression)) {
+      return [...top.expression].length;
     }
+    if (top?.reading && slice.startsWith(top.reading)) {
+      return [...top.reading].length;
+    }
+    return 1;
+  });
+
+  let selectedSnippet = $derived.by(() => {
+    if (selectedIndex === null) return '';
+    return chars.slice(selectedIndex, selectedIndex + matchLength).join('');
+  });
+
+  function isSelectedChar(idx: number): boolean {
+    if (selectedIndex === null) return false;
+    return idx >= selectedIndex && idx < selectedIndex + matchLength;
+  }
+
+  function clearSelection() {
+    requestSeq += 1;
+    selectedIndex = null;
+    result = null;
+    invokeError = null;
+    loading = false;
+  }
+
+  function handleInput() {
+    clearSelection();
+  }
+
+  function handleClear() {
+    text = '';
+    clearSelection();
+  }
+
+  async function lookupAt(idx: number) {
+    const ch = chars[idx];
+    if (!ch || ch === '\n' || ch === '\r') return;
+    const slice = chars.slice(idx).join('').trimStart();
+    if (!slice) return;
+
+    const seq = ++requestSeq;
+    selectedIndex = idx;
     loading = true;
     invokeError = null;
     try {
-      result = await searchSentence(trimmed, tokenIndex);
+      const res = await searchDictionary(slice);
+      if (seq !== requestSeq) return;
+      result = res;
     } catch (err) {
+      if (seq !== requestSeq) return;
       invokeError = String(err);
+      result = null;
     } finally {
-      loading = false;
+      if (seq === requestSeq) {
+        loading = false;
+      }
     }
   }
 
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+  function handleCharKeydown(e: KeyboardEvent, idx: number) {
+    if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      runAnalyze();
+      lookupAt(idx);
     }
-  }
-
-  function selectToken(idx: number) {
-    if (loading || idx === selectedIndex) return;
-    runAnalyze(idx);
   }
 </script>
 
@@ -49,31 +93,44 @@
       class="sentence-textarea"
       rows="3"
       bind:value={text}
+      oninput={handleInput}
       placeholder="Paste or type a Japanese sentence (e.g. 今日はとても良い天気ですね)..."
-      onkeydown={handleKeydown}
     ></textarea>
     <div class="sentence-actions">
-      <span class="hint">Press Ctrl+Enter or click Analyze</span>
+      <span class="hint">Type or paste a sentence, then click any character below to look up words.</span>
       <div class="action-btns">
         {#if text}
-          <button
-            type="button"
-            onclick={() => {
-              text = '';
-              result = null;
-              invokeError = null;
-            }}
-          >
-            Clear
-          </button>
+          <button type="button" onclick={handleClear}>Clear</button>
         {/if}
-        <button type="button" class="primary" disabled={loading || !text.trim()} onclick={() => runAnalyze()}>
-          {loading ? 'Analyzing...' : 'Analyze'}
-        </button>
       </div>
     </div>
   </div>
 </section>
+
+{#if hasText}
+  <section class="section-card">
+    <div class="sentence-display" aria-label="Interactive sentence">
+      {#each chars as ch, i (i)}
+        {#if ch === '\n'}
+          <br />
+        {:else if ch !== '\r'}
+          <span
+            role="button"
+            tabindex="0"
+            class="char-span"
+            class:selected={isSelectedChar(i)}
+            onclick={() => lookupAt(i)}
+            onkeydown={(e) => handleCharKeydown(e, i)}
+          >{ch}</span>
+        {/if}
+      {/each}
+    </div>
+  </section>
+{:else}
+  <section class="section-card empty-state">
+    Paste or type a Japanese sentence above to click through words.
+  </section>
+{/if}
 
 {#if displayError}
   <div class="banner error" style="margin-bottom:12px;">
@@ -81,107 +138,70 @@
   </div>
 {/if}
 
-{#if result && !displayError}
-  <section class="section-card">
-    <div class="section-header" style="margin-bottom:10px;">
-      <div class="section-header-text">
-        <h3 class="section-title">Tokens</h3>
-        <p class="section-subtitle">Click a highlighted token to inspect its dictionary definitions.</p>
-      </div>
+{#if selectedIndex !== null && !displayError}
+  {#if loading}
+    <div class="results-meta">Looking up <strong>{selectedSnippet}</strong>...</div>
+  {:else if result}
+    <div class="results-meta">
+      Definitions for <strong>{selectedSnippet}</strong>
+      ({cards.length} {cards.length === 1 ? 'entry' : 'entries'})
     </div>
 
-    {#if tokens.length === 0}
-      <div class="empty-inline">No tokens found.</div>
+    {#if cards.length === 0}
+      <section class="section-card empty-state">
+        No dictionary entries found at <strong>{selectedSnippet}</strong>.
+      </section>
     {:else}
-      <div class="token-strip">
-        {#each tokens as tok, i (`${tok.start}-${tok.end}-${i}`)}
-          <button
-            type="button"
-            class="token-chip"
-            class:has-hits={tok.has_hits}
-            class:selected={selectedIndex === i}
-            title={tok.reading ? `${tok.surface} (${tok.reading})` : tok.surface}
-            onclick={() => selectToken(i)}
-          >
-            <span class="token-surface">{tok.surface}</span>
-            {#if tok.reading && tok.reading !== tok.surface}
-              <span class="token-reading">{tok.reading}</span>
+      <div class="card-list">
+        {#each cards as card, idx (`${card.expression}-${card.reading ?? ''}-${idx}`)}
+          <article class="section-card dict-card">
+            <header class="card-head">
+              <div class="card-headword">
+                <span class="expression">{card.expression}</span>
+                {#if card.reading && card.reading !== card.expression}
+                  <span class="reading">{card.reading}</span>
+                {/if}
+              </div>
+              <div class="card-badges">
+                {#if card.pitch.length > 0}
+                  {#each card.pitch as pos}
+                    <span class="badge pitch-badge" title="Pitch accent downstep">[{pos}]</span>
+                  {/each}
+                {/if}
+                {#if card.frequency}
+                  <span class="badge freq-badge" title="Frequency">{card.frequency}</span>
+                {/if}
+                {#each card.tags as tag}
+                  <span class="badge tag-badge">{tag}</span>
+                {/each}
+              </div>
+            </header>
+
+            {#if card.inflections.length > 0}
+              <div class="inflections">
+                {#each card.inflections as infl}
+                  <span class="infl-chip">{infl}</span>
+                {/each}
+              </div>
             {/if}
-          </button>
+
+            <div class="dict-groups">
+              {#each card.definitions as group}
+                <div class="dict-group">
+                  <div class="dict-name">{group.dict_name}</div>
+                  <ul class="gloss-list">
+                    {#each group.glosses as gloss}
+                      <li>{gloss}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/each}
+            </div>
+          </article>
         {/each}
       </div>
     {/if}
-  </section>
-
-  {#if selectedIndex !== null && tokens[selectedIndex]}
-    <div class="results-meta">
-      Definitions for <strong>{tokens[selectedIndex].surface}</strong>
-      ({cards.length} {cards.length === 1 ? 'entry' : 'entries'})
-    </div>
   {/if}
-
-  {#if cards.length === 0}
-    <section class="section-card empty-state">
-      {#if selectedIndex !== null && tokens[selectedIndex]}
-        No dictionary entries found for <strong>{tokens[selectedIndex].surface}</strong>.
-      {:else}
-        Select a token above to inspect its definitions.
-      {/if}
-    </section>
-  {:else}
-    <div class="card-list">
-      {#each cards as card, idx (`${card.expression}-${card.reading ?? ''}-${idx}`)}
-        <article class="section-card dict-card">
-          <header class="card-head">
-            <div class="card-headword">
-              <span class="expression">{card.expression}</span>
-              {#if card.reading && card.reading !== card.expression}
-                <span class="reading">{card.reading}</span>
-              {/if}
-            </div>
-            <div class="card-badges">
-              {#if card.pitch.length > 0}
-                {#each card.pitch as pos}
-                  <span class="badge pitch-badge" title="Pitch accent downstep">[{pos}]</span>
-                {/each}
-              {/if}
-              {#if card.frequency}
-                <span class="badge freq-badge" title="Frequency">{card.frequency}</span>
-              {/if}
-              {#each card.tags as tag}
-                <span class="badge tag-badge">{tag}</span>
-              {/each}
-            </div>
-          </header>
-
-          {#if card.inflections.length > 0}
-            <div class="inflections">
-              {#each card.inflections as infl}
-                <span class="infl-chip">{infl}</span>
-              {/each}
-            </div>
-          {/if}
-
-          <div class="dict-groups">
-            {#each card.definitions as group}
-              <div class="dict-group">
-                <div class="dict-name">{group.dict_name}</div>
-                <ul class="gloss-list">
-                  {#each group.glosses as gloss}
-                    <li>{gloss}</li>
-                  {/each}
-                </ul>
-              </div>
-            {/each}
-          </div>
-        </article>
-      {/each}
-    </div>
-  {/if}
-{:else if !displayError && !loading}
-  <section class="section-card empty-state">
-    Paste a Japanese sentence above and click <strong>Analyze</strong> to inspect every word.
-  </section>
 {/if}
 
 <style>
@@ -222,50 +242,34 @@
     gap: 8px;
   }
 
-  .token-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .sentence-display {
+    font-size: 18px;
+    line-height: 1.9;
+    color: var(--text-primary);
+    word-break: break-word;
+    user-select: none;
   }
 
-  .token-chip {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 5px 9px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface-alt);
-    color: var(--text-muted);
+  .char-span {
     cursor: pointer;
-    line-height: 1.25;
+    border-radius: 3px;
+    padding: 1px 0;
+    transition: background-color 0.08s ease, color 0.08s ease;
   }
 
-  .token-chip.has-hits {
-    color: var(--text-primary);
-    border-color: var(--border-strong);
-  }
-
-  .token-chip.has-hits:hover {
-    border-color: var(--accent);
+  .char-span:hover {
     background: var(--accent-soft);
   }
 
-  .token-chip.selected {
-    border-color: var(--accent);
+  .char-span:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .char-span.selected {
     background: var(--accent-soft);
-    color: var(--text-primary);
-    box-shadow: 0 0 0 1px var(--accent);
-  }
-
-  .token-surface {
-    font-size: 14px;
-    font-weight: 500;
-  }
-
-  .token-reading {
-    font-size: 10.5px;
-    color: var(--text-secondary);
+    color: var(--accent-hover);
+    box-shadow: inset 0 -2px 0 var(--accent);
   }
 
   .results-meta {
@@ -278,11 +282,6 @@
     color: var(--text-muted);
     text-align: center;
     padding: 24px 16px;
-  }
-
-  .empty-inline {
-    color: var(--text-muted);
-    font-size: 12.5px;
   }
 
   .card-list {
