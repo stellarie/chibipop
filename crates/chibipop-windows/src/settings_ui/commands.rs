@@ -1420,3 +1420,214 @@ pub fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
     app.exit(0);
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SystemDiagnosticsDto {
+    pub cpu_percent: f32,
+    pub ram_mb: f64,
+    pub gpu_percent: Option<f32>,
+    pub gpu_mem_mb: Option<f64>,
+    pub process_count: u32,
+}
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+// SAFETY: Standard kernel32.dll ABI signatures for process snapshot and memory queries.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut std::ffi::c_void;
+    fn Process32FirstW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn K32GetProcessMemoryInfo(
+        process: *mut std::ffi::c_void,
+        counters: *mut ProcessMemoryCounters,
+        cb: u32,
+    ) -> i32;
+}
+
+struct CpuSample {
+    taken_at: std::time::Instant,
+    per_pid_100ns: HashMap<u32, u64>,
+}
+
+static PREV_CPU_SAMPLE: std::sync::OnceLock<Mutex<Option<CpuSample>>> = std::sync::OnceLock::new();
+
+fn collect_chibipop_pids() -> Vec<u32> {
+    use std::collections::VecDeque;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    let my_pid = std::process::id();
+
+    // SAFETY: Standard Win32 snapshot of process list; closed below if valid.
+    let raw_snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    let snap = HANDLE(raw_snap);
+    if snap == INVALID_HANDLE_VALUE || snap.is_invalid() {
+        return vec![my_pid];
+    }
+
+    let mut parent_of: HashMap<u32, u32> = HashMap::new();
+    let mut name_of: HashMap<u32, String> = HashMap::new();
+    let mut children_of: HashMap<u32, Vec<u32>> = HashMap::new();
+
+    // SAFETY: Zeroed ProcessEntry32W with dw_size set before Process32FirstW/NextW.
+    unsafe {
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(raw_snap, &mut entry) != 0 {
+            loop {
+                let nul = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&entry.sz_exe_file[..nul]);
+                parent_of.insert(entry.th32_process_id, entry.th32_parent_process_id);
+                name_of.insert(entry.th32_process_id, name);
+                children_of
+                    .entry(entry.th32_parent_process_id)
+                    .or_default()
+                    .push(entry.th32_process_id);
+                if Process32NextW(raw_snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+
+    let mut root_pid = my_pid;
+    if let Some(&ppid) = parent_of.get(&my_pid) {
+        if name_of
+            .get(&ppid)
+            .is_some_and(|n| n.eq_ignore_ascii_case("chibipop.exe"))
+        {
+            root_pid = ppid;
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(root_pid);
+    queue.push_back(root_pid);
+    while let Some(pid) = queue.pop_front() {
+        if let Some(children) = children_of.get(&pid) {
+            for &child in children {
+                if visited.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+    visited.into_iter().collect()
+}
+
+fn filetime_to_u64(ft: windows::Win32::Foundation::FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagnosticsDto, String> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let pids = collect_chibipop_pids();
+    let mut total_ram_bytes: u64 = 0;
+    let mut cur_times: HashMap<u32, u64> = HashMap::with_capacity(pids.len());
+    let mut process_count: u32 = 0;
+
+    for pid in pids {
+        // SAFETY: Read-only query handle for a live PID; closed before loop ends.
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            continue;
+        };
+        process_count = process_count.saturating_add(1);
+
+        let mut mem: ProcessMemoryCounters =
+            // SAFETY: Plain C struct; zero-initialization with cb set is valid.
+            unsafe { std::mem::zeroed() };
+        mem.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        // SAFETY: `handle` is valid and `mem` is writable storage of size `mem.cb`.
+        if unsafe { K32GetProcessMemoryInfo(handle.0, &mut mem, mem.cb) } != 0 {
+            total_ram_bytes = total_ram_bytes.saturating_add(mem.working_set_size as u64);
+        }
+
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: `handle` is valid and all four FILETIME outputs are writable.
+        if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }
+            .is_ok()
+        {
+            cur_times.insert(pid, filetime_to_u64(kernel).saturating_add(filetime_to_u64(user)));
+        }
+
+        // SAFETY: `handle` was opened by OpenProcess above and is closed once here.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+    }
+
+    let now = std::time::Instant::now();
+    let cpu_percent = {
+        let cell = PREV_CPU_SAMPLE.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+        let pct = if let Some(prev) = guard.as_ref() {
+            let elapsed_100ns = now.duration_since(prev.taken_at).as_secs_f64() * 10_000_000.0;
+            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+            if elapsed_100ns > 0.0 {
+                let mut delta_100ns: u64 = 0;
+                for (&pid, &cur) in &cur_times {
+                    if let Some(&old) = prev.per_pid_100ns.get(&pid) {
+                        delta_100ns = delta_100ns.saturating_add(cur.saturating_sub(old));
+                    }
+                }
+                ((delta_100ns as f64 / (elapsed_100ns * cpus)) * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        *guard = Some(CpuSample { taken_at: now, per_pid_100ns: cur_times });
+        pct
+    };
+
+    Ok(SystemDiagnosticsDto {
+        cpu_percent,
+        ram_mb: total_ram_bytes as f64 / (1024.0 * 1024.0),
+        gpu_percent: None,
+        gpu_mem_mb: None,
+        process_count,
+    })
+}

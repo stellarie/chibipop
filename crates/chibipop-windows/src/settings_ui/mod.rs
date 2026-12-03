@@ -386,6 +386,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::write_edited_anki_card,
             commands::set_show_advanced,
             commands::quit_app,
+            commands::get_system_diagnostics,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| anyhow::anyhow!("running settings window: {e}"))?;

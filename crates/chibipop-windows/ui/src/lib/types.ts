@@ -371,3 +371,11 @@ export interface OpenAnkiEditorEvent {
   model: string;
   fields: [string, string][];
 }
+
+export interface SystemDiagnosticsDto {
+  cpu_percent: number;
+  ram_mb: number;
+  gpu_percent: number | null;
+  gpu_mem_mb: number | null;
+  process_count: number;
+}

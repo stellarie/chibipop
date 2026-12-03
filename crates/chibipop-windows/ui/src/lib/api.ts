@@ -15,6 +15,7 @@ import type {
   SearchResultDto,
   SentenceSearchDto,
   SettingsStateDto,
+  SystemDiagnosticsDto,
   UpdateCheckDto,
 } from './types';
 import type {
@@ -99,6 +100,10 @@ export function installMeikiocr(): Promise<MeikiocrResultDto> {
 
 export function clearLookupCache(): Promise<string> {
   return invoke<string>('clear_lookup_cache');
+}
+
+export async function getSystemDiagnostics(): Promise<SystemDiagnosticsDto> {
+  return invoke<SystemDiagnosticsDto>('get_system_diagnostics');
 }
 
 export function openSearch(mode: 'dictionary' | 'sentence', profile_id: string): Promise<void> {
