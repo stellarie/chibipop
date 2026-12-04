@@ -768,13 +768,9 @@ pub fn terms_after_apply(form: &SettingsForm, lib: &Library) -> usize {
 
 /// Applies the staged changes to the Library.
 ///
-/// The function checks the term archive count before it moves files.
 /// A failed change restores the Library before commit.
 pub fn stage_into_library(form: &SettingsForm, dir: &Path) -> Result<Pending> {
     let mut lib = Library::load(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if terms_after_apply(form, &lib) == 0 {
-        anyhow::bail!("that would leave chibipop with no dictionary");
-    }
     let gone = removed_files(form, &lib);
     let mut pending = Pending::new(dir, &lib);
     match mutate(&mut lib, &mut pending, dir, form, &gone) {
@@ -1952,19 +1948,18 @@ mod tests {
         );
     }
 
-    /// The function checks all term archives that would remain before it deletes anything.
+    /// Removing every dictionary empties the library cleanly.
     #[test]
-    fn removing_every_dictionary_is_refused_and_changes_nothing() {
-        let (dir, _guard) = stocked("refuse");
-        let before = files_in(&dir);
+    fn removing_every_dictionary_empties_the_library() {
+        let (dir, _guard) = stocked("empty");
         let mut form = form_for(&dir);
         form.stage_remove("FixtureTerms");
         form.stage_remove("FixtureFreq");
 
-        let refused = stage_into_library(&form, &dir).unwrap_err();
+        stage_into_library(&form, &dir).unwrap().commit().unwrap();
 
-        assert!(format!("{refused:#}").contains("no dictionary"), "{refused:#}");
-        assert_eq!(before, files_in(&dir), "nothing was deleted");
+        let lib = Library::load(&dir).unwrap();
+        assert!(lib.entries.is_empty(), "all dictionaries should be removed");
     }
 
     // ---- incremental ----

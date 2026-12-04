@@ -442,9 +442,6 @@ fn apply_edits(
     let mut conn = open_writer(db)?;
     let reader = SqliteDictionary::open(db)?;
     let mut lib = Library::load(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if settings::terms_after_apply(form, &lib) == 0 {
-        anyhow::bail!("that would leave chibipop with no dictionary");
-    }
     // Read identities from the file, not from a cache.
     let live = reader.dicts().context("reading dictionary identities")?;
     let plan = plan_edits(form, &live, &lib);
@@ -1692,7 +1689,11 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         let previous = cfg.clone();
                         let previous_dicts = dicts.clone();
                         let loaded = (|| {
-                            let new_dicts = SqliteDictionary::open(&db_path)?.dicts()?;
+                            let new_dicts = if db_path.is_file() {
+                                SqliteDictionary::open(&db_path)?.dicts()?
+                            } else {
+                                Vec::new()
+                            };
                             let updated = crate::config::load_or_create(config_path)?;
                             Ok::<_, anyhow::Error>((new_dicts, updated))
                         })();
@@ -4301,20 +4302,20 @@ mod tests {
         );
     }
 
-    /// Do not remove the last Dictionary.
+    /// Removing the last Dictionary empties the library and database.
     #[test]
-    fn an_apply_that_would_empty_the_library_is_refused() {
+    fn an_apply_that_empties_the_library_succeeds() {
         let (dir, _guard) = edit_scratch("last_one");
         let library = dir.join("library");
         let db = built_db(&dir, &library);
         let form = staged_form(&[], &["FixtureTerms"]);
 
         let (tx, _rx) = mpsc::channel::<EditMsg>();
-        let err = apply_edits(&db, &library, &form, &tx).expect_err("the last one is refused");
+        let report = apply_edits(&db, &library, &form, &tx).expect("removing the last one succeeds");
 
-        assert!(format!("{err:#}").contains("no dictionary"), "{err:#}");
-        assert_eq!(1, dict_rows(&db).len(), "the database must be untouched");
-        assert!(library.join("terms.zip").exists(), "the archive must stay");
+        assert!(report.dicts.is_empty(), "report should list no dictionaries");
+        assert!(dict_rows(&db).is_empty(), "the database must have no dictionaries");
+        assert!(!library.join("terms.zip").exists(), "the archive must be removed");
     }
 
     #[test]

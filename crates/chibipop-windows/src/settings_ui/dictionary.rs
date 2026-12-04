@@ -123,8 +123,17 @@ where
     };
 
     let result = if !db_path.is_file() || !is_wal(db_path) {
-        on_progress("Building dictionary database...");
-        rebuild_full(chibipop_exe, library_dir, db_path, &mut on_progress)
+        let has_terms = Library::load(library_dir)
+            .is_ok_and(|lib| lib.entries.iter().any(|e| e.roles.has(Role::Terms)));
+        if has_terms {
+            on_progress("Building dictionary database...");
+            rebuild_full(chibipop_exe, library_dir, db_path, &mut on_progress)
+        } else {
+            if db_path.is_file() {
+                let _ = std::fs::remove_file(db_path);
+            }
+            Ok(())
+        }
     } else {
         apply_wal_edits(form, library_dir, pre_lib.as_ref(), db_path, &mut on_progress)
     };
