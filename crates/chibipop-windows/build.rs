@@ -30,7 +30,13 @@ fn main() {
                 "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>\n",
             );
         }
-        tauri_build::build();
+        let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo always sets this");
+        println!("cargo:rerun-if-changed={dir}/assets/chibipop.res");
+        println!("cargo:rerun-if-changed={dir}/assets/chibipop.manifest");
+        println!("cargo:rustc-link-arg-bins={dir}/assets/chibipop.res");
+        let attrs = tauri_build::Attributes::new()
+            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+        tauri_build::try_build(attrs).expect("failed to run tauri-build");
     }
     #[cfg(not(windows))]
     {
