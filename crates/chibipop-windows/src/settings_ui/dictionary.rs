@@ -99,6 +99,18 @@ pub fn is_wal(db_path: &Path) -> bool {
         .is_ok_and(|mode| mode.eq_ignore_ascii_case("wal"))
 }
 
+/// Removes the database file and any SQLite WAL/SHM sidecars.
+fn remove_db_files(db_path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut os = db_path.as_os_str().to_os_string();
+        os.push(suffix);
+        let path = PathBuf::from(os);
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Applies staged dictionary additions and removals to the library and database.
 pub fn apply_staged_changes<F>(
     form: &SettingsForm,
@@ -129,9 +141,7 @@ where
             on_progress("Building dictionary database...");
             rebuild_full(chibipop_exe, library_dir, db_path, &mut on_progress)
         } else {
-            if db_path.is_file() {
-                let _ = std::fs::remove_file(db_path);
-            }
+            remove_db_files(db_path);
             Ok(())
         }
     } else {
@@ -212,6 +222,7 @@ where
             .unwrap_or("build-dict failed");
         bail!("{tail}");
     }
+    remove_db_files(db_path);
     std::fs::rename(&tmp, db_path)
         .with_context(|| format!("replacing {}", db_path.display()))?;
     Ok(())

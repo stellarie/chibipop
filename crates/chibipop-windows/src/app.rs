@@ -1716,6 +1716,35 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             );
                         }
                     }
+                    ClientToDaemon::ReleaseDictionary => {
+                        let (reply_tx, reply_rx) = mpsc::channel();
+                        let sent = worker.trigger().send(Trigger {
+                            kind: TriggerKind::ReleaseDict(reply_tx),
+                            id: RequestId(0),
+                        });
+                        match sent {
+                            Ok(()) => match reply_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                                Ok(()) => {
+                                    settings_ipc.send(&DaemonToClient::Ack {
+                                        ok: true,
+                                        message: "Dictionary handle released.".to_string(),
+                                    });
+                                }
+                                Err(_) => {
+                                    settings_ipc.send(&DaemonToClient::Ack {
+                                        ok: false,
+                                        message: "Timed out releasing dictionary handle.".to_string(),
+                                    });
+                                }
+                            },
+                            Err(_) => {
+                                settings_ipc.send(&DaemonToClient::Ack {
+                                    ok: false,
+                                    message: "Lookup worker is unavailable.".to_string(),
+                                });
+                            }
+                        }
+                    }
                     ClientToDaemon::ClearLookupCache => {
                         if cache_bust.is_some() {
                             settings_ipc.send(&DaemonToClient::Ack {

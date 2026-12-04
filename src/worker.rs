@@ -72,6 +72,8 @@ pub enum TriggerKind {
     /// Reopen the dictionary, then clear lookup-derived OCR state.
     /// The reply carries fresh dictionary identities or a failure reason.
     CacheBust(mpsc::Sender<std::result::Result<Vec<DictInfo>, String>>),
+    /// Drop the active dictionary handle so the database file can be replaced.
+    ReleaseDict(mpsc::Sender<()>),
 }
 
 /// The settings that the Worker owns.
@@ -251,6 +253,7 @@ enum Pre {
     Thaw(RequestId),
     Sentence(RequestId, SentenceProbe),
     CacheBust(RequestId, mpsc::Sender<std::result::Result<Vec<DictInfo>, String>>),
+    ReleaseDict(RequestId, mpsc::Sender<()>),
 }
 
 /// The newest lookup that a drained batch runs after its state changes.
@@ -335,6 +338,7 @@ fn drain(
         TriggerKind::Thaw => pre.push(Pre::Thaw(t.id)),
         TriggerKind::Sentence(probe) => pre.push(Pre::Sentence(t.id, probe)),
         TriggerKind::CacheBust(reply) => pre.push(Pre::CacheBust(t.id, reply)),
+        TriggerKind::ReleaseDict(reply) => pre.push(Pre::ReleaseDict(t.id, reply)),
         TriggerKind::Hover(h) => lookup = Some((t.id, Lookup::Hover(Box::new(h)))),
         TriggerKind::DrillDown { text, session } => {
             lookup = Some((t.id, Lookup::DrillDown { text, session }))
@@ -429,7 +433,7 @@ fn apply_profile_settings(source: &mut TextSource, profile: &ProfileRequestSetti
 fn take_reload(
     s: WorkerSettings,
     reopen: Option<&ReopenDict>,
-    dict: &mut Box<dyn Dictionary>,
+    dict: &mut Option<Box<dyn Dictionary>>,
     state: &mut LookupState,
 ) {
     state.profiles.clear();
@@ -442,7 +446,7 @@ fn take_reload(
         Ok((fresh, identities))
     }) {
         Ok((fresh, identities)) => {
-            *dict = fresh;
+            *dict = Some(fresh);
             state.dicts = identities;
         }
         // Keep the current handle. It still answers. A dropped handle answers nothing.
@@ -461,7 +465,7 @@ fn worker_main(
 ) {
     let startup_started = Instant::now();
     eprintln!("chibipop: worker startup=start");
-    let WorkerParts { capture, ocr, mut dict, reopen_dict, engine, mut serve } = match open() {
+    let WorkerParts { capture, ocr, dict, reopen_dict, engine, mut serve } = match open() {
         Ok(p) => p,
         Err(e) => {
             let elapsed_ms = startup_started.elapsed().as_secs_f64() * 1000.0;
@@ -481,6 +485,7 @@ fn worker_main(
         }
     };
 
+    let mut dict = Some(dict);
     let mut source = TextSource::new(capture, ocr, settings.snapshot());
     source.set_show_lookup_log(settings.show_lookup_log);
     let mut state = LookupState {
@@ -563,7 +568,7 @@ fn worker_main(
                     match result {
                         Ok((fresh, identities)) => {
                             source.clear_lookup_cache();
-                            dict = fresh;
+                            dict = Some(fresh);
                             state.dicts = identities.clone();
                             state.profiles.clear();
                             let _ = reply.send(Ok(identities));
@@ -574,6 +579,17 @@ fn worker_main(
                             log_state_complete(id, "cache_bust", "unchanged", started);
                         }
                     }
+                    wake();
+                }
+                Pre::ReleaseDict(id, reply) => {
+                    let started = Instant::now();
+                    log_request_start(id, "release_dict");
+                    dict = None;
+                    state.dicts.clear();
+                    state.profiles.clear();
+                    source.clear_lookup_cache();
+                    let _ = reply.send(());
+                    log_state_complete(id, "release_dict", "released", started);
                     wake();
                 }
                 Pre::Sentence(id, probe) => {
@@ -610,14 +626,20 @@ fn worker_main(
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match lookup {
                 Lookup::Hover(h) => {
+                    let Some(dict) = dict.as_deref() else {
+                        return LookupOutcome::Hide;
+                    };
                     let profile = state.for_session(&h.session);
                     apply_profile_settings(&mut source, profile);
                     if let Some(hook) = &mut serve {
                         hook(&source, Some(&h.session));
                     }
-                    resolve_trigger(id, &mut source, dict.as_ref(), &engine, profile, *h)
+                    resolve_trigger(id, &mut source, dict, &engine, profile, *h)
                 }
                 Lookup::DrillDown { text, session } => {
+                    let Some(dict) = dict.as_deref() else {
+                        return LookupOutcome::Hide;
+                    };
                     let profile = state.for_session(&session);
                     apply_profile_settings(&mut source, profile);
                     if let Some(hook) = &mut serve {
@@ -625,7 +647,7 @@ fn worker_main(
                     }
                     resolve_drilldown(
                         id,
-                        dict.as_ref(),
+                        dict,
                         &engine,
                         &profile.dicts,
                         profile.session.present_config(),

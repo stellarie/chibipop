@@ -562,6 +562,37 @@ pub fn reload_from_disk(state: State<'_, AppState>) -> Result<SettingsStateDto, 
     Ok(build_state_dto(&state, &inner))
 }
 
+/// Asks the live daemon to drop its SQLite handle before replacing the database file.
+fn release_daemon_dictionary(state: &AppState) -> Result<(), String> {
+    let Some(ipc) = &state.ipc else {
+        return Ok(());
+    };
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut waiter = state
+            .ack_waiter
+            .lock()
+            .map_err(|_| "ack waiter lock poisoned".to_string())?;
+        *waiter = Some(tx);
+    }
+    if let Err(e) = ipc.send(&ClientToDaemon::ReleaseDictionary) {
+        if let Ok(mut waiter) = state.ack_waiter.lock() {
+            *waiter = None;
+        }
+        return Err(format!("{e:#}"));
+    }
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok((true, _)) => Ok(()),
+        Ok((false, msg)) => Err(msg),
+        Err(_) => {
+            if let Ok(mut waiter) = state.ack_waiter.lock() {
+                *waiter = None;
+            }
+            Err("Timed out waiting for daemon to release dictionary database.".to_string())
+        }
+    }
+}
+
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn apply_settings(
     app: AppHandle,
@@ -606,6 +637,10 @@ pub fn apply_settings(
     });
     let needs_initial_build = !state.dict_path.is_file() && has_readable_terms;
     if had_staged || needs_initial_build {
+        let needs_release = !state.dict_path.is_file() || !dictionary::is_wal(&state.dict_path);
+        if needs_release {
+            release_daemon_dictionary(&state)?;
+        }
         emit_progress(true, "Updating dictionary database...");
         let res = dictionary::apply_staged_changes(
             &form_snapshot,
@@ -615,6 +650,11 @@ pub fn apply_settings(
             |msg| emit_progress(true, msg),
         );
         if let Err(e) = res {
+            if needs_release {
+                if let Some(ipc) = &state.ipc {
+                    let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+                }
+            }
             emit_progress(false, "");
             return Err(format!("{e:#}"));
         }
@@ -626,6 +666,7 @@ pub fn apply_settings(
             !drift.unbuilt.is_empty() || !drift.orphaned.is_empty()
         });
         if has_drift {
+            release_daemon_dictionary(&state)?;
             emit_progress(true, "Repairing dictionary database...");
             let mut on_progress = |msg: &str| emit_progress(true, msg);
             if let Err(e) = dictionary::rebuild_full(
@@ -634,6 +675,9 @@ pub fn apply_settings(
                 &state.dict_path,
                 &mut on_progress,
             ) {
+                if let Some(ipc) = &state.ipc {
+                    let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+                }
                 emit_progress(false, "");
                 return Err(format!("{e:#}"));
             }
@@ -826,6 +870,10 @@ pub fn repair_dictionary_db(
     };
 
     emit_progress(true, "Repairing dictionary database...");
+    if let Err(e) = release_daemon_dictionary(&state) {
+        emit_progress(false, "");
+        return Err(e);
+    }
     let chibipop_exe = state.exe_dir.join("chibipop.exe");
     let mut on_progress = |msg: &str| emit_progress(true, msg);
     if let Err(e) = dictionary::rebuild_full(
@@ -834,6 +882,9 @@ pub fn repair_dictionary_db(
         &state.dict_path,
         &mut on_progress,
     ) {
+        if let Some(ipc) = &state.ipc {
+            let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        }
         emit_progress(false, "");
         return Err(format!("{e:#}"));
     }

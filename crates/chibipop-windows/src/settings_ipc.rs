@@ -180,6 +180,7 @@ pub enum ClientToDaemon {
     Hello,
     ReloadConfig,
     ReloadDictionary,
+    ReleaseDictionary,
     ClearLookupCache,
     OpenSearch { mode: String, profile_id: String },
     RestartApp,
