@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { getSystemDiagnostics } from '../api';
   import type { ResolvedConfig, SystemDiagnosticsDto } from '../types';
 
@@ -29,7 +30,7 @@
     }
   }
 
-  $effect(() => {
+  onMount(() => {
     void refreshDiagnostics();
     const id = setInterval(() => {
       void refreshDiagnostics();
@@ -100,6 +101,34 @@
         <span class="diag-sub">daemon + UI + WebView2/plugins</span>
       </div>
     </div>
+
+    {#if diagnostics?.processes && diagnostics.processes.length > 0}
+      <div class="diag-breakdown">
+        <h3 class="diag-breakdown-title">Process Breakdown</h3>
+        <table class="data-table diag-table">
+          <thead>
+            <tr>
+              <th>Role</th>
+              <th>Process</th>
+              <th class="diag-num">PID</th>
+              <th class="diag-num">CPU</th>
+              <th class="diag-num">RAM</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each diagnostics.processes as proc (proc.pid)}
+              <tr>
+                <td>{proc.role}</td>
+                <td class="diag-mono">{proc.name}</td>
+                <td class="diag-num diag-mono">{proc.pid}</td>
+                <td class="diag-num diag-mono">{proc.cpu_percent.toFixed(1)}%</td>
+                <td class="diag-num diag-mono">{proc.ram_mb.toFixed(1)} MB</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
   {/if}
 </section>
 
@@ -216,5 +245,31 @@
     margin: 12px 0 0;
     color: var(--danger);
     font-size: 12.5px;
+  }
+
+  .diag-breakdown {
+    margin-top: 14px;
+  }
+
+  .diag-breakdown-title {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .diag-table {
+    font-size: 12.5px;
+  }
+
+  .diag-num {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .diag-mono {
+    font-family: var(--font-mono);
   }
 </style>

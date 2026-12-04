@@ -1422,12 +1422,22 @@ pub fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ProcessDiagDto {
+    pub pid: u32,
+    pub name: String,
+    pub role: String,
+    pub cpu_percent: f32,
+    pub ram_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct SystemDiagnosticsDto {
     pub cpu_percent: f32,
     pub ram_mb: f64,
     pub gpu_percent: Option<f32>,
     pub gpu_mem_mb: Option<f64>,
     pub process_count: u32,
+    pub processes: Vec<ProcessDiagDto>,
 }
 
 #[repr(C)]
@@ -1481,7 +1491,7 @@ struct CpuSample {
 
 static PREV_CPU_SAMPLE: std::sync::OnceLock<Mutex<Option<CpuSample>>> = std::sync::OnceLock::new();
 
-fn collect_chibipop_pids() -> Vec<u32> {
+fn collect_chibipop_pids() -> Vec<(u32, String, String)> {
     use std::collections::VecDeque;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 
@@ -1492,7 +1502,11 @@ fn collect_chibipop_pids() -> Vec<u32> {
     let raw_snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     let snap = HANDLE(raw_snap);
     if snap == INVALID_HANDLE_VALUE || snap.is_invalid() {
-        return vec![my_pid];
+        return vec![(
+            my_pid,
+            "chibipop.exe".to_string(),
+            "Settings / Popup UI".to_string(),
+        )];
     }
 
     let mut parent_of: HashMap<u32, u32> = HashMap::new();
@@ -1553,7 +1567,27 @@ fn collect_chibipop_pids() -> Vec<u32> {
             }
         }
     }
-    visited.into_iter().collect()
+    visited
+        .into_iter()
+        .map(|pid| {
+            let exe_name = name_of
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| "chibipop.exe".to_string());
+            let role = if pid == my_pid {
+                "Settings / Popup UI"
+            } else if pid == root_pid {
+                "Daemon"
+            } else if exe_name.eq_ignore_ascii_case("python.exe")
+                || exe_name.eq_ignore_ascii_case("pythonw.exe")
+            {
+                "Plugin (Python)"
+            } else {
+                "Worker"
+            };
+            (pid, exe_name, role.to_string())
+        })
+        .collect()
 }
 
 fn filetime_to_u64(ft: windows::Win32::Foundation::FILETIME) -> u64 {
@@ -1571,9 +1605,10 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
     let pids = collect_chibipop_pids();
     let mut total_ram_bytes: u64 = 0;
     let mut cur_times: HashMap<u32, u64> = HashMap::with_capacity(pids.len());
+    let mut proc_rows: Vec<(u32, String, String, u64)> = Vec::with_capacity(pids.len());
     let mut process_count: u32 = 0;
 
-    for pid in pids {
+    for (pid, name, role) in pids {
         // SAFETY: Read-only query handle for a live PID; closed before loop ends.
         let Ok(handle) = (unsafe {
             OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)
@@ -1583,6 +1618,7 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
         };
         process_count = process_count.saturating_add(1);
 
+        let mut pid_ram_bytes: u64 = 0;
         let mut mem: ProcessMemoryCountersEx2 =
             // SAFETY: Plain C struct; zero-initialization with cb set is valid.
             unsafe { std::mem::zeroed() };
@@ -1592,12 +1628,12 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
             K32GetProcessMemoryInfo(handle.0, (&mut mem as *mut ProcessMemoryCountersEx2).cast(), mem.cb)
         } != 0
         {
-            let bytes = if mem.private_working_set_size > 0 {
+            pid_ram_bytes = if mem.private_working_set_size > 0 {
                 mem.private_working_set_size as u64
             } else {
                 mem.private_usage as u64
             };
-            total_ram_bytes = total_ram_bytes.saturating_add(bytes);
+            total_ram_bytes = total_ram_bytes.saturating_add(pid_ram_bytes);
         } else {
             // Fall back to PROCESS_MEMORY_COUNTERS_EX size on older Windows builds.
             mem.cb = (std::mem::size_of::<ProcessMemoryCountersEx2>()
@@ -1608,9 +1644,11 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
                 K32GetProcessMemoryInfo(handle.0, (&mut mem as *mut ProcessMemoryCountersEx2).cast(), mem.cb)
             } != 0
             {
-                total_ram_bytes = total_ram_bytes.saturating_add(mem.private_usage as u64);
+                pid_ram_bytes = mem.private_usage as u64;
+                total_ram_bytes = total_ram_bytes.saturating_add(pid_ram_bytes);
             }
         }
+        proc_rows.push((pid, name, role, pid_ram_bytes));
 
         let mut creation = FILETIME::default();
         let mut exit = FILETIME::default();
@@ -1630,9 +1668,10 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
     }
 
     let now = std::time::Instant::now();
-    let cpu_percent = {
+    let (cpu_percent, per_pid_cpu) = {
         let cell = PREV_CPU_SAMPLE.get_or_init(|| Mutex::new(None));
         let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+        let mut per_pid: HashMap<u32, f32> = HashMap::with_capacity(cur_times.len());
         let pct = if let Some(prev) = guard.as_ref() {
             let elapsed_100ns = now.duration_since(prev.taken_at).as_secs_f64() * 10_000_000.0;
             let cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
@@ -1640,7 +1679,10 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
                 let mut delta_100ns: u64 = 0;
                 for (&pid, &cur) in &cur_times {
                     if let Some(&old) = prev.per_pid_100ns.get(&pid) {
-                        delta_100ns = delta_100ns.saturating_add(cur.saturating_sub(old));
+                        let d = cur.saturating_sub(old);
+                        delta_100ns = delta_100ns.saturating_add(d);
+                        let p = ((d as f64 / (elapsed_100ns * cpus)) * 100.0).clamp(0.0, 100.0) as f32;
+                        per_pid.insert(pid, p);
                     }
                 }
                 ((delta_100ns as f64 / (elapsed_100ns * cpus)) * 100.0).clamp(0.0, 100.0) as f32
@@ -1651,8 +1693,20 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
             0.0
         };
         *guard = Some(CpuSample { taken_at: now, per_pid_100ns: cur_times });
-        pct
+        (pct, per_pid)
     };
+
+    let mut processes: Vec<ProcessDiagDto> = proc_rows
+        .into_iter()
+        .map(|(pid, name, role, ram_bytes)| ProcessDiagDto {
+            pid,
+            name,
+            role,
+            cpu_percent: per_pid_cpu.get(&pid).copied().unwrap_or(0.0),
+            ram_mb: ram_bytes as f64 / (1024.0 * 1024.0),
+        })
+        .collect();
+    processes.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
 
     Ok(SystemDiagnosticsDto {
         cpu_percent,
@@ -1660,5 +1714,6 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
         gpu_percent: None,
         gpu_mem_mb: None,
         process_count,
+        processes,
     })
 }
