@@ -1162,10 +1162,14 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         };
     }
     macro_rules! install_runtime_catalog {
-        ($updated:expr, $previous:expr, $previous_dicts:expr) => {{
+        ($updated:expr, $previous:expr, $previous_dicts:expr) => {
+            install_runtime_catalog!($updated, $previous, $previous_dicts, false)
+        };
+        ($updated:expr, $previous:expr, $previous_dicts:expr, $force_shared:expr) => {{
             let updated: Config = $updated;
             let previous: Config = $previous;
             let previous_dicts: Vec<DictInfo> = $previous_dicts;
+            let force_shared: bool = $force_shared;
             let next_catalog = ProfileCatalog::new(&updated, &dicts)?;
             cfg = next_catalog.config.clone();
             catalog = next_catalog;
@@ -1179,7 +1183,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             tray.update_profiles(&cfg);
             sync_static_region_overlay(static_overlay.as_ref(), &live);
             let controller_cfg = Box::new(controller_config(&live));
-            if shared_resources_changed(&previous, &cfg, &previous_dicts, &dicts) {
+            if force_shared || shared_resources_changed(&previous, &cfg, &previous_dicts, &dicts) {
                 drive!(Event::SharedResourcesReloaded {
                     cfg: controller_cfg,
                     session: default_session.clone(),
@@ -1702,7 +1706,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             for search in &mut search_windows {
                                 search.clear_lookup_cache();
                             }
-                            install_runtime_catalog!(updated, previous, previous_dicts);
+                            install_runtime_catalog!(updated, previous, previous_dicts, true);
                             broadcast_popup_assets(&settings_ipc, &live.popup.theme);
                             sync_runtime_status(
                                 &settings_ipc,

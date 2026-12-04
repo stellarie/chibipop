@@ -422,6 +422,11 @@ impl SettingsForm {
     }
 
     /// Clears staged changes after Apply.
+    /// Replaces the form's installed dictionary metadata snapshot.
+    pub fn set_dicts(&mut self, dicts: Vec<DictInfo>) {
+        self.dicts = dicts;
+    }
+
     pub fn clear_staged(&mut self) {
         self.staged_adds.clear();
         self.staged_removes.clear();

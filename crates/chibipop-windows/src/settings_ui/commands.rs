@@ -570,7 +570,7 @@ pub fn apply_settings(
 ) -> Result<ApplyResultDto, String> {
     let mut warnings = validate_windows_binds(&draft.binds)?;
 
-    let (form_snapshot, had_staged) = {
+    let (mut form_snapshot, had_staged) = {
         let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
         sync_draft(&mut inner.form, draft);
         if let Some(rows) = inner.form.field_map.as_mut() {
@@ -641,6 +641,9 @@ pub fn apply_settings(
         }
     }
 
+    let new_dicts = dictionary::load_dict_infos(&state.dict_path);
+    form_snapshot.set_dicts(new_dicts.clone());
+
     let before = config::load_or_create(&state.config_path).map_err(|e| format!("{e:#}"))?;
     let applied = settings::apply_to(&form_snapshot, &before);
     if let Ok(resolved) = applied.config.resolved(Some(&applied.profile_id)) {
@@ -679,20 +682,19 @@ pub fn apply_settings(
 
     emit_progress(false, "");
 
-    let new_dicts = dictionary::load_dict_infos(&state.dict_path);
     let dto = {
         let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
         inner.dicts = new_dicts.clone();
         if had_staged {
             inner.form.clear_staged();
         }
-        if let Ok(lib) = Library::load(&state.library_dir) {
-            inner.form = settings::with_library(inner.form.clone(), &lib);
-        }
         inner
             .form
             .accept_applied(applied, &new_dicts)
             .map_err(|e| format!("{e:#}"))?;
+        if let Ok(lib) = Library::load(&state.library_dir) {
+            inner.form = settings::with_library(inner.form.clone(), &lib);
+        }
         build_state_dto(&state, &inner)
     };
 
