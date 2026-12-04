@@ -36,6 +36,60 @@ pub fn load_sources(db_path: &Path) -> Option<String> {
         .ok()
 }
 
+/// Differences between library archives and the database source list.
+#[derive(Debug, Default)]
+pub struct Drift {
+    pub unbuilt: Vec<String>,
+    pub orphaned: Vec<String>,
+}
+
+/// Compares readable library archives against recorded `source_hashes`.
+pub fn detect_drift(sources: Option<&str>, lib: &Library) -> Drift {
+    let Some(raw) = sources else {
+        return Drift::default();
+    };
+    let Ok(listed) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+        return Drift::default();
+    };
+    let recorded: Vec<String> = listed
+        .iter()
+        .filter_map(|rec| rec["name"].as_str())
+        .map(str::to_string)
+        .collect();
+    let built: Vec<String> = lib
+        .entries
+        .iter()
+        .filter(|e| !e.roles.is_empty())
+        .map(|e| e.file.clone())
+        .collect();
+    Drift {
+        unbuilt: built.iter().filter(|n| !recorded.contains(n)).cloned().collect(),
+        orphaned: recorded.iter().filter(|n| !built.contains(n)).cloned().collect(),
+    }
+}
+
+/// Builds a concise drift notice without terminal commands.
+pub fn clean_drift_notice(sources: Option<&str>, lib: &Library) -> Option<String> {
+    if !lib.entries.iter().any(|e| e.roles.has(Role::Terms)) {
+        return None;
+    }
+    let drift = detect_drift(sources, lib);
+    let mut parts = Vec::new();
+    if !drift.unbuilt.is_empty() {
+        parts.push(format!("in library but not indexed: {}", drift.unbuilt.join(", ")));
+    }
+    if !drift.orphaned.is_empty() {
+        parts.push(format!("indexed but removed from library: {}", drift.orphaned.join(", ")));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Library and dictionary database are out of sync ({}). Click 'Repair & Sync' to rebuild automatically.",
+        parts.join("; ")
+    ))
+}
+
 /// Returns true when `db_path` exists and uses SQLite WAL mode.
 pub fn is_wal(db_path: &Path) -> bool {
     let Ok(conn) = Connection::open(db_path) else {
@@ -92,7 +146,7 @@ where
 }
 
 /// Runs `chibipop.exe build-dict` into a temporary file and renames it into place.
-fn rebuild_full<F>(
+pub(crate) fn rebuild_full<F>(
     chibipop_exe: &Path,
     library_dir: &Path,
     db_path: &Path,

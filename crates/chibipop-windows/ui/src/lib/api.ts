@@ -66,6 +66,10 @@ export function dictionaryStageRemove(
   return invoke<SettingsStateDto>('dictionary_stage_remove', { draft, name });
 }
 
+export async function repairDictionaryDb(): Promise<SettingsStateDto> {
+  return invoke<SettingsStateDto>('repair_dictionary_db');
+}
+
 export function ankiTestAndRefresh(url: string, model: string): Promise<AnkiDetectDto> {
   return invoke<AnkiDetectDto>('anki_test_and_refresh', { url, model });
 }

@@ -360,6 +360,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::pick_dictionary_archives,
             commands::dictionary_stage_add,
             commands::dictionary_stage_remove,
+            commands::repair_dictionary_db,
             commands::anki_test_and_refresh,
             commands::anki_fetch_fields,
             commands::load_popup_css,

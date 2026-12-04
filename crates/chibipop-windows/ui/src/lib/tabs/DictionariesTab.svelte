@@ -12,6 +12,7 @@
     staleEntries: string[];
     driftNotice: string | null;
     busy: boolean;
+    repairing?: boolean;
     progressStatus: string;
     onTermsChange: (next: DictionaryItemDto[]) => void;
     onFrequencyChange: (next: DictionaryItemDto[]) => void;
@@ -19,6 +20,7 @@
     onRankingChange: (next: RankingStrategy) => void;
     onAddDictionaries: () => void;
     onRemoveDictionary: (name: string) => void;
+    onRepairDictionaries?: () => void;
   }
 
   let {
@@ -32,6 +34,7 @@
     staleEntries,
     driftNotice,
     busy,
+    repairing = false,
     progressStatus,
     onTermsChange,
     onFrequencyChange,
@@ -39,6 +42,7 @@
     onRankingChange,
     onAddDictionaries,
     onRemoveDictionary,
+    onRepairDictionaries,
   }: Props = $props();
 
   function moveItem(
@@ -70,6 +74,15 @@
 {#if driftNotice}
   <div class="banner warn" style="margin-bottom:12px;">
     <span>{driftNotice}</span>
+    <button
+      type="button"
+      class="primary"
+      style="flex-shrink:0;"
+      disabled={repairing || busy}
+      onclick={() => onRepairDictionaries?.()}
+    >
+      {repairing ? 'Repairing...' : 'Repair & Sync'}
+    </button>
   </div>
 {/if}
 
@@ -82,6 +95,17 @@
 {#if staleEntries.length > 0}
   <div class="banner info" style="margin-bottom:12px;">
     <span>Stale dictionary entries in config: {staleEntries.join(', ')}</span>
+    {#if !driftNotice}
+      <button
+        type="button"
+        class="primary"
+        style="flex-shrink:0;"
+        disabled={repairing || busy}
+        onclick={() => onRepairDictionaries?.()}
+      >
+        {repairing ? 'Repairing...' : 'Repair & Sync'}
+      </button>
+    {/if}
   </div>
 {/if}
 

@@ -23,6 +23,7 @@
     profileAction,
     quitApp,
     reloadFromDisk,
+    repairDictionaryDb,
     setShowAdvanced,
     submitAnkiEditor,
     takePendingSentence,
@@ -68,6 +69,7 @@
   let activeTab = $state<NavTabId>('quick-setup');
   let dirty = $state(false);
   let busy = $state(false);
+  let repairingDicts = $state(false);
   let progressStatus = $state('');
   let statusText = $state('');
   let statusIsError = $state(false);
@@ -457,6 +459,25 @@
     }
   }
 
+  async function handleRepairDictionaries() {
+    if (!state || repairingDicts) return;
+    repairingDicts = true;
+    busy = true;
+    setStatus('Repairing and syncing dictionary database...', false);
+    try {
+      const next = await repairDictionaryDb();
+      applyState(next, true);
+      dirty = false;
+      setStatus('Dictionary database repaired and synced.', false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      repairingDicts = false;
+      busy = false;
+      progressStatus = '';
+    }
+  }
+
   function handleTogglePlugin(name: string, enabled: boolean) {
     if (!state) return;
     const set = new Set(state.cfg.plugins.enabled);
@@ -791,6 +812,7 @@
                 staleEntries={state.stale_entries}
                 driftNotice={state.drift_notice}
                 {busy}
+                repairing={repairingDicts}
                 {progressStatus}
                 onTermsChange={(next: DictionaryItemDto[]) => {
                   if (state) {
@@ -818,6 +840,7 @@
                 }}
                 onAddDictionaries={handleAddDictionaries}
                 onRemoveDictionary={handleRemoveDictionary}
+                onRepairDictionaries={handleRepairDictionaries}
               />
             {:else if activeTab === 'text-recognition'}
               <OcrTab

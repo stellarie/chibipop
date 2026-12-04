@@ -431,7 +431,7 @@ pub fn build_state_dto(state: &AppState, inner: &InnerState) -> SettingsStateDto
     let stale_entries = settings::stale_order_entries(&form.catalog, &inner.dicts);
     let sources = dictionary::load_sources(&state.dict_path);
     let drift_notice = Library::load(&state.library_dir).ok().and_then(|lib| {
-        settings::drift_notice(sources.as_deref(), &lib, &state.library_dir, &state.dict_path)
+        dictionary::clean_drift_notice(sources.as_deref(), &lib)
     });
 
     let field_map = form
@@ -598,12 +598,13 @@ pub fn apply_settings(
 
     let chibipop_exe = state.exe_dir.join("chibipop.exe");
     let mut dict_reloaded = false;
-    let needs_initial_build = !state.dict_path.is_file()
-        && Library::load(&state.library_dir).is_ok_and(|lib| {
-            lib.entries
-                .iter()
-                .any(|e| e.roles.has(Role::Terms) && state.library_dir.join(&e.file).is_file())
-        });
+    let lib_opt = Library::load(&state.library_dir).ok();
+    let has_readable_terms = lib_opt.as_ref().is_some_and(|lib| {
+        lib.entries
+            .iter()
+            .any(|e| e.roles.has(Role::Terms) && state.library_dir.join(&e.file).is_file())
+    });
+    let needs_initial_build = !state.dict_path.is_file() && has_readable_terms;
     if had_staged || needs_initial_build {
         emit_progress(true, "Updating dictionary database...");
         let res = dictionary::apply_staged_changes(
@@ -618,6 +619,26 @@ pub fn apply_settings(
             return Err(format!("{e:#}"));
         }
         dict_reloaded = true;
+    } else if has_readable_terms {
+        let sources = dictionary::load_sources(&state.dict_path);
+        let has_drift = lib_opt.as_ref().is_some_and(|lib| {
+            let drift = dictionary::detect_drift(sources.as_deref(), lib);
+            !drift.unbuilt.is_empty() || !drift.orphaned.is_empty()
+        });
+        if has_drift {
+            emit_progress(true, "Repairing dictionary database...");
+            let mut on_progress = |msg: &str| emit_progress(true, msg);
+            if let Err(e) = dictionary::rebuild_full(
+                &chibipop_exe,
+                &state.library_dir,
+                &state.dict_path,
+                &mut on_progress,
+            ) {
+                emit_progress(false, "");
+                return Err(format!("{e:#}"));
+            }
+            dict_reloaded = true;
+        }
     }
 
     let before = config::load_or_create(&state.config_path).map_err(|e| format!("{e:#}"))?;
@@ -788,6 +809,63 @@ pub fn dictionary_stage_remove(
     sync_draft(&mut inner.form, draft);
     inner.form.stage_remove(&name);
     Ok(build_state_dto(&state, &inner))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn repair_dictionary_db(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SettingsStateDto, String> {
+    let emit_progress = |busy: bool, status: &str| {
+        let _ = app.emit(
+            "settings://progress",
+            ProgressEvent { busy, status: status.to_string() },
+        );
+    };
+
+    emit_progress(true, "Repairing dictionary database...");
+    let chibipop_exe = state.exe_dir.join("chibipop.exe");
+    let mut on_progress = |msg: &str| emit_progress(true, msg);
+    if let Err(e) = dictionary::rebuild_full(
+        &chibipop_exe,
+        &state.library_dir,
+        &state.dict_path,
+        &mut on_progress,
+    ) {
+        emit_progress(false, "");
+        return Err(format!("{e:#}"));
+    }
+
+    let cfg = config::load_or_create(&state.config_path).map_err(|e| {
+        emit_progress(false, "");
+        format!("{e:#}")
+    })?;
+    let dicts = dictionary::load_dict_infos(&state.dict_path);
+    let mut form = settings::from_config(&cfg, &dicts);
+    if let Ok(lib) = Library::load(&state.library_dir) {
+        form = settings::with_library(form, &lib);
+    }
+
+    let dto = {
+        let mut inner = state.inner.lock().map_err(|_| {
+            emit_progress(false, "");
+            "state lock poisoned".to_string()
+        })?;
+        let prev_profile = inner.form.profile_id.clone();
+        if form.catalog.profiles.iter().any(|p| p.id == prev_profile) {
+            let _ = form.select_profile(&prev_profile, &dicts);
+        }
+        inner.dicts = dicts;
+        inner.form = form;
+        build_state_dto(&state, &inner)
+    };
+
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+    }
+
+    emit_progress(false, "Dictionary database repaired and synced.");
+    Ok(dto)
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
