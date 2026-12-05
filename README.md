@@ -28,8 +28,6 @@ point at a word to become dekiru
 **now that you have read all of the above, proceed**
 ---
 
-> Unofficial. chibipop is not affiliated with Yomitan, Anki, or meikiocr. This README describes v0.9.16.
-
 ## What is this? ♡
 
 chibipop is a popup dictionary for Japanese. Point at a Japanese word on your screen to see its reading, meaning, pitch accent, and frequency. It works on games, videos, and images where you cannot select text.
