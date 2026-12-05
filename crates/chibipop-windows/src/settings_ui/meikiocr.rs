@@ -207,7 +207,8 @@ where
 
     on_step("Downloading meikiocr models...");
     let hf_cache = plugin_dir.join("hf-cache");
-    std::fs::create_dir_all(&hf_cache).context("creating hf-cache")?;
+    let hf_hub_cache = hf_cache.join("hub");
+    std::fs::create_dir_all(&hf_hub_cache).context("creating hf-cache")?;
     run_step(
         &venv_py,
         &[
@@ -217,7 +218,7 @@ where
         plugin_dir,
         &[
             ("HF_HOME", hf_cache.as_os_str()),
-            ("HUGGINGFACE_HUB_CACHE", hf_cache.as_os_str()),
+            ("HUGGINGFACE_HUB_CACHE", hf_hub_cache.as_os_str()),
             ("HF_HUB_OFFLINE", OsStr::new("0")),
         ],
         "model warm-up",

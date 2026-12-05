@@ -737,6 +737,8 @@
                 cfg={state.cfg}
                 binds={state.binds}
                 terms={state.terms}
+                frequency={state.frequency}
+                pitch={state.pitch}
                 stagedAdds={state.staged_adds}
                 stagedRemoves={state.staged_removes}
                 libraryEmpty={state.setup_warnings.no_dictionaries}
