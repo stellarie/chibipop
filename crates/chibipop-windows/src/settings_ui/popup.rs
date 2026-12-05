@@ -1,6 +1,6 @@
 //! Win32 non-focus-stealing host helpers for the Tauri popup window.
 
-use super::ipc::PhysRectDto;
+use super::ipc::{PhysRectDto, PopupShowPayload};
 use chibipop::geom::{place_popup, popup_height_outside, PhysRect};
 use tauri::WebviewWindow;
 use windows::Win32::Foundation::HWND;
@@ -12,6 +12,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const POPUP_ANCHOR_GAP: i32 = 40;
+const FALLBACK_POPUP_W: i32 = 420;
+const FALLBACK_POPUP_H: i32 = 260;
+
+/// Tracks pending popup show payload and placement state.
+#[derive(Default)]
+pub struct PopupSyncState {
+    pub pending: Option<PopupShowPayload>,
+    pub generation: u64,
+    pub placed: bool,
+}
+
+/// Computes a fallback popup size clamped to monitor limits.
+pub fn fallback_popup_size(payload: &PopupShowPayload) -> (i32, i32) {
+    let max_w = (payload.monitor.w * i32::from(payload.max_width_pct.clamp(10, 100)) / 100).max(1);
+    let max_h =
+        (payload.monitor.h * i32::from(payload.max_height_pct.clamp(10, 100)) / 100).max(1);
+    (FALLBACK_POPUP_W.min(max_w).max(1), FALLBACK_POPUP_H.min(max_h).max(1))
+}
 
 fn popup_hwnd(win: &WebviewWindow) -> Result<HWND, String> {
     let raw = win.hwnd().map_err(|e| format!("reading popup HWND: {e}"))?.0;

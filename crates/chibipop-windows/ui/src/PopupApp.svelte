@@ -10,6 +10,7 @@
     popupAction,
     popupHoverChanged,
     popupPlaced,
+    popupReady,
     popupScrolled,
     popupSelectionToggled,
   } from './lib/api';
@@ -263,20 +264,22 @@
     if (Math.abs(scrollBodyEl.scrollTop - target) <= 1) return;
     applyingRemoteScroll = true;
     scrollBodyEl.scrollTop = target;
-    requestAnimationFrame(() => {
+    setTimeout(() => {
       applyingRemoteScroll = false;
-    });
+    }, 0);
   }
 
   async function measureAndPlace() {
     const payload = show;
-    if (!visible || !payload || !popupRootEl) return;
+    if (!visible || !payload) return;
     const token = ++measureToken;
     await tick();
+    if (token !== measureToken || !visible || !show || !popupRootEl) return;
     runUserJs();
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     if (token !== measureToken || !visible || !show || !popupRootEl) return;
 
+    // Force synchronous layout so hidden WebView2 never waits on rAF.
+    void popupRootEl.offsetHeight;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const rect = popupRootEl.getBoundingClientRect();
     const w = Math.max(1, Math.ceil(rect.width * dpr));
@@ -421,6 +424,7 @@
 
     const unlisteners: (() => void)[] = [];
     let ro: ResizeObserver | null = null;
+    let disposed = false;
 
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
@@ -430,37 +434,22 @@
       });
     }
 
-    getPopupInitialState()
-      .then((init) => {
-        customCss = init.assets.css;
-        customHtml = init.assets.html;
-        customJs = init.assets.js;
-        if (init.show) {
-          show = init.show;
-          visible = true;
-          injectUserCss(customCss, show);
-          measureAndPlace();
-          syncRemoteScroll(init.show.scroll);
-        } else {
-          injectUserCss(customCss, null);
+    const handleShow = (payload: PopupShowPayload) => {
+      show = payload;
+      visible = true;
+      injectUserCss(customCss, payload);
+      measureAndPlace();
+      tick().then(() => {
+        syncRemoteScroll(payload.scroll);
+        if (ro && popupRootEl) {
+          ro.disconnect();
+          ro.observe(popupRootEl);
         }
-      })
-      .catch(() => {});
+      });
+    };
 
     Promise.all([
-      onPopupShow((payload) => {
-        show = payload;
-        visible = true;
-        injectUserCss(customCss, payload);
-        measureAndPlace();
-        tick().then(() => {
-          syncRemoteScroll(payload.scroll);
-          if (ro && popupRootEl) {
-            ro.disconnect();
-            ro.observe(popupRootEl);
-          }
-        });
-      }),
+      onPopupShow(handleShow),
       onPopupUpdate((upd) => {
         if (!show) return;
         show = {
@@ -491,10 +480,37 @@
         if (visible && show) measureAndPlace();
       }),
     ]).then((fns) => {
+      if (disposed) {
+        for (const fn of fns) fn();
+        return;
+      }
       unlisteners.push(...fns);
+
+      getPopupInitialState()
+        .then((init) => {
+          if (disposed) return;
+          customCss = init.assets.css;
+          customHtml = init.assets.html;
+          customJs = init.assets.js;
+          if (init.show && !show) {
+            handleShow(init.show);
+          } else {
+            injectUserCss(customCss, show);
+          }
+        })
+        .catch(() => {});
+
+      popupReady()
+        .then((payload) => {
+          if (!disposed && payload) {
+            handleShow(payload);
+          }
+        })
+        .catch(() => {});
     });
 
     return () => {
+      disposed = true;
       ro?.disconnect();
       if (scrollTimer) clearTimeout(scrollTimer);
       for (const fn of unlisteners) fn();
@@ -560,7 +576,7 @@
                 type="button"
                 class="action-btn"
                 title="Edit & Add"
-                disabled={anki.disabled}
+                disabled={ankiBtn.disabled}
                 onclick={() => popupAction('anki_edit_add')}
               >
                 Edit &amp; Add
