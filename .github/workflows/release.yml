@@ -71,6 +71,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: 'pnpm'
+          cache-dependency-path: crates/chibipop-windows/ui/pnpm-lock.yaml
+
+      - name: Build Windows settings UI
+        shell: bash
+        run: |
+          pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile
+          pnpm --dir crates/chibipop-windows/ui build
+
       # Tagging a red commit is the one mistake a release process must not
       # make quietly.
       #

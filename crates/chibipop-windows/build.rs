@@ -19,10 +19,24 @@
 //! Cargo does not need a `build = "build.rs"` key in `Cargo.toml`.
 //! Cargo compiles and runs `build.rs` in the package root by convention.
 fn main() {
-    let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo always sets this");
-    println!("cargo:rerun-if-changed={dir}/assets/chibipop.res");
-    println!("cargo:rerun-if-changed={dir}/assets/chibipop.manifest");
-    // Select `-bins`, not the plain form. The plain form also applies to test and
-    // doctest link steps. Those steps must not link this resource.
-    println!("cargo:rustc-link-arg-bins={dir}/assets/chibipop.res");
+    #[cfg(windows)]
+    {
+        let dist_dir = std::path::Path::new("ui/dist");
+        let index = dist_dir.join("index.html");
+        if !index.exists() {
+            let _ = std::fs::create_dir_all(dist_dir);
+            let _ = std::fs::write(
+                &index,
+                "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>\n",
+            );
+        }
+        tauri_build::build();
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo always sets this");
+        println!("cargo:rerun-if-changed={dir}/assets/chibipop.res");
+        println!("cargo:rerun-if-changed={dir}/assets/chibipop.manifest");
+        println!("cargo:rustc-link-arg-bins={dir}/assets/chibipop.res");
+    }
 }

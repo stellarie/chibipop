@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capability for Chibipop Settings","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}

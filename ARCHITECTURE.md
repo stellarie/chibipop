@@ -29,6 +29,9 @@ crates/chibipop-linux/src/    Linux bin: a calloop daemon.
 crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
   input/ action/ plugin/  Hooks, the actions they drive, the plugin host.
   ui/render/            Direct2D paint, DirectWrite TextMeasure adapter.
+  settings_ipc.rs       Named Pipe IPC server and `settings-ui` child launcher.
+  settings_ui/          Embedded Tauri v2 backend, Named Pipe IPC client, commands.
+crates/chibipop-windows/ui/  Svelte 5 + Vite frontend for the 10-tab settings window.
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
 themes/ plugins/ data/  CSS themes; bundled meikiocr; deconjugator.json.
@@ -352,19 +355,16 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 
 ## Settings and config
 
-- Windows embeds `crates/chibipop-windows/assets/settings-layout.toml`. The typed layout
-  owns tab, section, and entry order, labels, and help. Rust owns control identifiers,
-  conditions, validation, persistence, and dynamic components. Parsing must reject missing
-  or duplicate entries before controls are created. Editing the asset requires a rebuild.
-- Windows settings reflow controls in current client dimensions and preserve user sizing.
-  Runtime status comes from the concrete OCR backend. Save sequences reject stale results.
+- Windows settings run inside `chibipop.exe` using Tauri v2 and Svelte 5
+  (`crates/chibipop-windows/src/settings_ui/` and `crates/chibipop-windows/ui/`).
+  In live mode, the daemon spawns `chibipop.exe settings-ui` and communicates over
+  a Windows Named Pipe using JSON-lines messages.
+- Runtime status comes from the concrete OCR backend. Save sequences reject stale results.
   General > Window behavior controls background-on-close and defaults off. When enabled,
   live Settings X hides its window and keeps the daemon running. Tray Settings shows the
   retained window, and tray Quit exits after active edits finish. When disabled, live Settings
-  X exits after active edits finish. Standalone Settings X always exits. The Debug viewer
-  closes independently.
-- Windows ignores edit notifications when it rebuilds settings controls.
-  It keeps the footer controls and their status.
+  X exits after active edits finish. Standalone Settings X always exits. The Logs tab
+  displays bounded live output inside the settings window.
 - Interactive Windows commands tee output into a bounded live log. Machine-readable commands
   keep their output contract. Restore original streams before spawning a replacement daemon.
 - Windows settings reject an invalid chord and a Bind on Escape before applying or saving changes.

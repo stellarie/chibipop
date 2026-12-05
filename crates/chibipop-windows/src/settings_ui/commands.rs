@@ -1,0 +1,1048 @@
+//! Tauri commands, state, and DTOs for the Windows settings window.
+
+use super::dictionary;
+use super::ipc::{ClientToDaemon, IpcClient};
+use super::meikiocr;
+use super::search::{self, SearchResultDto, SentenceSearchDto};
+use chibipop::anki;
+use chibipop::config::{self, Bind, FieldMapping, Platform, ProfileData, ResolvedConfig};
+use chibipop::library::{Library, Role};
+use chibipop::present::DictInfo;
+use chibipop::settings::{self, DictRow, DictionaryWork, SettingsForm};
+use chibipop::ui::css;
+use chibipop::ui::theme::Theme;
+use chibipop::update;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
+use windows::Globalization::Language;
+use windows::Media::Ocr::OcrEngine;
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+};
+
+const REPO_URL: &str = "https://github.com/stellarie/chibipop";
+
+const FIELD_SOURCES: &[&str] = &[
+    "expression",
+    "reading",
+    "glossary",
+    "glossary_html",
+    "main_definition",
+    "main_definition_html",
+    "furigana",
+    "pitch_html",
+    "pitch_positions",
+    "pitch_categories",
+    "frequency",
+    "sentence",
+    "screenshot",
+];
+
+const OCR_CANDIDATES: &[(&str, &str)] = &[
+    ("ja", "Japanese (ja)"),
+    ("en-US", "English US (en-US)"),
+    ("zh-Hans-CN", "Chinese Simplified (zh-Hans-CN)"),
+    ("zh-Hant-TW", "Chinese Traditional (zh-Hant-TW)"),
+    ("ko", "Korean (ko)"),
+];
+
+/// Persisted window geometry and UI preferences (`chibipop.window.toml`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WindowPrefs {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    #[serde(default)]
+    pub show_advanced: bool,
+}
+
+impl WindowPrefs {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Ok(text) = toml::to_string_pretty(self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
+/// Shared runtime status from the daemon.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeStatusDto {
+    pub scanning: String,
+    pub ocr_backend: String,
+    pub anki_enabled: bool,
+    pub fallback_notice: Option<String>,
+}
+
+impl Default for RuntimeStatusDto {
+    fn default() -> Self {
+        Self {
+            scanning: "Standalone".to_string(),
+            ocr_backend: "Built-in".to_string(),
+            anki_enabled: false,
+            fallback_notice: None,
+        }
+    }
+}
+
+/// Shared application state managed by Tauri.
+pub struct AppState {
+    pub mode: String,
+    pub config_path: PathBuf,
+    pub dict_path: PathBuf,
+    pub library_dir: PathBuf,
+    pub exe_dir: PathBuf,
+    pub window_prefs_path: PathBuf,
+    pub initial_tab: Option<String>,
+    pub ipc: Option<IpcClient>,
+    pub ack_waiter: Mutex<Option<mpsc::Sender<(bool, String)>>>,
+    pub inner: Mutex<InnerState>,
+}
+
+pub struct InnerState {
+    pub form: SettingsForm,
+    pub dicts: Vec<DictInfo>,
+    pub show_advanced: bool,
+    pub runtime_status: RuntimeStatusDto,
+    pub logs: String,
+    pub installed_fonts: Vec<String>,
+    pub ocr_languages: Vec<OcrLanguageDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub parent: Option<String>,
+    pub overridden_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DictRowDto {
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagedAddDto {
+    pub source: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrLanguageDto {
+    pub tag: String,
+    pub label: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginInfoDto {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub enabled: bool,
+    pub is_text_provider: bool,
+    pub meikiocr_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupWarningsDto {
+    pub no_dictionaries: bool,
+    pub ocr_language_unavailable: bool,
+    pub anki_unmapped: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsStateDto {
+    pub mode: String,
+    pub version: String,
+    pub repo_url: String,
+    pub initial_tab: Option<String>,
+    pub show_advanced: bool,
+    pub profile_id: String,
+    pub default_profile_id: String,
+    pub profiles: Vec<ProfileSummaryDto>,
+    pub cfg: ResolvedConfig,
+    pub binds: Vec<Bind>,
+    pub terms: Vec<DictRowDto>,
+    pub frequency: Vec<DictRowDto>,
+    pub pitch: Vec<DictRowDto>,
+    pub staged_adds: Vec<StagedAddDto>,
+    pub staged_removes: Vec<String>,
+    pub unreadable: Vec<String>,
+    pub library_empty: bool,
+    pub db_exists: bool,
+    pub stale_entries: Vec<String>,
+    pub drift_notice: Option<String>,
+    pub field_map: Vec<FieldMapping>,
+    pub field_sources: Vec<String>,
+    pub installed_fonts: Vec<String>,
+    pub ocr_languages: Vec<OcrLanguageDto>,
+    pub plugins: Vec<PluginInfoDto>,
+    pub runtime_status: RuntimeStatusDto,
+    pub logs: String,
+    pub setup_warnings: SetupWarningsDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DraftUpdateDto {
+    pub cfg: ResolvedConfig,
+    pub binds: Vec<Bind>,
+    pub terms: Vec<DictRowDto>,
+    pub frequency: Vec<DictRowDto>,
+    pub pitch: Vec<DictRowDto>,
+    pub field_map: Option<Vec<FieldMapping>>,
+    pub background_on_close: Option<bool>,
+    #[serde(default)]
+    pub screenshot_reset_targets: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplyResultDto {
+    pub state: SettingsStateDto,
+    pub status: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProfileActionDto {
+    CreateFull { name: String },
+    CreateDerived { name: String, parent: String },
+    Duplicate { name: String },
+    Rename { name: String },
+    Delete { id: String },
+    Select { id: String },
+    SetDefault { id: String },
+    ResetOverride { path: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnkiDetectDto {
+    pub reachable: bool,
+    pub message: String,
+    pub decks: Vec<String>,
+    pub models: Vec<String>,
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CssDocumentDto {
+    pub path: String,
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateCheckDto {
+    pub updated: bool,
+    pub restart_required: bool,
+    pub tag: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MeikiocrResultDto {
+    pub ok: bool,
+    pub message: String,
+    pub plugins: Vec<PluginInfoDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ProgressEvent {
+    busy: bool,
+    status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct MeikiocrProgressEvent {
+    installing: bool,
+    step: String,
+    succeeded: Option<bool>,
+}
+
+/// Enumerates installed font families via DirectWrite.
+pub fn enumerate_fonts() -> Vec<String> {
+    let mut names = BTreeSet::new();
+    // SAFETY: DWriteCreateFactory is a standard Win32 COM factory call.
+    let factory: Result<IDWriteFactory, _> = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) };
+    let Ok(factory) = factory else {
+        return Vec::new();
+    };
+    let mut collection = None;
+    // SAFETY: `collection` is a valid out-pointer.
+    if unsafe { factory.GetSystemFontCollection(&mut collection, false) }.is_err() {
+        return Vec::new();
+    }
+    let Some(collection) = collection else {
+        return Vec::new();
+    };
+    // SAFETY: COM method calls on valid DirectWrite interfaces.
+    unsafe {
+        let count = collection.GetFontFamilyCount();
+        for i in 0..count {
+            let Ok(family) = collection.GetFontFamily(i) else { continue };
+            let Ok(family_names) = family.GetFamilyNames() else { continue };
+            let Ok(len) = family_names.GetStringLength(0) else { continue };
+            let mut buf = vec![0u16; (len as usize) + 1];
+            if family_names.GetString(0, &mut buf).is_ok() {
+                let s = String::from_utf16_lossy(&buf[..len as usize]);
+                if !s.trim().is_empty() {
+                    names.insert(s);
+                }
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// Checks Windows OCR language pack availability.
+pub fn enumerate_ocr_languages() -> Vec<OcrLanguageDto> {
+    OCR_CANDIDATES
+        .iter()
+        .map(|&(tag, label)| {
+            let available = Language::CreateLanguage(&tag.into())
+                .and_then(|lang| OcrEngine::IsLanguageSupported(&lang))
+                .unwrap_or(false);
+            OcrLanguageDto {
+                tag: tag.to_string(),
+                label: label.to_string(),
+                available,
+            }
+        })
+        .collect()
+}
+
+/// Discovers plugins under `<exe_dir>/plugins`.
+pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto> {
+    let root = exe_dir.join("plugins");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let manifest_path = dir.join("plugin.toml");
+        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(table) = toml::from_str::<toml::Table>(&text) else {
+            continue;
+        };
+        let Some(name) = table.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let version = table
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0.0.0")
+            .to_string();
+        let description = table
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let is_text_provider = table
+            .get("roles")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| arr.iter().any(|r| r.as_str() == Some("text-provider")));
+        let meikiocr_ready = if name == "meikiocr" {
+            meikiocr::is_ready(&dir)
+        } else {
+            false
+        };
+        out.push(PluginInfoDto {
+            name: name.to_string(),
+            version,
+            description,
+            enabled: enabled.iter().any(|e| e == name),
+            is_text_provider,
+            meikiocr_ready,
+        });
+    }
+    out
+}
+
+/// Builds a `SettingsStateDto` snapshot from the current `AppState`.
+pub fn build_state_dto(state: &AppState, inner: &InnerState) -> SettingsStateDto {
+    let form = &inner.form;
+    let profiles: Vec<ProfileSummaryDto> = form
+        .catalog
+        .profiles
+        .iter()
+        .map(|p| match &p.data {
+            ProfileData::Full { .. } => ProfileSummaryDto {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                kind: "full".to_string(),
+                parent: None,
+                overridden_fields: Vec::new(),
+            },
+            ProfileData::Derived { parent, overrides } => ProfileSummaryDto {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                kind: "derived".to_string(),
+                parent: Some(parent.clone()),
+                overridden_fields: overrides.keys().cloned().collect(),
+            },
+        })
+        .collect();
+
+    let to_rows = |rows: &[DictRow]| -> Vec<DictRowDto> {
+        rows.iter()
+            .map(|r| DictRowDto { name: r.name.clone(), enabled: r.enabled })
+            .collect()
+    };
+    let staged_adds: Vec<StagedAddDto> = form
+        .staged_adds
+        .iter()
+        .map(|a| StagedAddDto {
+            source: a.source.to_string_lossy().into_owned(),
+            name: a.name.clone(),
+        })
+        .collect();
+
+    let db_exists = state.dict_path.is_file();
+    let stale_entries = settings::stale_order_entries(&form.catalog, &inner.dicts);
+    let sources = dictionary::load_sources(&state.dict_path);
+    let drift_notice = Library::load(&state.library_dir).ok().and_then(|lib| {
+        settings::drift_notice(sources.as_deref(), &lib, &state.library_dir, &state.dict_path)
+    });
+
+    let field_map = form
+        .field_map
+        .clone()
+        .unwrap_or_else(|| form.cfg.anki.field_map.clone());
+    let plugins = discover_plugins(&state.exe_dir, &form.cfg.plugins.enabled);
+
+    let no_dictionaries = (form.library_empty && form.staged_adds.is_empty())
+        || (!form.library_empty && form.terms.iter().all(|r| !r.enabled));
+    let ocr_language_unavailable = form.cfg.ocr.engine == "builtin"
+        && inner
+            .ocr_languages
+            .iter()
+            .find(|l| l.tag.eq_ignore_ascii_case(&form.cfg.ocr.language))
+            .is_some_and(|l| !l.available);
+    let anki_unmapped =
+        form.cfg.anki.enabled && !anki::field_map_routes_expression(&field_map);
+
+    SettingsStateDto {
+        mode: state.mode.clone(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        repo_url: REPO_URL.to_string(),
+        initial_tab: state.initial_tab.clone(),
+        show_advanced: inner.show_advanced,
+        profile_id: form.profile_id.clone(),
+        default_profile_id: form.catalog.default_profile.clone(),
+        profiles,
+        cfg: form.cfg.clone(),
+        binds: form.catalog.binds.clone(),
+        terms: to_rows(&form.terms),
+        frequency: to_rows(&form.frequency),
+        pitch: to_rows(&form.pitch),
+        staged_adds,
+        staged_removes: form.staged_removes.clone(),
+        unreadable: form.unreadable.clone(),
+        library_empty: form.library_empty,
+        db_exists,
+        stale_entries,
+        drift_notice,
+        field_map,
+        field_sources: FIELD_SOURCES.iter().map(|s| (*s).to_string()).collect(),
+        installed_fonts: inner.installed_fonts.clone(),
+        ocr_languages: inner.ocr_languages.clone(),
+        plugins,
+        runtime_status: inner.runtime_status.clone(),
+        logs: inner.logs.clone(),
+        setup_warnings: SetupWarningsDto {
+            no_dictionaries,
+            ocr_language_unavailable,
+            anki_unmapped,
+        },
+    }
+}
+
+/// Copies UI draft values into `SettingsForm`.
+fn sync_draft(form: &mut SettingsForm, draft: DraftUpdateDto) {
+    form.cfg = draft.cfg;
+    form.catalog.binds = draft.binds;
+    form.terms = draft
+        .terms
+        .into_iter()
+        .map(|r| DictRow { name: r.name, enabled: r.enabled })
+        .collect();
+    form.frequency = draft
+        .frequency
+        .into_iter()
+        .map(|r| DictRow { name: r.name, enabled: r.enabled })
+        .collect();
+    form.pitch = draft
+        .pitch
+        .into_iter()
+        .map(|r| DictRow { name: r.name, enabled: r.enabled })
+        .collect();
+    form.field_map = draft.field_map;
+    form.background_on_close = draft.background_on_close;
+    form.screenshot_reset_targets = draft.screenshot_reset_targets;
+}
+
+/// Validates Windows shortcut chords and returns non-blocking duplicate warnings.
+fn validate_windows_binds(binds: &[Bind]) -> Result<Vec<String>, String> {
+    let mut seen: HashMap<(u16, u8), usize> = HashMap::new();
+    let mut warnings = Vec::new();
+    for bind in binds {
+        let raw = bind.windows.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let Some((vk, mods)) = config::parse_hotkey(raw) else {
+            return Err(format!("Unsupported Windows shortcut '{raw}'."));
+        };
+        if vk == 0x1B {
+            return Err("Escape cannot be used in a Windows shortcut.".to_string());
+        }
+        if bind.enabled {
+            let count = seen.entry((vk, mods)).or_insert(0);
+            *count += 1;
+            if *count == 2 {
+                warnings.push(format!("Duplicate enabled shortcut: {raw}"));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_initial_state(state: State<'_, AppState>) -> Result<SettingsStateDto, String> {
+    let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    Ok(build_state_dto(&state, &inner))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reload_from_disk(state: State<'_, AppState>) -> Result<SettingsStateDto, String> {
+    let cfg = config::load_or_create(&state.config_path).map_err(|e| format!("{e:#}"))?;
+    let dicts = dictionary::load_dict_infos(&state.dict_path);
+    let mut form = settings::from_config(&cfg, &dicts);
+    if let Ok(lib) = Library::load(&state.library_dir) {
+        form = settings::with_library(form, &lib);
+    }
+    let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    let prev_profile = inner.form.profile_id.clone();
+    if form.catalog.profiles.iter().any(|p| p.id == prev_profile) {
+        let _ = form.select_profile(&prev_profile, &dicts);
+    }
+    inner.dicts = dicts;
+    inner.form = form;
+    Ok(build_state_dto(&state, &inner))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn apply_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    draft: DraftUpdateDto,
+) -> Result<ApplyResultDto, String> {
+    let mut warnings = validate_windows_binds(&draft.binds)?;
+
+    let (form_snapshot, had_staged) = {
+        let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        sync_draft(&mut inner.form, draft);
+        if let Some(rows) = inner.form.field_map.as_mut() {
+            for mapping in rows.iter_mut() {
+                mapping.source = mapping.source.trim().to_string();
+                mapping.anki_field = mapping.anki_field.trim().to_string();
+            }
+            rows.retain(|m| !m.source.is_empty() && !m.anki_field.is_empty());
+        }
+        let save_dir = inner.form.cfg.actions.screenshot.save_dir.trim();
+        inner.form.cfg.actions.screenshot.save_dir = if save_dir.is_empty() {
+            ResolvedConfig::default().actions.screenshot.save_dir
+        } else {
+            save_dir.to_string()
+        };
+        (inner.form.clone(), inner.form.has_staged())
+    };
+
+    let emit_progress = |busy: bool, status: &str| {
+        let _ = app.emit(
+            "settings://progress",
+            ProgressEvent { busy, status: status.to_string() },
+        );
+    };
+
+    let chibipop_exe = state.exe_dir.join("chibipop.exe");
+    let mut dict_reloaded = false;
+    let needs_initial_build = !state.dict_path.is_file()
+        && Library::load(&state.library_dir).is_ok_and(|lib| {
+            lib.entries
+                .iter()
+                .any(|e| e.roles.has(Role::Terms) && state.library_dir.join(&e.file).is_file())
+        });
+    if had_staged || needs_initial_build {
+        emit_progress(true, "Updating dictionary database...");
+        let res = dictionary::apply_staged_changes(
+            &form_snapshot,
+            &state.library_dir,
+            &state.dict_path,
+            &chibipop_exe,
+            |msg| emit_progress(true, msg),
+        );
+        if let Err(e) = res {
+            emit_progress(false, "");
+            return Err(format!("{e:#}"));
+        }
+        dict_reloaded = true;
+    }
+
+    let before = config::load_or_create(&state.config_path).map_err(|e| format!("{e:#}"))?;
+    let applied = settings::apply_to(&form_snapshot, &before);
+    if let Ok(resolved) = applied.config.resolved(Some(&applied.profile_id)) {
+        if let Some(notice) = settings::clamp_notice(&form_snapshot, &resolved) {
+            warnings.push(notice);
+        }
+    }
+    if let Ok(Some(warn)) = applied.config.hotkey_warning(Platform::Windows) {
+        warnings.push(warn);
+    }
+
+    applied
+        .config
+        .save(&state.config_path)
+        .map_err(|e| format!("writing config: {e:#}"))?;
+
+    if settings::dictionary_work(&before, &applied.config) == DictionaryWork::Reindex {
+        emit_progress(true, "Reindexing frequency ranks...");
+        if let Err(e) = dictionary::reindex_if_needed(&state.dict_path, &applied.config, |msg| {
+            emit_progress(true, msg);
+        }) {
+            emit_progress(false, "");
+            return Err(format!("{e:#}"));
+        }
+        dict_reloaded = true;
+    }
+
+    if let Some(ipc) = &state.ipc {
+        let msg = if dict_reloaded {
+            ClientToDaemon::ReloadDictionary
+        } else {
+            ClientToDaemon::ReloadConfig
+        };
+        let _ = ipc.send(&msg);
+    }
+
+    emit_progress(false, "");
+
+    let new_dicts = dictionary::load_dict_infos(&state.dict_path);
+    let dto = {
+        let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.dicts = new_dicts.clone();
+        if had_staged {
+            inner.form.clear_staged();
+        }
+        if let Ok(lib) = Library::load(&state.library_dir) {
+            inner.form = settings::with_library(inner.form.clone(), &lib);
+        }
+        inner
+            .form
+            .accept_applied(applied, &new_dicts)
+            .map_err(|e| format!("{e:#}"))?;
+        build_state_dto(&state, &inner)
+    };
+
+    let status = if state.mode == "live" {
+        "Applied."
+    } else {
+        "Saved."
+    }
+    .to_string();
+
+    Ok(ApplyResultDto { state: dto, status, warnings })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn profile_action(
+    state: State<'_, AppState>,
+    draft: DraftUpdateDto,
+    action: ProfileActionDto,
+) -> Result<SettingsStateDto, String> {
+    let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    sync_draft(&mut inner.form, draft);
+    let dicts = inner.dicts.clone();
+    match action {
+        ProfileActionDto::CreateFull { name } => {
+            inner
+                .form
+                .create_profile(name, None, &dicts)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::CreateDerived { name, parent } => {
+            inner
+                .form
+                .create_profile(name, Some(&parent), &dicts)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::Duplicate { name } => {
+            inner
+                .form
+                .duplicate_profile(name, &dicts)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::Rename { name } => {
+            inner
+                .form
+                .rename_profile(name)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::Delete { id } => {
+            inner
+                .form
+                .delete_profile(&id, &dicts)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::Select { id } => {
+            inner
+                .form
+                .select_profile(&id, &dicts)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::SetDefault { id } => {
+            inner
+                .form
+                .set_default_profile(&id)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        ProfileActionDto::ResetOverride { path } => {
+            inner
+                .form
+                .reset_profile_override(&path, &dicts)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+    }
+    Ok(build_state_dto(&state, &inner))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn pick_dictionary_archives(app: AppHandle) -> Result<Vec<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Yomitan dictionary archive", &["zip"])
+        .blocking_pick_files();
+    let Some(files) = picked else {
+        return Ok(Vec::new());
+    };
+    Ok(files
+        .into_iter()
+        .filter_map(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn dictionary_stage_add(
+    state: State<'_, AppState>,
+    draft: DraftUpdateDto,
+    paths: Vec<String>,
+) -> Result<SettingsStateDto, String> {
+    let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    sync_draft(&mut inner.form, draft);
+    for p in paths {
+        inner.form.stage_add(Path::new(&p));
+    }
+    Ok(build_state_dto(&state, &inner))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dictionary_stage_remove(
+    state: State<'_, AppState>,
+    draft: DraftUpdateDto,
+    name: String,
+) -> Result<SettingsStateDto, String> {
+    let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    sync_draft(&mut inner.form, draft);
+    inner.form.stage_remove(&name);
+    Ok(build_state_dto(&state, &inner))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn anki_test_and_refresh(url: String, model: String) -> Result<AnkiDetectDto, String> {
+    if !anki::check_connection(&url) {
+        return Ok(AnkiDetectDto {
+            reachable: false,
+            message: format!("Could not reach AnkiConnect at {url}."),
+            decks: Vec::new(),
+            models: Vec::new(),
+            fields: Vec::new(),
+        });
+    }
+    let decks = anki::deck_names(&url).unwrap_or_default();
+    let models = anki::model_names(&url).unwrap_or_default();
+    let target_model = if model.trim().is_empty() {
+        models.first().cloned().unwrap_or_default()
+    } else {
+        model
+    };
+    let fields = if target_model.is_empty() {
+        Vec::new()
+    } else {
+        anki::model_field_names(&url, &target_model).unwrap_or_default()
+    };
+    Ok(AnkiDetectDto {
+        reachable: true,
+        message: format!("Connected ({} decks, {} note types).", decks.len(), models.len()),
+        decks,
+        models,
+        fields,
+    })
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn anki_fetch_fields(url: String, model: String) -> Result<Vec<String>, String> {
+    if model.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    anki::model_field_names(&url, &model).map_err(|e| format!("{e:#}"))
+}
+
+fn popup_css_path() -> PathBuf {
+    chibipop::paths::beside_exe("popup.css")
+}
+
+fn default_popup_css(theme: &str) -> String {
+    if theme.eq_ignore_ascii_case("light") {
+        css::to_css(&Theme::light())
+    } else {
+        css::to_css(&Theme::dark())
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn load_popup_css() -> Result<CssDocumentDto, String> {
+    let path = popup_css_path();
+    let content = std::fs::read_to_string(&path).unwrap_or_else(|_| default_popup_css("dark"));
+    Ok(CssDocumentDto {
+        path: path.to_string_lossy().into_owned(),
+        content,
+        status: "Loaded popup.css.".to_string(),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_popup_css(state: State<'_, AppState>, content: String) -> Result<CssDocumentDto, String> {
+    let path = popup_css_path();
+    std::fs::write(&path, &content).map_err(|e| format!("writing popup.css: {e}"))?;
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+    Ok(CssDocumentDto {
+        path: path.to_string_lossy().into_owned(),
+        content,
+        status: "Saved popup.css.".to_string(),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reset_popup_css(state: State<'_, AppState>, theme: String) -> Result<CssDocumentDto, String> {
+    let path = popup_css_path();
+    let content = default_popup_css(&theme);
+    std::fs::write(&path, &content).map_err(|e| format!("writing popup.css: {e}"))?;
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+    Ok(CssDocumentDto {
+        path: path.to_string_lossy().into_owned(),
+        content,
+        status: format!("Reset popup.css to {theme} theme."),
+    })
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn check_for_updates() -> Result<UpdateCheckDto, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    match update::check(current) {
+        Ok(None) => Ok(UpdateCheckDto {
+            updated: false,
+            restart_required: false,
+            tag: None,
+            message: format!("Up to date (v{current})."),
+        }),
+        Ok(Some(release)) => {
+            update::download_and_replace(&release).map_err(|e| format!("{e:#}"))?;
+            Ok(UpdateCheckDto {
+                updated: true,
+                restart_required: true,
+                tag: Some(release.tag.clone()),
+                message: format!("Updated to {}. Restart to apply.", release.tag),
+            })
+        }
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn restart_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::RestartApp);
+    } else if let Ok(exe) = std::env::current_exe() {
+        let target = exe
+            .parent()
+            .map(|p| p.join("chibipop.exe"))
+            .filter(|p| p.is_file())
+            .unwrap_or(exe);
+        let _ = std::process::Command::new(target)
+            .arg("settings")
+            .arg("--config")
+            .arg(&state.config_path)
+            .arg("--dict")
+            .arg(&state.dict_path)
+            .spawn();
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn install_meikiocr(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MeikiocrResultDto, String> {
+    let plugin_dir = state.exe_dir.join("plugins").join("meikiocr");
+    let emit_step = |installing: bool, step: &str, succeeded: Option<bool>| {
+        let _ = app.emit(
+            "settings://meikiocr-progress",
+            MeikiocrProgressEvent { installing, step: step.to_string(), succeeded },
+        );
+    };
+
+    emit_step(true, "Starting meikiocr installation...", None);
+    let res = meikiocr::install(&plugin_dir, |step| emit_step(true, step, None));
+    let enabled = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.plugins.enabled.clone()
+    };
+    let plugins = discover_plugins(&state.exe_dir, &enabled);
+
+    match res {
+        Ok(()) => {
+            emit_step(false, "meikiocr installed.", Some(true));
+            Ok(MeikiocrResultDto {
+                ok: true,
+                message: "meikiocr installed and ready.".to_string(),
+                plugins,
+            })
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            emit_step(false, &msg, Some(false));
+            Ok(MeikiocrResultDto { ok: false, message: msg, plugins })
+        }
+    }
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn clear_lookup_cache(state: State<'_, AppState>) -> Result<String, String> {
+    if let Some(ipc) = &state.ipc {
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut waiter = state
+                .ack_waiter
+                .lock()
+                .map_err(|_| "ack waiter lock poisoned".to_string())?;
+            *waiter = Some(tx);
+        }
+        if let Err(e) = ipc.send(&ClientToDaemon::ClearLookupCache) {
+            if let Ok(mut waiter) = state.ack_waiter.lock() {
+                *waiter = None;
+            }
+            return Err(format!("{e:#}"));
+        }
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok((true, msg)) => Ok(msg),
+            Ok((false, msg)) => Err(msg),
+            Err(_) => {
+                if let Ok(mut waiter) = state.ack_waiter.lock() {
+                    *waiter = None;
+                }
+                Err("Timed out waiting for lookup cache clear.".to_string())
+            }
+        }
+    } else {
+        Ok("Lookup cache is only active in live mode.".to_string())
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_search(
+    state: State<'_, AppState>,
+    mode: String,
+    profile_id: String,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::OpenSearch { mode, profile_id })
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn search_dictionary(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<SearchResultDto, String> {
+    let cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.clone()
+    };
+    search::search_dictionary(&state.dict_path, &cfg, query)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn search_sentence(
+    state: State<'_, AppState>,
+    text: String,
+    token_index: Option<usize>,
+) -> Result<SentenceSearchDto, String> {
+    let cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.clone()
+    };
+    search::search_sentence(&state.dict_path, &cfg, text, token_index)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_show_advanced(state: State<'_, AppState>, show_advanced: bool) -> Result<(), String> {
+    {
+        let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.show_advanced = show_advanced;
+    }
+    let mut prefs = WindowPrefs::load(&state.window_prefs_path);
+    prefs.show_advanced = show_advanced;
+    prefs.save(&state.window_prefs_path);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::QuitApp);
+    }
+    app.exit(0);
+    Ok(())
+}

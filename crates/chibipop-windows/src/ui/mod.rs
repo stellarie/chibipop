@@ -1,7 +1,6 @@
 //! The popup and its content: Win32 windows and Direct2D/DirectWrite paint output.
 
 pub mod anki_editor;
-pub mod audit;
 pub mod console;
 pub mod editor;
 pub mod media;
@@ -9,8 +8,6 @@ pub mod log_window;
 pub mod overlay;
 pub mod placement;
 pub mod render;
-pub(super) mod settings_layout;
-pub mod settings_window;
 pub mod search_window;
 mod search_popup;
 pub mod static_overlay;

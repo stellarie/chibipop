@@ -219,6 +219,11 @@ jpeg-encoder = "0.7.1"
 # within one level on 198 of 201. The residue is named in the decoder
 # comments and lands on the `alt` ladder, not on a crash.
 avif-rust = "0.0.6"
+# Windows settings window (Tauri v2).
+tauri = "2"
+tauri-build = "2"
+tauri-plugin-dialog = "2"
+windows = "0.62.2"
 
 [package]
 name = "chibipop"

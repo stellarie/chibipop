@@ -46,6 +46,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: 'pnpm'
+          cache-dependency-path: crates/chibipop-windows/ui/pnpm-lock.yaml
+
+      - name: Build Windows settings UI
+        shell: bash
+        run: |
+          pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile
+          pnpm --dir crates/chibipop-windows/ui build
+
       # Runs three times on purpose. Cargo runs tests in parallel threads of
       # one process, and the wheel accumulator's process-global statics
       # produced an intermittent red once that a single run missed

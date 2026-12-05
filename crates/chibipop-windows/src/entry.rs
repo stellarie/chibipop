@@ -90,9 +90,20 @@ enum Command {
         dict: Option<PathBuf>,
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Write the tree as JSON.
+    },
+    /// Run the embedded Tauri settings window.
+    #[command(hide = true)]
+    SettingsUi {
         #[arg(long)]
-        audit: bool,
+        config: Option<PathBuf>,
+        #[arg(long)]
+        dict: Option<PathBuf>,
+        #[arg(long, default_value = "standalone")]
+        mode: String,
+        #[arg(long)]
+        ipc_pipe: Option<String>,
+        #[arg(long)]
+        tab: Option<String>,
     },
     /// Print lookups on hover.
     Watch {
@@ -174,7 +185,7 @@ pub fn run() -> Result<()> {
         rules: None,
         config: None,
     });
-    let _log_capture = if matches!(&command, Command::Run { .. } | Command::Settings { audit: false, .. }) {
+    let _log_capture = if matches!(&command, Command::Run { .. }) {
         match chibipop_windows::diagnostics::start_capture() {
             Ok(capture) => {
                 eprintln!("chibipop: live diagnostics enabled");
@@ -498,25 +509,27 @@ pub fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Settings { dict, config, audit } => {
+        Command::Settings { dict, config } => {
             let dict = dict_path(dict);
             let config_path = config.unwrap_or_else(default_config_path);
-            let cfg = chibipop::config::load_or_create(&config_path)
+            let _cfg = chibipop::config::load_or_create(&config_path)
                 .with_context(|| format!("loading config from {}", config_path.display()))?;
-            // The database path supplies only the Dictionary names.
-            // A rebuild replaces the file at the same path.
-            let dicts = {
-                let dictionary = SqliteDictionary::open(&dict).with_context(|| {
-                    format!("opening {} - rebuild it in the settings window",
-                            dict.display())
-                })?;
-                dictionary.dicts().context("reading dictionary identities")?
-            };
-            if audit {
-                chibipop_windows::text::capture::init_dpi_awareness()?;
-                return chibipop_windows::ui::audit::run(&cfg, &dicts);
-            }
-            chibipop_windows::app::settings_only(cfg, &dicts, &config_path, &dict)
+            chibipop_windows::settings_ui::run(chibipop_windows::settings_ui::SettingsUiArgs {
+                config: Some(config_path),
+                dict: Some(dict),
+                mode: "standalone".to_string(),
+                ipc_pipe: None,
+                tab: None,
+            })
+        }
+        Command::SettingsUi { config, dict, mode, ipc_pipe, tab } => {
+            chibipop_windows::settings_ui::run(chibipop_windows::settings_ui::SettingsUiArgs {
+                config,
+                dict,
+                mode,
+                ipc_pipe,
+                tab,
+            })
         }
         Command::Run { dict, rules, config } => {
             let dict = dict_path(dict);
