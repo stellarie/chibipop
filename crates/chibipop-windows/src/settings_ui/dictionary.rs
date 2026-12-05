@@ -111,6 +111,27 @@ fn remove_db_files(db_path: &Path) {
     }
 }
 
+/// Clears all entries in `lib_dir` and removes DB files.
+pub(crate) fn wipe_library_and_db(lib_dir: &Path, db_path: &Path) -> Result<()> {
+    if lib_dir.is_dir() {
+        for entry in std::fs::read_dir(lib_dir)
+            .with_context(|| format!("reading {}", lib_dir.display()))?
+        {
+            let entry = entry.with_context(|| format!("reading {}", lib_dir.display()))?;
+            let path = entry.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+                    .with_context(|| format!("removing {}", path.display()))?;
+            } else {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("removing {}", path.display()))?;
+            }
+        }
+    }
+    remove_db_files(db_path);
+    Ok(())
+}
+
 /// Applies staged dictionary additions and removals to the library and database.
 pub fn apply_staged_changes<F>(
     form: &SettingsForm,

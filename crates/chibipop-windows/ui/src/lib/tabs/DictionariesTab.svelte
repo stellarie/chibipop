@@ -13,6 +13,7 @@
     driftNotice: string | null;
     busy: boolean;
     repairing?: boolean;
+    hardResetting?: boolean;
     progressStatus: string;
     onTermsChange: (next: DictionaryItemDto[]) => void;
     onFrequencyChange: (next: DictionaryItemDto[]) => void;
@@ -21,6 +22,7 @@
     onAddDictionaries: () => void;
     onRemoveDictionary: (name: string) => void;
     onRepairDictionaries?: () => void;
+    onHardResetDictionaries?: () => void;
   }
 
   let {
@@ -35,6 +37,7 @@
     driftNotice,
     busy,
     repairing = false,
+    hardResetting = false,
     progressStatus,
     onTermsChange,
     onFrequencyChange,
@@ -43,7 +46,10 @@
     onAddDictionaries,
     onRemoveDictionary,
     onRepairDictionaries,
+    onHardResetDictionaries,
   }: Props = $props();
+
+  let confirmHardResetOpen = $state(false);
 
   function moveItem(
     list: DictionaryItemDto[],
@@ -298,3 +304,79 @@
     </tbody>
   </table>
 </section>
+
+<section class="section-card" style="border-color: var(--danger, #d9534f);">
+  <div class="section-header" style="margin-bottom:0;">
+    <div class="section-header-text">
+      <h2 class="section-title" style="color: var(--danger, #d9534f);">Danger Zone</h2>
+      <p class="section-subtitle">
+        Permanently wipe all installed dictionary archives, the SQLite database, and dictionary config entries.
+      </p>
+    </div>
+    <div class="section-actions">
+      <button
+        type="button"
+        class="danger"
+        disabled={busy || hardResetting}
+        onclick={() => (confirmHardResetOpen = true)}
+      >
+        {hardResetting ? 'Resetting...' : 'Hard Reset Dictionaries'}
+      </button>
+    </div>
+  </div>
+</section>
+
+{#if confirmHardResetOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="modal-backdrop"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !hardResetting) confirmHardResetOpen = false;
+    }}
+  >
+    <div
+      class="modal-card"
+      style="max-width:460px;"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="hard-reset-modal-title"
+    >
+      <div class="modal-header">
+        <h3 id="hard-reset-modal-title" style="margin:0;color:var(--danger, #d9534f);">
+          Hard Reset Dictionaries
+        </h3>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;line-height:1.5;">
+          This action cannot be undone. It will permanently:
+        </p>
+        <ul style="margin:0;padding-left:20px;line-height:1.5;">
+          <li>Delete all <code>.zip</code> archives in <code>library/</code></li>
+          <li>Delete <code>chibipop.sqlite</code></li>
+          <li>Clear all dictionary entries from <code>chibipop.toml</code></li>
+        </ul>
+      </div>
+      <div class="modal-footer" style="justify-content:flex-end;">
+        <button
+          type="button"
+          disabled={hardResetting}
+          onclick={() => (confirmHardResetOpen = false)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="danger"
+          disabled={hardResetting}
+          onclick={() => {
+            confirmHardResetOpen = false;
+            onHardResetDictionaries?.();
+          }}
+        >
+          Hard Reset
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

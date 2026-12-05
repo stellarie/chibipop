@@ -70,6 +70,10 @@ export async function repairDictionaryDb(): Promise<SettingsStateDto> {
   return invoke<SettingsStateDto>('repair_dictionary_db');
 }
 
+export function hardResetDictionaries(): Promise<SettingsStateDto> {
+  return invoke<SettingsStateDto>('hard_reset_dictionaries');
+}
+
 export function ankiTestAndRefresh(url: string, model: string): Promise<AnkiDetectDto> {
   return invoke<AnkiDetectDto>('anki_test_and_refresh', { url, model });
 }

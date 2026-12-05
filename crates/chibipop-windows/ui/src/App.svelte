@@ -8,6 +8,7 @@
     dictionaryStageAdd,
     dictionaryStageRemove,
     getInitialState,
+    hardResetDictionaries,
     installMeikiocr,
     loadPopupAssets,
     onExternalConfigUpdated,
@@ -70,6 +71,7 @@
   let dirty = $state(false);
   let busy = $state(false);
   let repairingDicts = $state(false);
+  let hardResetting = $state(false);
   let progressStatus = $state('');
   let statusText = $state('');
   let statusIsError = $state(false);
@@ -478,6 +480,25 @@
     }
   }
 
+  async function handleHardResetDictionaries() {
+    if (!state || hardResetting) return;
+    hardResetting = true;
+    busy = true;
+    setStatus('Hard resetting dictionaries...', false);
+    try {
+      const next = await hardResetDictionaries();
+      applyState(next, true);
+      dirty = false;
+      setStatus('Dictionaries hard reset. Library, database, and config cleared.', false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      hardResetting = false;
+      busy = false;
+      progressStatus = '';
+    }
+  }
+
   function handleTogglePlugin(name: string, enabled: boolean) {
     if (!state) return;
     const set = new Set(state.cfg.plugins.enabled);
@@ -813,6 +834,7 @@
                 driftNotice={state.drift_notice}
                 {busy}
                 repairing={repairingDicts}
+                {hardResetting}
                 {progressStatus}
                 onTermsChange={(next: DictionaryItemDto[]) => {
                   if (state) {
@@ -841,6 +863,7 @@
                 onAddDictionaries={handleAddDictionaries}
                 onRemoveDictionary={handleRemoveDictionary}
                 onRepairDictionaries={handleRepairDictionaries}
+                onHardResetDictionaries={handleHardResetDictionaries}
               />
             {:else if activeTab === 'text-recognition'}
               <OcrTab

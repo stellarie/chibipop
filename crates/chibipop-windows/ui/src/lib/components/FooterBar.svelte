@@ -66,11 +66,9 @@
   </div>
 
   <div class="footer-right">
-    {#if mode === 'live'}
-      <button type="button" class="danger" disabled={busy} onclick={onQuit}>
-        Quit
-      </button>
-    {/if}
+    <button type="button" class="danger" disabled={busy} onclick={onQuit}>
+      Quit
+    </button>
     <button
       type="button"
       class="primary"

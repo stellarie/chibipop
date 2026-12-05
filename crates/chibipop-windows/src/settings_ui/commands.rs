@@ -922,6 +922,86 @@ pub fn repair_dictionary_db(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+pub fn hard_reset_dictionaries(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SettingsStateDto, String> {
+    let emit_progress = |busy: bool, status: &str| {
+        let _ = app.emit(
+            "settings://progress",
+            ProgressEvent { busy, status: status.to_string() },
+        );
+    };
+
+    emit_progress(true, "Resetting dictionaries...");
+    if let Err(e) = release_daemon_dictionary(&state) {
+        emit_progress(false, "");
+        return Err(e);
+    }
+
+    if let Err(e) = dictionary::wipe_library_and_db(&state.library_dir, &state.dict_path) {
+        if let Some(ipc) = &state.ipc {
+            let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        }
+        emit_progress(false, "");
+        return Err(format!("{e:#}"));
+    }
+
+    let mut cfg = config::load_or_create(&state.config_path).map_err(|e| {
+        emit_progress(false, "");
+        format!("{e:#}")
+    })?;
+    cfg.dictionaries.frequency.clear();
+    cfg.dictionaries.frequency_disabled.clear();
+    for profile in &mut cfg.profiles {
+        match &mut profile.data {
+            ProfileData::Full { settings } => {
+                settings.dictionaries.terms.enabled.clear();
+                settings.dictionaries.terms.disabled.clear();
+                settings.dictionaries.pitch.enabled.clear();
+                settings.dictionaries.pitch.disabled.clear();
+                settings.dictionaries.per_language.clear();
+            }
+            ProfileData::Derived { overrides, .. } => {
+                overrides.retain(|k, _| !k.starts_with("dictionaries."));
+            }
+        }
+    }
+    cfg.save(&state.config_path).map_err(|e| {
+        emit_progress(false, "");
+        format!("{e:#}")
+    })?;
+
+    let dicts = Vec::new();
+    let mut form = settings::from_config(&cfg, &dicts);
+    if let Ok(lib) = Library::load(&state.library_dir) {
+        form = settings::with_library(form, &lib);
+    }
+
+    let dto = {
+        let mut inner = state.inner.lock().map_err(|_| {
+            emit_progress(false, "");
+            "state lock poisoned".to_string()
+        })?;
+        let prev_profile = inner.form.profile_id.clone();
+        if form.catalog.profiles.iter().any(|p| p.id == prev_profile) {
+            let _ = form.select_profile(&prev_profile, &dicts);
+        }
+        inner.dicts = dicts;
+        inner.form = form;
+        build_state_dto(&state, &inner)
+    };
+
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+
+    emit_progress(false, "All dictionaries reset.");
+    Ok(dto)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 pub fn anki_test_and_refresh(url: String, model: String) -> Result<AnkiDetectDto, String> {
     if !anki::check_connection(&url) {
         return Ok(AnkiDetectDto {
