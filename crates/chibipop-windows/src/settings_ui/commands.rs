@@ -1,8 +1,11 @@
 //! Tauri commands, state, and DTOs for the Windows settings window.
 
 use super::dictionary;
-use super::ipc::{ClientToDaemon, IpcClient};
+use super::ipc::{
+    ClientToDaemon, IpcClient, PhysRectDto, PopupAssetsDto, PopupShowPayload,
+};
 use super::meikiocr;
+use super::popup;
 use super::search::{self, SearchResultDto, SentenceSearchDto};
 use chibipop::anki;
 use chibipop::config::{self, Bind, FieldMapping, Platform, ProfileData, ResolvedConfig};
@@ -17,7 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use windows::Globalization::Language;
 use windows::Media::Ocr::OcrEngine;
@@ -117,6 +120,9 @@ pub struct InnerState {
     pub logs: String,
     pub installed_fonts: Vec<String>,
     pub ocr_languages: Vec<OcrLanguageDto>,
+    pub pending_sentence: Option<String>,
+    pub popup_show: Option<PopupShowPayload>,
+    pub popup_visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +200,8 @@ pub struct SettingsStateDto {
     pub runtime_status: RuntimeStatusDto,
     pub logs: String,
     pub setup_warnings: SetupWarningsDto,
+    #[serde(default)]
+    pub pending_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -423,7 +431,7 @@ pub fn build_state_dto(state: &AppState, inner: &InnerState) -> SettingsStateDto
     let stale_entries = settings::stale_order_entries(&form.catalog, &inner.dicts);
     let sources = dictionary::load_sources(&state.dict_path);
     let drift_notice = Library::load(&state.library_dir).ok().and_then(|lib| {
-        settings::drift_notice(sources.as_deref(), &lib, &state.library_dir, &state.dict_path)
+        dictionary::clean_drift_notice(sources.as_deref(), &lib)
     });
 
     let field_map = form
@@ -476,6 +484,7 @@ pub fn build_state_dto(state: &AppState, inner: &InnerState) -> SettingsStateDto
             ocr_language_unavailable,
             anki_unmapped,
         },
+        pending_sentence: inner.pending_sentence.clone(),
     }
 }
 
@@ -553,6 +562,37 @@ pub fn reload_from_disk(state: State<'_, AppState>) -> Result<SettingsStateDto, 
     Ok(build_state_dto(&state, &inner))
 }
 
+/// Asks the live daemon to drop its SQLite handle before replacing the database file.
+fn release_daemon_dictionary(state: &AppState) -> Result<(), String> {
+    let Some(ipc) = &state.ipc else {
+        return Ok(());
+    };
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut waiter = state
+            .ack_waiter
+            .lock()
+            .map_err(|_| "ack waiter lock poisoned".to_string())?;
+        *waiter = Some(tx);
+    }
+    if let Err(e) = ipc.send(&ClientToDaemon::ReleaseDictionary) {
+        if let Ok(mut waiter) = state.ack_waiter.lock() {
+            *waiter = None;
+        }
+        return Err(format!("{e:#}"));
+    }
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok((true, _)) => Ok(()),
+        Ok((false, msg)) => Err(msg),
+        Err(_) => {
+            if let Ok(mut waiter) = state.ack_waiter.lock() {
+                *waiter = None;
+            }
+            Err("Timed out waiting for daemon to release dictionary database.".to_string())
+        }
+    }
+}
+
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn apply_settings(
     app: AppHandle,
@@ -561,7 +601,7 @@ pub fn apply_settings(
 ) -> Result<ApplyResultDto, String> {
     let mut warnings = validate_windows_binds(&draft.binds)?;
 
-    let (form_snapshot, had_staged) = {
+    let (mut form_snapshot, had_staged) = {
         let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
         sync_draft(&mut inner.form, draft);
         if let Some(rows) = inner.form.field_map.as_mut() {
@@ -589,13 +629,18 @@ pub fn apply_settings(
 
     let chibipop_exe = state.exe_dir.join("chibipop.exe");
     let mut dict_reloaded = false;
-    let needs_initial_build = !state.dict_path.is_file()
-        && Library::load(&state.library_dir).is_ok_and(|lib| {
-            lib.entries
-                .iter()
-                .any(|e| e.roles.has(Role::Terms) && state.library_dir.join(&e.file).is_file())
-        });
+    let lib_opt = Library::load(&state.library_dir).ok();
+    let has_readable_terms = lib_opt.as_ref().is_some_and(|lib| {
+        lib.entries
+            .iter()
+            .any(|e| e.roles.has(Role::Terms) && state.library_dir.join(&e.file).is_file())
+    });
+    let needs_initial_build = !state.dict_path.is_file() && has_readable_terms;
     if had_staged || needs_initial_build {
+        let needs_release = !state.dict_path.is_file() || !dictionary::is_wal(&state.dict_path);
+        if needs_release {
+            release_daemon_dictionary(&state)?;
+        }
         emit_progress(true, "Updating dictionary database...");
         let res = dictionary::apply_staged_changes(
             &form_snapshot,
@@ -605,11 +650,43 @@ pub fn apply_settings(
             |msg| emit_progress(true, msg),
         );
         if let Err(e) = res {
+            if needs_release {
+                if let Some(ipc) = &state.ipc {
+                    let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+                }
+            }
             emit_progress(false, "");
             return Err(format!("{e:#}"));
         }
         dict_reloaded = true;
+    } else if has_readable_terms {
+        let sources = dictionary::load_sources(&state.dict_path);
+        let has_drift = lib_opt.as_ref().is_some_and(|lib| {
+            let drift = dictionary::detect_drift(sources.as_deref(), lib);
+            !drift.unbuilt.is_empty() || !drift.orphaned.is_empty()
+        });
+        if has_drift {
+            release_daemon_dictionary(&state)?;
+            emit_progress(true, "Repairing dictionary database...");
+            let mut on_progress = |msg: &str| emit_progress(true, msg);
+            if let Err(e) = dictionary::rebuild_full(
+                &chibipop_exe,
+                &state.library_dir,
+                &state.dict_path,
+                &mut on_progress,
+            ) {
+                if let Some(ipc) = &state.ipc {
+                    let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+                }
+                emit_progress(false, "");
+                return Err(format!("{e:#}"));
+            }
+            dict_reloaded = true;
+        }
     }
+
+    let new_dicts = dictionary::load_dict_infos(&state.dict_path);
+    form_snapshot.set_dicts(new_dicts.clone());
 
     let before = config::load_or_create(&state.config_path).map_err(|e| format!("{e:#}"))?;
     let applied = settings::apply_to(&form_snapshot, &before);
@@ -649,20 +726,19 @@ pub fn apply_settings(
 
     emit_progress(false, "");
 
-    let new_dicts = dictionary::load_dict_infos(&state.dict_path);
     let dto = {
         let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
         inner.dicts = new_dicts.clone();
         if had_staged {
             inner.form.clear_staged();
         }
-        if let Ok(lib) = Library::load(&state.library_dir) {
-            inner.form = settings::with_library(inner.form.clone(), &lib);
-        }
         inner
             .form
             .accept_applied(applied, &new_dicts)
             .map_err(|e| format!("{e:#}"))?;
+        if let Ok(lib) = Library::load(&state.library_dir) {
+            inner.form = settings::with_library(inner.form.clone(), &lib);
+        }
         build_state_dto(&state, &inner)
     };
 
@@ -782,6 +858,150 @@ pub fn dictionary_stage_remove(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+pub fn repair_dictionary_db(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SettingsStateDto, String> {
+    let emit_progress = |busy: bool, status: &str| {
+        let _ = app.emit(
+            "settings://progress",
+            ProgressEvent { busy, status: status.to_string() },
+        );
+    };
+
+    emit_progress(true, "Repairing dictionary database...");
+    if let Err(e) = release_daemon_dictionary(&state) {
+        emit_progress(false, "");
+        return Err(e);
+    }
+    let chibipop_exe = state.exe_dir.join("chibipop.exe");
+    let mut on_progress = |msg: &str| emit_progress(true, msg);
+    if let Err(e) = dictionary::rebuild_full(
+        &chibipop_exe,
+        &state.library_dir,
+        &state.dict_path,
+        &mut on_progress,
+    ) {
+        if let Some(ipc) = &state.ipc {
+            let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        }
+        emit_progress(false, "");
+        return Err(format!("{e:#}"));
+    }
+
+    let cfg = config::load_or_create(&state.config_path).map_err(|e| {
+        emit_progress(false, "");
+        format!("{e:#}")
+    })?;
+    let dicts = dictionary::load_dict_infos(&state.dict_path);
+    let mut form = settings::from_config(&cfg, &dicts);
+    if let Ok(lib) = Library::load(&state.library_dir) {
+        form = settings::with_library(form, &lib);
+    }
+
+    let dto = {
+        let mut inner = state.inner.lock().map_err(|_| {
+            emit_progress(false, "");
+            "state lock poisoned".to_string()
+        })?;
+        let prev_profile = inner.form.profile_id.clone();
+        if form.catalog.profiles.iter().any(|p| p.id == prev_profile) {
+            let _ = form.select_profile(&prev_profile, &dicts);
+        }
+        inner.dicts = dicts;
+        inner.form = form;
+        build_state_dto(&state, &inner)
+    };
+
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+    }
+
+    emit_progress(false, "Dictionary database repaired and synced.");
+    Ok(dto)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn hard_reset_dictionaries(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SettingsStateDto, String> {
+    let emit_progress = |busy: bool, status: &str| {
+        let _ = app.emit(
+            "settings://progress",
+            ProgressEvent { busy, status: status.to_string() },
+        );
+    };
+
+    emit_progress(true, "Resetting dictionaries...");
+    if let Err(e) = release_daemon_dictionary(&state) {
+        emit_progress(false, "");
+        return Err(e);
+    }
+
+    if let Err(e) = dictionary::wipe_library_and_db(&state.library_dir, &state.dict_path) {
+        if let Some(ipc) = &state.ipc {
+            let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        }
+        emit_progress(false, "");
+        return Err(format!("{e:#}"));
+    }
+
+    let mut cfg = config::load_or_create(&state.config_path).map_err(|e| {
+        emit_progress(false, "");
+        format!("{e:#}")
+    })?;
+    cfg.dictionaries.frequency.clear();
+    cfg.dictionaries.frequency_disabled.clear();
+    for profile in &mut cfg.profiles {
+        match &mut profile.data {
+            ProfileData::Full { settings } => {
+                settings.dictionaries.terms.enabled.clear();
+                settings.dictionaries.terms.disabled.clear();
+                settings.dictionaries.pitch.enabled.clear();
+                settings.dictionaries.pitch.disabled.clear();
+                settings.dictionaries.per_language.clear();
+            }
+            ProfileData::Derived { overrides, .. } => {
+                overrides.retain(|k, _| !k.starts_with("dictionaries."));
+            }
+        }
+    }
+    cfg.save(&state.config_path).map_err(|e| {
+        emit_progress(false, "");
+        format!("{e:#}")
+    })?;
+
+    let dicts = Vec::new();
+    let mut form = settings::from_config(&cfg, &dicts);
+    if let Ok(lib) = Library::load(&state.library_dir) {
+        form = settings::with_library(form, &lib);
+    }
+
+    let dto = {
+        let mut inner = state.inner.lock().map_err(|_| {
+            emit_progress(false, "");
+            "state lock poisoned".to_string()
+        })?;
+        let prev_profile = inner.form.profile_id.clone();
+        if form.catalog.profiles.iter().any(|p| p.id == prev_profile) {
+            let _ = form.select_profile(&prev_profile, &dicts);
+        }
+        inner.dicts = dicts;
+        inner.form = form;
+        build_state_dto(&state, &inner)
+    };
+
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+
+    emit_progress(false, "All dictionaries reset.");
+    Ok(dto)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 pub fn anki_test_and_refresh(url: String, model: String) -> Result<AnkiDetectDto, String> {
     if !anki::check_connection(&url) {
         return Ok(AnkiDetectDto {
@@ -825,11 +1045,62 @@ fn popup_css_path() -> PathBuf {
     chibipop::paths::beside_exe("popup.css")
 }
 
+fn popup_html_path() -> PathBuf {
+    chibipop::paths::beside_exe("popup.html")
+}
+
+fn popup_js_path() -> PathBuf {
+    chibipop::paths::beside_exe("popup.js")
+}
+
 fn default_popup_css(theme: &str) -> String {
-    if theme.eq_ignore_ascii_case("light") {
+    if let Some(preset) = chibipop::ui::theme::preset_theme_css(theme) {
+        preset.to_string()
+    } else if theme.eq_ignore_ascii_case("light") {
         css::to_css(&Theme::light())
     } else {
         css::to_css(&Theme::dark())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PopupInitialStateDto {
+    pub show: Option<PopupShowPayload>,
+    pub assets: PopupAssetsDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopupPlacedRequest {
+    pub anchor: PhysRectDto,
+    pub monitor: PhysRectDto,
+    pub avoid_anchor: bool,
+    pub w: i32,
+    pub view_h: i32,
+    pub content_h: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PopupAssetsEvent {
+    css: String,
+    html: String,
+    js: String,
+}
+
+fn read_popup_assets(status: &str) -> PopupAssetsDto {
+    let css_path = popup_css_path();
+    let html_path = popup_html_path();
+    let js_path = popup_js_path();
+    let css = std::fs::read_to_string(&css_path).unwrap_or_else(|_| default_popup_css("dark"));
+    let html = std::fs::read_to_string(&html_path).unwrap_or_default();
+    let js = std::fs::read_to_string(&js_path).unwrap_or_default();
+    PopupAssetsDto {
+        css_path: css_path.to_string_lossy().into_owned(),
+        html_path: html_path.to_string_lossy().into_owned(),
+        js_path: js_path.to_string_lossy().into_owned(),
+        css,
+        html,
+        js,
+        status: status.to_string(),
     }
 }
 
@@ -845,9 +1116,14 @@ pub fn load_popup_css() -> Result<CssDocumentDto, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn save_popup_css(state: State<'_, AppState>, content: String) -> Result<CssDocumentDto, String> {
+pub fn save_popup_css(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<CssDocumentDto, String> {
     let path = popup_css_path();
     std::fs::write(&path, &content).map_err(|e| format!("writing popup.css: {e}"))?;
+    let _ = app.emit("popup://css-updated", content.clone());
     if let Some(ipc) = &state.ipc {
         let _ = ipc.send(&ClientToDaemon::ReloadConfig);
     }
@@ -859,10 +1135,15 @@ pub fn save_popup_css(state: State<'_, AppState>, content: String) -> Result<Css
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn reset_popup_css(state: State<'_, AppState>, theme: String) -> Result<CssDocumentDto, String> {
+pub fn reset_popup_css(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: String,
+) -> Result<CssDocumentDto, String> {
     let path = popup_css_path();
     let content = default_popup_css(&theme);
     std::fs::write(&path, &content).map_err(|e| format!("writing popup.css: {e}"))?;
+    let _ = app.emit("popup://css-updated", content.clone());
     if let Some(ipc) = &state.ipc {
         let _ = ipc.send(&ClientToDaemon::ReloadConfig);
     }
@@ -871,6 +1152,198 @@ pub fn reset_popup_css(state: State<'_, AppState>, theme: String) -> Result<CssD
         content,
         status: format!("Reset popup.css to {theme} theme."),
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn load_popup_assets() -> Result<PopupAssetsDto, String> {
+    Ok(read_popup_assets("Loaded popup assets."))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_popup_assets(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    css: String,
+    html: String,
+    js: String,
+) -> Result<PopupAssetsDto, String> {
+    let css_path = popup_css_path();
+    let html_path = popup_html_path();
+    let js_path = popup_js_path();
+    std::fs::write(&css_path, &css).map_err(|e| format!("writing popup.css: {e}"))?;
+    std::fs::write(&html_path, &html).map_err(|e| format!("writing popup.html: {e}"))?;
+    std::fs::write(&js_path, &js).map_err(|e| format!("writing popup.js: {e}"))?;
+    let _ = app.emit("popup://css-updated", css.clone());
+    let _ = app.emit(
+        "popup://assets-updated",
+        PopupAssetsEvent { css: css.clone(), html: html.clone(), js: js.clone() },
+    );
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+    Ok(PopupAssetsDto {
+        css_path: css_path.to_string_lossy().into_owned(),
+        html_path: html_path.to_string_lossy().into_owned(),
+        js_path: js_path.to_string_lossy().into_owned(),
+        css,
+        html,
+        js,
+        status: "Saved popup assets.".to_string(),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reset_popup_assets(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: String,
+    reset_html: bool,
+    reset_js: bool,
+) -> Result<PopupAssetsDto, String> {
+    let css_path = popup_css_path();
+    let html_path = popup_html_path();
+    let js_path = popup_js_path();
+    let css = default_popup_css(&theme);
+    std::fs::write(&css_path, &css).map_err(|e| format!("writing popup.css: {e}"))?;
+    let html = if reset_html {
+        std::fs::write(&html_path, "").map_err(|e| format!("writing popup.html: {e}"))?;
+        String::new()
+    } else {
+        std::fs::read_to_string(&html_path).unwrap_or_default()
+    };
+    let js = if reset_js {
+        std::fs::write(&js_path, "").map_err(|e| format!("writing popup.js: {e}"))?;
+        String::new()
+    } else {
+        std::fs::read_to_string(&js_path).unwrap_or_default()
+    };
+    let _ = app.emit("popup://css-updated", css.clone());
+    let _ = app.emit(
+        "popup://assets-updated",
+        PopupAssetsEvent { css: css.clone(), html: html.clone(), js: js.clone() },
+    );
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+    }
+    Ok(PopupAssetsDto {
+        css_path: css_path.to_string_lossy().into_owned(),
+        html_path: html_path.to_string_lossy().into_owned(),
+        js_path: js_path.to_string_lossy().into_owned(),
+        css,
+        html,
+        js,
+        status: format!("Reset popup assets to {theme} theme."),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_popup_initial_state(state: State<'_, AppState>) -> Result<PopupInitialStateDto, String> {
+    let show = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.popup_show.clone()
+    };
+    Ok(PopupInitialStateDto {
+        show,
+        assets: read_popup_assets("Loaded popup assets."),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_placed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    payload: PopupPlacedRequest,
+) -> Result<PhysRectDto, String> {
+    let win = app
+        .get_webview_window("popup")
+        .ok_or_else(|| "popup window not available".to_string())?;
+    let placed = popup::place_and_show_popup(
+        &win,
+        payload.anchor,
+        payload.monitor,
+        payload.avoid_anchor,
+        payload.w,
+        payload.view_h,
+    )?;
+    if let Ok(mut inner) = state.inner.lock() {
+        inner.popup_visible = true;
+    }
+    if let Some(ipc) = &state.ipc {
+        let _ = ipc.send(&ClientToDaemon::PopupPlaced {
+            x: placed.x,
+            y: placed.y,
+            w: placed.w,
+            h: placed.h,
+            content_h: payload.content_h,
+            view_h: placed.h,
+        });
+    }
+    Ok(placed)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_action(
+    state: State<'_, AppState>,
+    action: String,
+    payload: Option<String>,
+    index: Option<usize>,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupAction { action, payload, index })
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_hover_changed(
+    state: State<'_, AppState>,
+    over_popup: bool,
+    local_x: Option<i32>,
+    local_y: Option<i32>,
+    query: Option<String>,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupHoverChanged {
+            over_popup,
+            local_x,
+            local_y,
+            query,
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_scrolled(state: State<'_, AppState>, scroll: i32) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupScrolled { scroll })
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn popup_selection_toggled(
+    state: State<'_, AppState>,
+    card_index: usize,
+    entry_index: usize,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::PopupSelectionToggled {
+            card_index,
+            entry_index,
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn take_pending_sentence(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+    Ok(inner.pending_sentence.take())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
@@ -1026,6 +1499,120 @@ pub fn search_sentence(
     search::search_sentence(&state.dict_path, &cfg, text, token_index)
 }
 
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn search_add_to_anki(
+    state: State<'_, AppState>,
+    expression: String,
+    reading: Option<String>,
+    sentence: Option<String>,
+    glossary: String,
+    glossary_html: String,
+    edit_before_add: bool,
+) -> Result<String, String> {
+    let anki_cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.anki.clone()
+    };
+    if !anki_cfg.enabled {
+        return Err("Anki integration is disabled in Settings.".to_string());
+    }
+    let reading_str = reading.unwrap_or_default();
+    let furigana = if !reading_str.is_empty() && reading_str != expression {
+        format!("{expression}[{reading_str}]")
+    } else {
+        expression.clone()
+    };
+    let mut fields = HashMap::from([
+        ("expression".to_string(), expression.clone()),
+        ("reading".to_string(), reading_str),
+        ("furigana".to_string(), furigana),
+        ("glossary".to_string(), glossary.clone()),
+        ("glossary_html".to_string(), glossary_html.clone()),
+        ("main_definition".to_string(), glossary),
+        ("main_definition_html".to_string(), glossary_html),
+    ]);
+    if let Some(s) = sentence.filter(|v| !v.is_empty()) {
+        fields.insert("sentence".to_string(), s);
+    }
+    let result = if edit_before_add || anki_cfg.edit_before_add {
+        let preview = anki::preview_mapped_fields(&fields, &anki_cfg.field_map);
+        let Some(mapped) = crate::ui::anki_editor::edit_fields_modal(&expression, &preview) else {
+            return Ok("Cancelled".to_string());
+        };
+        anki::write_mapped_note(
+            &anki_cfg.url,
+            &anki_cfg.deck,
+            &anki_cfg.model,
+            &mapped,
+            None,
+            anki_cfg.overwrite_duplicates,
+            &expression,
+        )
+    } else {
+        anki::write_note(
+            &anki_cfg.url,
+            &anki_cfg.deck,
+            &anki_cfg.model,
+            &fields,
+            &anki_cfg.field_map,
+            None,
+            anki_cfg.overwrite_duplicates,
+        )
+    };
+    match result {
+        Ok(anki::WriteResult::Added(_)) => Ok("Added to Anki".to_string()),
+        Ok(anki::WriteResult::Updated(_)) => Ok("Updated in Anki".to_string()),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn submit_anki_editor(
+    state: State<'_, AppState>,
+    request_id: u64,
+    confirmed: bool,
+    fields: Vec<(String, String)>,
+) -> Result<(), String> {
+    if let Some(ipc) = &state.ipc {
+        ipc.send(&ClientToDaemon::AnkiEditorResult {
+            request_id,
+            confirmed,
+            fields,
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn write_edited_anki_card(
+    state: State<'_, AppState>,
+    expression: String,
+    fields: Vec<(String, String)>,
+) -> Result<String, String> {
+    let anki_cfg = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.anki.clone()
+    };
+    if !anki_cfg.enabled {
+        return Err("Anki integration is disabled in Settings.".to_string());
+    }
+    let result = anki::write_mapped_note(
+        &anki_cfg.url,
+        &anki_cfg.deck,
+        &anki_cfg.model,
+        &fields,
+        None,
+        anki_cfg.overwrite_duplicates,
+        &expression,
+    );
+    match result {
+        Ok(anki::WriteResult::Added(_)) => Ok("Added to Anki".to_string()),
+        Ok(anki::WriteResult::Updated(_)) => Ok("Updated in Anki".to_string()),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_show_advanced(state: State<'_, AppState>, show_advanced: bool) -> Result<(), String> {
     {
@@ -1045,4 +1632,301 @@ pub fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
     }
     app.exit(0);
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessDiagDto {
+    pub pid: u32,
+    pub name: String,
+    pub role: String,
+    pub cpu_percent: f32,
+    pub ram_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SystemDiagnosticsDto {
+    pub cpu_percent: f32,
+    pub ram_mb: f64,
+    pub gpu_percent: Option<f32>,
+    pub gpu_mem_mb: Option<f64>,
+    pub process_count: u32,
+    pub processes: Vec<ProcessDiagDto>,
+}
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[repr(C)]
+struct ProcessMemoryCountersEx2 {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+    private_working_set_size: usize,
+    shared_commit_usage: u64,
+}
+
+// SAFETY: Standard kernel32.dll ABI signatures for process snapshot and memory queries.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut std::ffi::c_void;
+    fn Process32FirstW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn K32GetProcessMemoryInfo(
+        process: *mut std::ffi::c_void,
+        counters: *mut std::ffi::c_void,
+        cb: u32,
+    ) -> i32;
+}
+
+struct CpuSample {
+    taken_at: std::time::Instant,
+    per_pid_100ns: HashMap<u32, u64>,
+}
+
+static PREV_CPU_SAMPLE: std::sync::OnceLock<Mutex<Option<CpuSample>>> = std::sync::OnceLock::new();
+
+fn collect_chibipop_pids() -> Vec<(u32, String, String)> {
+    use std::collections::VecDeque;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    let my_pid = std::process::id();
+
+    // SAFETY: Standard Win32 snapshot of process list; closed below if valid.
+    let raw_snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    let snap = HANDLE(raw_snap);
+    if snap == INVALID_HANDLE_VALUE || snap.is_invalid() {
+        return vec![(
+            my_pid,
+            "chibipop.exe".to_string(),
+            "Settings / Popup UI".to_string(),
+        )];
+    }
+
+    let mut parent_of: HashMap<u32, u32> = HashMap::new();
+    let mut name_of: HashMap<u32, String> = HashMap::new();
+    let mut children_of: HashMap<u32, Vec<u32>> = HashMap::new();
+
+    // SAFETY: Zeroed ProcessEntry32W with dw_size set before Process32FirstW/NextW.
+    unsafe {
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(raw_snap, &mut entry) != 0 {
+            loop {
+                let nul = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&entry.sz_exe_file[..nul]);
+                parent_of.insert(entry.th32_process_id, entry.th32_parent_process_id);
+                name_of.insert(entry.th32_process_id, name);
+                children_of
+                    .entry(entry.th32_parent_process_id)
+                    .or_default()
+                    .push(entry.th32_process_id);
+                if Process32NextW(raw_snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+
+    let mut root_pid = my_pid;
+    if let Some(&ppid) = parent_of.get(&my_pid) {
+        if name_of
+            .get(&ppid)
+            .is_some_and(|n| n.eq_ignore_ascii_case("chibipop.exe"))
+        {
+            root_pid = ppid;
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(root_pid);
+    queue.push_back(root_pid);
+    while let Some(pid) = queue.pop_front() {
+        if let Some(children) = children_of.get(&pid) {
+            for &child in children {
+                let is_chibipop_child = name_of.get(&child).is_some_and(|n| {
+                    n.eq_ignore_ascii_case("chibipop.exe")
+                        || n.eq_ignore_ascii_case("python.exe")
+                        || n.eq_ignore_ascii_case("pythonw.exe")
+                });
+                if is_chibipop_child && visited.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+    visited
+        .into_iter()
+        .map(|pid| {
+            let exe_name = name_of
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| "chibipop.exe".to_string());
+            let role = if pid == my_pid {
+                "Settings / Popup UI"
+            } else if pid == root_pid {
+                "Daemon"
+            } else if exe_name.eq_ignore_ascii_case("python.exe")
+                || exe_name.eq_ignore_ascii_case("pythonw.exe")
+            {
+                "Plugin (Python)"
+            } else {
+                "Worker"
+            };
+            (pid, exe_name, role.to_string())
+        })
+        .collect()
+}
+
+fn filetime_to_u64(ft: windows::Win32::Foundation::FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagnosticsDto, String> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
+
+    let pids = collect_chibipop_pids();
+    let mut total_ram_bytes: u64 = 0;
+    let mut cur_times: HashMap<u32, u64> = HashMap::with_capacity(pids.len());
+    let mut proc_rows: Vec<(u32, String, String, u64)> = Vec::with_capacity(pids.len());
+    let mut process_count: u32 = 0;
+
+    for (pid, name, role) in pids {
+        // SAFETY: Read-only query handle for a live PID; closed before loop ends.
+        let Ok(handle) = (unsafe {
+            OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)
+                .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
+        }) else {
+            continue;
+        };
+        process_count = process_count.saturating_add(1);
+
+        let mut pid_ram_bytes: u64 = 0;
+        let mut mem: ProcessMemoryCountersEx2 =
+            // SAFETY: Plain C struct; zero-initialization with cb set is valid.
+            unsafe { std::mem::zeroed() };
+        mem.cb = std::mem::size_of::<ProcessMemoryCountersEx2>() as u32;
+        // SAFETY: `handle` is valid and `mem` is writable storage of size `mem.cb`.
+        if unsafe {
+            K32GetProcessMemoryInfo(handle.0, (&mut mem as *mut ProcessMemoryCountersEx2).cast(), mem.cb)
+        } != 0
+        {
+            pid_ram_bytes = if mem.private_working_set_size > 0 {
+                mem.private_working_set_size as u64
+            } else {
+                mem.private_usage as u64
+            };
+            total_ram_bytes = total_ram_bytes.saturating_add(pid_ram_bytes);
+        } else {
+            // Fall back to PROCESS_MEMORY_COUNTERS_EX size on older Windows builds.
+            mem.cb = (std::mem::size_of::<ProcessMemoryCountersEx2>()
+                - std::mem::size_of::<usize>()
+                - std::mem::size_of::<u64>()) as u32;
+            // SAFETY: `handle` is valid and prefix of `mem` matches PROCESS_MEMORY_COUNTERS_EX.
+            if unsafe {
+                K32GetProcessMemoryInfo(handle.0, (&mut mem as *mut ProcessMemoryCountersEx2).cast(), mem.cb)
+            } != 0
+            {
+                pid_ram_bytes = mem.private_usage as u64;
+                total_ram_bytes = total_ram_bytes.saturating_add(pid_ram_bytes);
+            }
+        }
+        proc_rows.push((pid, name, role, pid_ram_bytes));
+
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: `handle` is valid and all four FILETIME outputs are writable.
+        if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }
+            .is_ok()
+        {
+            cur_times.insert(pid, filetime_to_u64(kernel).saturating_add(filetime_to_u64(user)));
+        }
+
+        // SAFETY: `handle` was opened by OpenProcess above and is closed once here.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+    }
+
+    let now = std::time::Instant::now();
+    let (cpu_percent, per_pid_cpu) = {
+        let cell = PREV_CPU_SAMPLE.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+        let mut per_pid: HashMap<u32, f32> = HashMap::with_capacity(cur_times.len());
+        let pct = if let Some(prev) = guard.as_ref() {
+            let elapsed_100ns = now.duration_since(prev.taken_at).as_secs_f64() * 10_000_000.0;
+            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+            if elapsed_100ns > 0.0 {
+                let mut delta_100ns: u64 = 0;
+                for (&pid, &cur) in &cur_times {
+                    if let Some(&old) = prev.per_pid_100ns.get(&pid) {
+                        let d = cur.saturating_sub(old);
+                        delta_100ns = delta_100ns.saturating_add(d);
+                        let p = ((d as f64 / (elapsed_100ns * cpus)) * 100.0).clamp(0.0, 100.0) as f32;
+                        per_pid.insert(pid, p);
+                    }
+                }
+                ((delta_100ns as f64 / (elapsed_100ns * cpus)) * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        *guard = Some(CpuSample { taken_at: now, per_pid_100ns: cur_times });
+        (pct, per_pid)
+    };
+
+    let mut processes: Vec<ProcessDiagDto> = proc_rows
+        .into_iter()
+        .map(|(pid, name, role, ram_bytes)| ProcessDiagDto {
+            pid,
+            name,
+            role,
+            cpu_percent: per_pid_cpu.get(&pid).copied().unwrap_or(0.0),
+            ram_mb: ram_bytes as f64 / (1024.0 * 1024.0),
+        })
+        .collect();
+    processes.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
+
+    Ok(SystemDiagnosticsDto {
+        cpu_percent,
+        ram_mb: total_ram_bytes as f64 / (1024.0 * 1024.0),
+        gpu_percent: None,
+        gpu_mem_mb: None,
+        process_count,
+        processes,
+    })
 }

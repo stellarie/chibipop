@@ -6,11 +6,10 @@ use crate::config::{
     SelectionButtons, SelectionSeparator, TripleClick,
 };
 use crate::controller::{
-    Button, Command, Controller, ControllerConfig, Event, LookupOutcome, NoteWriteStatus,
-    PopupView, RequestId, TrayAction,
+    Button, Command, Controller, ControllerConfig, Event, HitAction, LookupOutcome,
+    NoteWriteStatus, PopupView, RequestId, TrayAction,
 };
-use chibipop::select::TextAddr;
-use crate::geom::{place_popup, PhysPoint, PhysRect, ScanDisplay};
+use crate::geom::{PhysPoint, PhysRect, ScanDisplay};
 use crate::input::hooks::Hooks;
 #[cfg(test)]
 use crate::library::{Library, Pending, Role, Roles};
@@ -25,19 +24,20 @@ use crate::plugin::{discover, host};
 use crate::present::{DictInfo, PresentConfig};
 #[cfg(test)]
 use crate::settings::{self, SettingsForm};
+use crate::settings_ipc::{
+    build_popup_show_payload, build_popup_update_payload, ClientToDaemon, DaemonToClient,
+    PopupShowOptions, PopupShowPayload, SettingsChild, SettingsIpcServer,
+};
 use crate::text::capture::{CaptureGuard, CaptureGuardMsg, WinCapture, WM_APP_CAPTURE_GUARD};
 use crate::text::layout::CaptureSize;
 use crate::text::mask::CaptureMask;
 use crate::text::ocr::{recogniser_available, WinrtOcr};
 use crate::text::runtime::{OcrMonitor, OcrRuntime};
-use crate::ui::layout::anki_button_label;
 use crate::ui::overlay::Overlay;
-use crate::ui::render::{Renderer, SceneInputs};
-use crate::settings_ipc::{ClientToDaemon, DaemonToClient, SettingsChild, SettingsIpcServer};
 use crate::ui::static_overlay::StaticRegionOverlay;
 use crate::ui::theme::Theme;
 use crate::ui::tray::{Tray, TrayCommand};
-use crate::ui::window::{AnkiButton, CaptureExclusion, Popup};
+use crate::ui::window::CaptureExclusion;
 use crate::worker::{
     Hover, SentenceProbe, Trigger, TriggerKind, Worker, WorkerParts, WorkerResult, WorkerSettings,
 };
@@ -57,9 +57,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, GetMessageW, IsWindowVisible, KillTimer,
-    LoadCursorW, PostQuitMessage, PostThreadMessageW, SetCursor, SetTimer, ShowWindow,
-    TranslateMessage, IDC_HAND, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_TIMER,
+    DispatchMessageW, GetCursorPos, GetMessageW, IsWindowVisible, KillTimer, PostQuitMessage,
+    PostThreadMessageW, SetTimer, ShowWindow, TranslateMessage, MSG, SW_HIDE, SW_SHOWNOACTIVATE,
+    WM_APP, WM_TIMER,
 };
 
 /// The Worker posts this message after it pushes a result.
@@ -81,9 +81,6 @@ const WM_APP_SCREENSHOT_DONE: u32 = WM_APP + 11;
 const WM_APP_ANALYSIS: u32 = WM_APP + 12;
 /// The interval for the cursor poll, in milliseconds.
 const DISPATCH_TICK_MS: u32 = 20;
-
-/// The gap from the anchor to the popup, in physical pixels.
-const POPUP_GAP: i32 = 40;
 
 const CACHE_BUST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -445,9 +442,6 @@ fn apply_edits(
     let mut conn = open_writer(db)?;
     let reader = SqliteDictionary::open(db)?;
     let mut lib = Library::load(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if settings::terms_after_apply(form, &lib) == 0 {
-        anyhow::bail!("that would leave chibipop with no dictionary");
-    }
     // Read identities from the file, not from a cache.
     let live = reader.dicts().context("reading dictionary identities")?;
     let plan = plan_edits(form, &live, &lib);
@@ -946,38 +940,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     // The Worker waits for jobs instead of repeated checks.
     let ocr_jobs = crate::action::OcrJobs::new(ocr_tx, worker.serve_nudge());
 
-    let popup = Popup::create(live.exclude_from_capture).context("creating the popup window")?;
-
-    // Contract 2 needs a report for all three states.
-    match popup.capture_exclusion() {
-        CaptureExclusion::Excluded => {
-            println!(
-                "chibipop: capture exclusion active - the popup will not appear in its own OCR captures"
-            );
-        }
-        CaptureExclusion::DeliberatelyNotExcluded => {
-            println!(
-                "chibipop: capture exclusion disabled (exclude_from_capture = false in the config)"
-            );
-            println!("chibipop: the popup IS recordable now - each capture briefly hides and reshows it,");
-            println!("chibipop: so hovering keeps resolving the real text underneath, not its own");
-        }
-        CaptureExclusion::AttemptFailed => {
-            eprintln!("chibipop: ============================================================");
-            eprintln!("chibipop: WARNING: capture exclusion is NOT active for the popup window.");
-            eprintln!(
-                "chibipop: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) was not accepted,"
-            );
-            eprintln!("chibipop: even though exclude_from_capture = true. This was NOT requested.");
-            eprintln!("chibipop: The capture guard below will still hide/reshow the popup around");
-            eprintln!("chibipop: every capture, so lookups stay correct, at the cost of a flicker");
-            eprintln!(
-                "chibipop: this build did not expect to pay. Investigate why the OS refused."
-            );
-            eprintln!("chibipop: ============================================================");
-        }
-    }
-
     // A scan overlay failure is never fatal.
     //
     // When it exists, the overlay remains live and appears on demand.
@@ -1021,45 +983,12 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         }
     }
 
-    // An Anki button failure is never fatal.
-    //
-    // When it exists, the button remains live and appears on demand.
-    let anki_button = match AnkiButton::create(live.exclude_from_capture) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            eprintln!(
-                "chibipop: the Anki button could not be created, continuing without it: {e:#}"
-            );
-            None
-        }
-    };
-
-    if let Some(CaptureExclusion::AttemptFailed) =
-        anki_button.as_ref().map(AnkiButton::capture_exclusion)
-    {
-        eprintln!(
-            "chibipop: capture exclusion is NOT active for the Anki button window - the \
-             capture guard will hide it during captures instead"
-        );
-    }
-
     // Initialize the capture guard from these surfaces.
     capture_guard_active.store(
-        capture_guard_needed(
-            popup.capture_exclusion(),
-            overlay.as_ref().map(Overlay::capture_exclusion),
-            anki_button.as_ref().map(AnkiButton::capture_exclusion),
-        ),
+        !live.exclude_from_capture
+            || overlay.as_ref().is_some_and(|o| o.capture_exclusion().needs_capture_guard()),
         Ordering::SeqCst,
     );
-
-    // The renderer opens its own read-only connection to the media store.
-    // The Worker owns the Dictionary connection on another thread.
-    let mut renderer = Renderer::new(popup.hwnd(), &db_path)
-        .context("creating the D2D/DirectWrite renderer")?;
-    let theme = theme_from_config(&live.popup);
-    let alpha = (theme.opacity * 255.0).round().clamp(0.0, 255.0) as u8;
-    popup.set_alpha(alpha);
     // The console starts hidden every run. Only the tray item shows it.
 
     let mut hooks = Some(Hooks::install().context("installing the low-level input hooks")?);
@@ -1083,8 +1012,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     let capture_guard_prev_visible = std::cell::Cell::new(false);
     // Visibility of the overlay itself.
     let overlay_prev_visible = std::cell::Cell::new(false);
-    // Visibility of the Anki button.
-    let btn_prev_visible = std::cell::Cell::new(false);
     // Send each Event through the state machine and handle each Command.
     let mut controller = Controller::new(controller_config(&live), default_session.clone());
     // Defer OpenSettings to the message loop.
@@ -1094,13 +1021,14 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     // See `PendingShot`.
     let mut pending_shots = std::collections::VecDeque::<PendingShot>::new();
     let mut pending_edits = std::collections::VecDeque::<PendingEdit>::new();
+    let mut pending_anki_editors = HashMap::<u64, PendingAnkiEditor>::new();
+    let mut next_anki_editor_id = 1u64;
     let mut force_edit_next_add = false;
     let mut want_settings = false;
-    // Track popup pointer edges and the latest drag point.
-    let mut pointer_buttons = 0u8;
-    let mut last_pointer: Option<PhysPoint> = None;
-    let mut last_pointer_text = None;
-    let parent_popups = std::cell::RefCell::new(Vec::<(Popup, Renderer)>::new());
+    // Live Tauri popup state.
+    let popup_visible = std::cell::Cell::new(false);
+    let tauri_over_popup = std::cell::Cell::new(false);
+    let pending_popup_show = std::cell::RefCell::new(None::<PopupShowPayload>);
     // Visibility of the static overlay.
     let sr_prev_visible = std::cell::Cell::new(false);
     let sr_hwnd = static_overlay.as_ref().map(StaticRegionOverlay::hwnd);
@@ -1140,12 +1068,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             match req {
                 CaptureGuardMsg::Hide { ack } => {
                     cancel_hidden_hover.set(true);
-                    capture_guard_prev_visible.set(popup.is_visible());
-                    set_parent_visibility(&parent_popups, false);
-                    let _ = popup.hide();
-                    btn_prev_visible.set(anki_button.as_ref().is_some_and(|b| b.is_visible()));
-                    if let Some(b) = &anki_button {
-                        b.hide();
+                    let was_visible = popup_visible.get();
+                    capture_guard_prev_visible.set(was_visible);
+                    if was_visible {
+                        settings_ipc.send(&DaemonToClient::PopupHide);
                     }
                     if let Some(hwnd) = overlay_hwnd {
                         // SAFETY: `hwnd` is `Overlay::hwnd()`'s own handle.
@@ -1168,12 +1094,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 }
                 CaptureGuardMsg::Restore => {
                     if capture_guard_prev_visible.get() {
-                        set_parent_visibility(&parent_popups, true);
-                        let _ = popup.show_without_activating();
-                    }
-                    if btn_prev_visible.get() {
-                        if let Some(b) = &anki_button {
-                            b.show_without_activating();
+                        if let Some(payload) = pending_popup_show.borrow().clone() {
+                            settings_ipc.send(&DaemonToClient::PopupShow {
+                                payload: Box::new(payload),
+                            });
                         }
                     }
                     if let Some(hwnd) = overlay_hwnd {
@@ -1198,7 +1122,6 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     };
 
     // Drive one Event through the state machine and handle every Command.
-    // Handle `ShowPopup` here so `PopupPlaced` or `PopupPlaceFailed` enters the queue at once.
     let mut selected_text = crate::action::selected_text::Reader::new();
     let mut pending_selected_sentence = None;
 
@@ -1208,17 +1131,19 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 &mut controller,
                 $event,
                 &mut Exec {
-                    popup: &popup,
-                    parent_popups: &parent_popups,
+                    settings_ipc: &settings_ipc,
+                    settings_child: &mut settings_child,
+                    config_path,
+                    db_path: &db_path,
+                    popup_visible: &popup_visible,
+                    tauri_over_popup: &tauri_over_popup,
+                    pending_popup_show: &pending_popup_show,
                     capture_guard_active: &capture_guard_active,
                     cancel_hidden_hover: &cancel_hidden_hover,
-                    capture_restore: [&capture_guard_prev_visible, &overlay_prev_visible, &btn_prev_visible],
-                    db_path: &db_path,
-                    renderer: &mut renderer,
+                    capture_restore: [&capture_guard_prev_visible, &overlay_prev_visible],
                     live: &live,
                     exe_dir: &exe_dir,
                     overlay: overlay.as_ref(),
-                    anki_button: anki_button.as_ref(),
                     static_overlay: static_overlay.as_ref(),
                     trigger_tx: worker.trigger(),
                     selected_text: &mut selected_text,
@@ -1232,18 +1157,19 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     pending_edits: &mut pending_edits,
                     force_edit_next_add: &mut force_edit_next_add,
                     analysis: &analysis_service,
-                    pointer_buttons: &mut pointer_buttons,
-                    last_pointer: &mut last_pointer,
-                    last_pointer_text: &mut last_pointer_text,
                 },
             )
         };
     }
     macro_rules! install_runtime_catalog {
-        ($updated:expr, $previous:expr, $previous_dicts:expr) => {{
+        ($updated:expr, $previous:expr, $previous_dicts:expr) => {
+            install_runtime_catalog!($updated, $previous, $previous_dicts, false)
+        };
+        ($updated:expr, $previous:expr, $previous_dicts:expr, $force_shared:expr) => {{
             let updated: Config = $updated;
             let previous: Config = $previous;
             let previous_dicts: Vec<DictInfo> = $previous_dicts;
+            let force_shared: bool = $force_shared;
             let next_catalog = ProfileCatalog::new(&updated, &dicts)?;
             cfg = next_catalog.config.clone();
             catalog = next_catalog;
@@ -1257,7 +1183,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             tray.update_profiles(&cfg);
             sync_static_region_overlay(static_overlay.as_ref(), &live);
             let controller_cfg = Box::new(controller_config(&live));
-            if shared_resources_changed(&previous, &cfg, &previous_dicts, &dicts) {
+            if force_shared || shared_resources_changed(&previous, &cfg, &previous_dicts, &dicts) {
                 drive!(Event::SharedResourcesReloaded {
                     cfg: controller_cfg,
                     session: default_session.clone(),
@@ -1305,11 +1231,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             crate::ui::tray::trace("loop", msg.hwnd, msg.message, msg.wParam, msg.lParam);
         }
 
-        let mut search_focused = crate::ui::search_window::is_foreground();
+        let search_focused = crate::ui::search_window::is_foreground();
         if search_focused && !search_was_focused {
             capture_guard_prev_visible.set(false);
             overlay_prev_visible.set(false);
-            btn_prev_visible.set(false);
             drive!(Event::DismissRequested);
         }
         search_was_focused = search_focused;
@@ -1343,13 +1268,12 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 match result {
                     CacheBustPoll::Complete(Ok(new_dicts)) => {
                         dicts = new_dicts;
-                        let media_warning = renderer.replace_lookup_cache(&db_path);
                         for search in &mut search_windows {
                             search.clear_lookup_cache();
                         }
                         settings_ipc.send(&DaemonToClient::Ack {
                             ok: true,
-                            message: cache_bust_status(Ok(media_warning)),
+                            message: cache_bust_status(Ok(None)),
                         });
                     }
                     CacheBustPoll::Complete(Err(reason)) => {
@@ -1387,25 +1311,29 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             Ok(session) => {
                                 let switch_off = bind.mode == crate::config::TriggerMode::Toggle
                                     && controller.latched();
-                                let hit = if switch_off {
-                                    None
+                                if tauri_over_popup.get() && !switch_off {
+                                    let depth = controller.popup_depth();
+                                    let local = controller
+                                        .popup()
+                                        .map(|view| PhysPoint {
+                                            x: cursor_pos.x - view.popup.x,
+                                            y: cursor_pos.y - view.popup.y,
+                                        })
+                                        .unwrap_or(PhysPoint { x: 0, y: 0 });
+                                    drive!(Event::PopupLookupRequested {
+                                        depth,
+                                        local,
+                                        query: None,
+                                        session,
+                                    });
                                 } else {
-                                    popup_query_at(
-                                        &controller, &popup, &mut renderer, &parent_popups, cursor_pos,
-                                    )
-                                };
-                                let event = match hit {
-                                    Some((depth, local, query)) => {
-                                        Event::PopupLookupRequested { depth, local, query, session }
-                                    }
-                                    None => Event::LookupBindDown {
+                                    drive!(Event::LookupBindDown {
                                         bind_id: bind.id,
                                         mode: bind.mode,
                                         session,
                                         pos: cursor_pos,
-                                    },
-                                };
-                                drive!(event);
+                                    });
+                                }
                             }
                             Err(error) => eprintln!("chibipop: resolving lookup bind failed: {error:#}"),
                         }
@@ -1448,23 +1376,24 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     | crate::config::BindAction::SentenceSearch => {
                         capture_guard_prev_visible.set(false);
                         overlay_prev_visible.set(false);
-                        btn_prev_visible.set(false);
                         drive!(Event::DismissRequested);
-                        let mode = if action == crate::config::BindAction::Search {
-                            chibipop::search::SearchMode::Dictionary
+                        let tab = if action == crate::config::BindAction::Search {
+                            "dictionary-search"
                         } else {
-                            chibipop::search::SearchMode::Sentence
+                            "sentence-search"
                         };
-                        open_search_window_mode(
-                            &mut search_windows,
-                            &db_path,
-                            rules_path.as_deref(),
-                            bind_session,
+                        if let Err(e) = settings_child.ensure_running(
                             config_path,
-                            mode,
-                            None,
-                        );
-                        search_focused = crate::ui::search_window::is_foreground();
+                            &db_path,
+                            settings_ipc.pipe_name(),
+                            Some(tab),
+                        ) {
+                            eprintln!("chibipop: opening search failed: {e:#}");
+                        }
+                        settings_ipc.send(&DaemonToClient::ShowWindow {
+                            tab: Some(tab.to_string()),
+                            sentence: None,
+                        });
                     }
                     crate::config::BindAction::SelectedText => {
                         drive!(Event::SelectedTextRequested {
@@ -1485,11 +1414,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         let had_popup = controller.popup().is_some();
                         drive!(Event::PopupLookupCancelled);
                         if had_popup {
-                            set_parent_visibility(&parent_popups, false);
-                            let _ = popup.hide();
-                            if let Some(button) = &anki_button {
-                                button.hide();
-                            }
+                            settings_ipc.send(&DaemonToClient::PopupHide);
                         }
                         if let Some(overlay) = &overlay {
                             overlay.hide();
@@ -1497,7 +1422,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         if let Some(overlay) = &static_overlay {
                             overlay.hide();
                         }
-                        disarm_for_selection(&popup, &mut pointer_buttons);
+                        disarm_for_selection();
                         if let Some(rect) = region_selection.run() {
                             let previous = cfg.clone();
                             let previous_dicts = dicts.clone();
@@ -1538,9 +1463,11 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             drive!(event);
                         }
                         if had_popup && controller.popup().is_some() {
-                            set_parent_visibility(&parent_popups, true);
-                            let _ = popup.show_without_activating();
-                            sync_anki_button(anki_button.as_ref(), controller.popup());
+                            if let Some(payload) = pending_popup_show.borrow().clone() {
+                                settings_ipc.send(&DaemonToClient::PopupShow {
+                                    payload: Box::new(payload),
+                                });
+                            }
                         }
                     }
                     crate::config::BindAction::OcrClipboard => {
@@ -1548,16 +1475,12 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         let had_popup = controller.popup().is_some();
                         drive!(Event::PopupLookupCancelled);
                         if had_popup {
-                            set_parent_visibility(&parent_popups, false);
-                            let _ = popup.hide();
-                            if let Some(button) = &anki_button {
-                                button.hide();
-                            }
+                            settings_ipc.send(&DaemonToClient::PopupHide);
                         }
                         if let Some(overlay) = &overlay {
                             overlay.hide();
                         }
-                        disarm_for_selection(&popup, &mut pointer_buttons);
+                        disarm_for_selection();
                         let outcome = {
                             let view = controller.popup();
                             let state = crate::action::AppState {
@@ -1589,16 +1512,18 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                                     && !text.trim().is_empty()
                                 {
                                     drive!(Event::DismissRequested);
-                                    open_search_window_mode(
-                                        &mut search_windows,
-                                        &db_path,
-                                        rules_path.as_deref(),
-                                        session.clone(),
+                                    if let Err(e) = settings_child.ensure_running(
                                         config_path,
-                                        chibipop::search::SearchMode::Sentence,
-                                        Some(&text),
-                                    );
-                                    search_focused = crate::ui::search_window::is_foreground();
+                                        &db_path,
+                                        settings_ipc.pipe_name(),
+                                        Some("sentence-search"),
+                                    ) {
+                                        eprintln!("chibipop: opening sentence search failed: {e:#}");
+                                    }
+                                    settings_ipc.send(&DaemonToClient::ShowWindow {
+                                        tab: Some("sentence-search".to_string()),
+                                        sentence: Some(text),
+                                    });
                                 }
                             }
                             _ => {}
@@ -1607,9 +1532,11 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             drive!(event);
                         }
                         if had_popup && controller.popup().is_some() {
-                            set_parent_visibility(&parent_popups, true);
-                            let _ = popup.show_without_activating();
-                            sync_anki_button(anki_button.as_ref(), controller.popup());
+                            if let Some(payload) = pending_popup_show.borrow().clone() {
+                                settings_ipc.send(&DaemonToClient::PopupShow {
+                                    payload: Box::new(payload),
+                                });
+                            }
                         }
                     }
                 }
@@ -1622,148 +1549,41 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     .map_or((None, None), |selection| (Some(selection.text), selection.bounds));
                 drive!(Event::SelectedTextReady { id, text, bounds });
             }
-            if let Some((session, text)) = pending_selected_sentence.take() {
-                open_search_window_mode(
-                    &mut search_windows,
-                    &db_path,
-                    rules_path.as_deref(),
-                    session,
+            if let Some((_session, text)) = pending_selected_sentence.take() {
+                drive!(Event::DismissRequested);
+                if let Err(e) = settings_child.ensure_running(
                     config_path,
-                    chibipop::search::SearchMode::Sentence,
-                    Some(&text),
-                );
-                search_focused = crate::ui::search_window::is_foreground();
+                    &db_path,
+                    settings_ipc.pipe_name(),
+                    Some("sentence-search"),
+                ) {
+                    eprintln!("chibipop: opening sentence search failed: {e:#}");
+                }
+                settings_ipc.send(&DaemonToClient::ShowWindow {
+                    tab: Some("sentence-search".to_string()),
+                    sentence: Some(text),
+                });
             }
             poll_search_windows(&mut search_windows);
-            if pointer_buttons == 0 && popup.is_visible() {
-                if let Some(depth) = controller.popup_at(cursor_pos) {
-                    drive!(Event::PopupEntered { depth });
-                } else {
-                    drive!(Event::PopupEntered { depth: usize::MAX });
-                }
-                if let Some((depth, local, query)) = popup_query_at(
-                    &controller, &popup, &mut renderer, &parent_popups, cursor_pos,
-                ) {
-                    drive!(Event::PopupHoverAt { depth, local, query });
-                } else {
-                    drive!(Event::PopupHover { local: PhysPoint { x: 0, y: 0 }, query: None });
-                }
-            }
-            let button_h = anki_button
-                .as_ref()
-                .filter(|b| b.is_visible())
-                .map_or(0, |b| b.height_phys());
             if !search_focused {
-                drive!(Event::Tick { cursor: cursor_pos, button_h });
+                drive!(Event::Tick { cursor: cursor_pos, button_h: 0 });
             }
 
-            Hooks::set_outside_swallow(controller.swallows_outside_clicks());
-            Hooks::set_outside_watch(
-                controller.watches_outside_clicks(),
+            Hooks::set_outside_swallow(
+                controller.swallows_outside_clicks()
+                    && controller.popup_at(cursor_pos).is_none()
+                    && !tauri_over_popup.get(),
             );
+            Hooks::set_outside_watch(controller.watches_outside_clicks());
             if let Some(point) = Hooks::take_outside_click() {
-                let in_button = controller.popup().is_some_and(|view| {
-                    PhysRect { h: view.popup.h + button_h, ..view.popup }.contains(point)
-                });
-                if !in_button && controller.popup_at(point).is_none() {
+                if controller.popup_at(point).is_none() && !tauri_over_popup.get() {
                     drive!(Event::PointerDownOutside);
                 }
             }
 
-            let notches = Hooks::take_whole_notches();
-            if notches != 0 {
-                if let Some(depth) = controller.popup_at(cursor_pos) {
-                    drive!(Event::PopupActivated { depth });
-                }
-                drive!(Event::Scrolled { notches });
-            }
-
-            let mut pointer_move = Hooks::take_pointer_move();
-            for edge in Hooks::take_pointer_events() {
-                if edge.down && controller.watches_outside_clicks()
-                    && controller.popup_at(edge.point).is_none()
-                    && !anki_button_hit(&controller, anki_button.as_ref(), edge.point) {
-                    drive!(Event::PointerDownOutside);
-                    continue;
-                }
-                if edge.down && pointer_buttons == 0 {
-                    if let Some(depth) = controller.popup_at(edge.point) {
-                        drive!(Event::PopupActivated { depth });
-                    }
-                }
-                let (button, bit) = match edge.button {
-                    crate::input::hooks::PointerButton::Left => (Button::Primary, 1u8),
-                    crate::input::hooks::PointerButton::Right => (Button::Secondary, 2u8),
-                };
-                if edge.down {
-                    pointer_buttons |= bit;
-                    if let Some((local, scroll)) = popup_local(&controller, edge.point) {
-                        if anki_button_hit(&controller, anki_button.as_ref(), edge.point) {
-                            if button == Button::Secondary {
-                                force_edit_next_add = true;
-                                drive!(Event::AddRequested);
-                                if !controller.popup().is_some_and(|v| v.anki.adding) {
-                                    force_edit_next_add = false;
-                                }
-                            } else if button == Button::Primary {
-                                drive!(Event::AddRequested);
-                            }
-                            continue;
-                        }
-                        let hit = renderer.hit_test(local.x, local.y, scroll);
-                        let text = popup_text_hit(&mut renderer, local, scroll);
-                        last_pointer = Some(local);
-                        last_pointer_text = text;
-                        drive!(Event::PointerDown { local, button, hit, text });
-                    }
-                } else {
-                    if pointer_buttons != 0 {
-                        if let Some(point) = pointer_move.take() {
-                            if let Some((local, scroll)) = popup_local(&controller, point) {
-                                let text = popup_text_hit(&mut renderer, local, scroll);
-                                last_pointer = Some(local);
-                                last_pointer_text = text;
-                                drive!(Event::PointerMoved { local, text });
-                            }
-                        }
-                    }
-                    pointer_buttons &= !bit;
-                    let local = popup_local(&controller, edge.point)
-                        .map(|(local, _)| local)
-                        .or(last_pointer);
-                    if let Some(local) = local {
-                        drive!(Event::PointerUp { local, button });
-                    }
-                }
-            }
-            if pointer_buttons != 0 {
-                if let Some(point) = pointer_move {
-                    if let Some((local, scroll)) = popup_local(&controller, point) {
-                        let text = popup_text_hit(&mut renderer, local, scroll);
-                        last_pointer = Some(local);
-                        last_pointer_text = text;
-                        drive!(Event::PointerMoved { local, text });
-                    }
-                }
-            }
             if controller.popup().is_none() {
-                pointer_buttons = 0;
-                last_pointer = None;
-                last_pointer_text = None;
                 force_edit_next_add = false;
             }
-
-            // Use direct WM_LBUTTONDOWN as a fallback.
-            if anki_button.as_ref().is_some_and(|b| b.take_edit_click()) {
-                force_edit_next_add = true;
-                drive!(Event::AddRequested);
-                if !controller.popup().is_some_and(|v| v.anki.adding) {
-                    force_edit_next_add = false;
-                }
-            } else if anki_button.as_ref().is_some_and(|b| b.take_click()) {
-                drive!(Event::AddRequested);
-            }
-
 
             let cursor = Hooks::take_pending().unwrap_or_else(|| {
                 let pos = cursor_now();
@@ -1846,12 +1666,21 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         last_log_rev = 0;
                         last_log_text.clear();
                         sync_logs(&settings_ipc, &mut last_log_rev, &mut last_log_text);
+                        broadcast_popup_assets(&settings_ipc, &live.popup.theme);
+                        if popup_visible.get() {
+                            if let Some(payload) = pending_popup_show.borrow().clone() {
+                                settings_ipc.send(&DaemonToClient::PopupShow {
+                                    payload: Box::new(payload),
+                                });
+                            }
+                        }
                     }
                     ClientToDaemon::ReloadConfig => {
                         let previous = cfg.clone();
                         let previous_dicts = dicts.clone();
                         if let Ok(updated) = crate::config::load_or_create(config_path) {
                             install_runtime_catalog!(updated, previous, previous_dicts);
+                            broadcast_popup_assets(&settings_ipc, &live.popup.theme);
                             sync_runtime_status(
                                 &settings_ipc,
                                 &ocr_monitor,
@@ -1864,23 +1693,56 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         let previous = cfg.clone();
                         let previous_dicts = dicts.clone();
                         let loaded = (|| {
-                            let new_dicts = SqliteDictionary::open(&db_path)?.dicts()?;
+                            let new_dicts = if db_path.is_file() {
+                                SqliteDictionary::open(&db_path)?.dicts()?
+                            } else {
+                                Vec::new()
+                            };
                             let updated = crate::config::load_or_create(config_path)?;
                             Ok::<_, anyhow::Error>((new_dicts, updated))
                         })();
                         if let Ok((new_dicts, updated)) = loaded {
                             dicts = new_dicts;
-                            let _ = renderer.replace_lookup_cache(&db_path);
                             for search in &mut search_windows {
                                 search.clear_lookup_cache();
                             }
-                            install_runtime_catalog!(updated, previous, previous_dicts);
+                            install_runtime_catalog!(updated, previous, previous_dicts, true);
+                            broadcast_popup_assets(&settings_ipc, &live.popup.theme);
                             sync_runtime_status(
                                 &settings_ipc,
                                 &ocr_monitor,
                                 live.anki_enabled,
                                 &mut shown_runtime,
                             );
+                        }
+                    }
+                    ClientToDaemon::ReleaseDictionary => {
+                        let (reply_tx, reply_rx) = mpsc::channel();
+                        let sent = worker.trigger().send(Trigger {
+                            kind: TriggerKind::ReleaseDict(reply_tx),
+                            id: RequestId(0),
+                        });
+                        match sent {
+                            Ok(()) => match reply_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                                Ok(()) => {
+                                    settings_ipc.send(&DaemonToClient::Ack {
+                                        ok: true,
+                                        message: "Dictionary handle released.".to_string(),
+                                    });
+                                }
+                                Err(_) => {
+                                    settings_ipc.send(&DaemonToClient::Ack {
+                                        ok: false,
+                                        message: "Timed out releasing dictionary handle.".to_string(),
+                                    });
+                                }
+                            },
+                            Err(_) => {
+                                settings_ipc.send(&DaemonToClient::Ack {
+                                    ok: false,
+                                    message: "Lookup worker is unavailable.".to_string(),
+                                });
+                            }
                         }
                     }
                     ClientToDaemon::ClearLookupCache => {
@@ -1917,25 +1779,25 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             }
                         }
                     }
-                    ClientToDaemon::OpenSearch { mode, profile_id } => {
-                        let search_mode = if mode == "sentence" {
-                            chibipop::search::SearchMode::Sentence
+                    ClientToDaemon::OpenSearch { mode, profile_id: _ } => {
+                        let tab = if mode == "sentence" {
+                            "sentence-search"
                         } else {
-                            chibipop::search::SearchMode::Dictionary
+                            "dictionary-search"
                         };
-                        if let Ok(session) = catalog.session(Some(&profile_id)) {
-                            drive!(Event::DismissRequested);
-                            open_search_window_mode(
-                                &mut search_windows,
-                                &db_path,
-                                rules_path.as_deref(),
-                                session,
-                                config_path,
-                                search_mode,
-                                None,
-                            );
-                            search_focused = crate::ui::search_window::is_foreground();
+                        drive!(Event::DismissRequested);
+                        if let Err(e) = settings_child.ensure_running(
+                            config_path,
+                            &db_path,
+                            settings_ipc.pipe_name(),
+                            Some(tab),
+                        ) {
+                            eprintln!("chibipop: opening search failed: {e:#}");
                         }
+                        settings_ipc.send(&DaemonToClient::ShowWindow {
+                            tab: Some(tab.to_string()),
+                            sentence: None,
+                        });
                     }
                     ClientToDaemon::RestartApp => {
                         settings_ipc.shutdown();
@@ -1948,6 +1810,289 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     }
                     ClientToDaemon::QuitApp => {
                         drive!(Event::Quit);
+                    }
+                    ClientToDaemon::PopupPlaced { x, y, w, h, content_h, view_h } => {
+                        drive!(Event::PopupPlaced {
+                            rect: PhysRect { x, y, w, h },
+                            content_h,
+                            view_h,
+                        });
+                    }
+                    ClientToDaemon::PopupHoverChanged { over_popup, local_x, local_y, query } => {
+                        tauri_over_popup.set(over_popup);
+                        if over_popup {
+                            let depth = controller.popup_depth();
+                            drive!(Event::PopupEntered { depth });
+                            drive!(Event::PopupHover {
+                                local: PhysPoint {
+                                    x: local_x.unwrap_or(0),
+                                    y: local_y.unwrap_or(0),
+                                },
+                                query,
+                            });
+                        } else {
+                            drive!(Event::PopupEntered { depth: usize::MAX });
+                            drive!(Event::PopupHover {
+                                local: PhysPoint { x: 0, y: 0 },
+                                query: None,
+                            });
+                        }
+                    }
+                    ClientToDaemon::PopupScrolled { scroll } => {
+                        if let Some(view) = controller.popup() {
+                            let notches = (view.scroll - scroll) / 48;
+                            if notches != 0 {
+                                drive!(Event::Scrolled { notches });
+                            }
+                        }
+                    }
+                    ClientToDaemon::PopupSelectionToggled { card_index: _, entry_index } => {
+                        let local = PhysPoint { x: 0, y: 0 };
+                        drive!(Event::PointerDown {
+                            local,
+                            button: Button::Primary,
+                            hit: Some(HitAction::ToggleEntry(entry_index as u32)),
+                            text: None,
+                        });
+                        drive!(Event::PointerUp { local, button: Button::Primary });
+                    }
+                    ClientToDaemon::AnkiEditorResult {
+                        request_id,
+                        confirmed,
+                        fields,
+                    } => {
+                        if let Some(pending) = pending_anki_editors.remove(&request_id) {
+                            if confirmed {
+                                match pending {
+                                    PendingAnkiEditor::Note { id, expr, session } => {
+                                        spawn_add_mapped_note(
+                                            id,
+                                            expr,
+                                            fields,
+                                            session,
+                                            &add_tx,
+                                            main_tid,
+                                        );
+                                    }
+                                    PendingAnkiEditor::Shot {
+                                        id,
+                                        plan,
+                                        session,
+                                        bgra_buf,
+                                        width,
+                                        height,
+                                    } => {
+                                        spawn_save_and_add_mapped(
+                                            id,
+                                            plan,
+                                            fields,
+                                            session,
+                                            bgra_buf,
+                                            width,
+                                            height,
+                                            &add_tx,
+                                            main_tid,
+                                        );
+                                    }
+                                }
+                            } else {
+                                let (id, expr, session) = match pending {
+                                    PendingAnkiEditor::Note { id, expr, session } => {
+                                        (id, expr, session)
+                                    }
+                                    PendingAnkiEditor::Shot { id, plan, session, .. } => {
+                                        (id, plan.expr, session)
+                                    }
+                                };
+                                drive!(Event::NoteWritten {
+                                    id,
+                                    expr,
+                                    session,
+                                    status: NoteWriteStatus::Failed,
+                                });
+                            }
+                        }
+                    }
+                    ClientToDaemon::PopupAction { action, payload, index } => {
+                        match action.as_str() {
+                            "anki_add" => {
+                                if controller.popup().is_some_and(|v| v.session.config().anki.enabled) {
+                                    drive!(Event::AddRequested);
+                                }
+                            }
+                            "anki_edit_add" => {
+                                if controller.popup().is_some_and(|v| v.session.config().anki.enabled) {
+                                    force_edit_next_add = true;
+                                    drive!(Event::AddRequested);
+                                    if !controller.popup().is_some_and(|v| v.anki.adding) {
+                                        force_edit_next_add = false;
+                                    }
+                                }
+                            }
+                            "copy_term" => {
+                                if let Some(view) = controller.popup() {
+                                    let expr = crate::present::top_expr(view.presentation);
+                                    if !expr.is_empty() {
+                                        if let Err(e) = crate::clipboard::set_text(expr) {
+                                            eprintln!("chibipop: copying term failed: {e:#}");
+                                        }
+                                    }
+                                }
+                            }
+                            "sentence_search" => {
+                                let text = controller.popup().map(|view| {
+                                    view.presentation
+                                        .sentence
+                                        .clone()
+                                        .or_else(|| {
+                                            view.presentation
+                                                .surface
+                                                .as_ref()
+                                                .and_then(|s| s.as_str().map(ToOwned::to_owned))
+                                        })
+                                        .unwrap_or_else(|| {
+                                            crate::present::top_expr(view.presentation).to_string()
+                                        })
+                                });
+                                drive!(Event::DismissRequested);
+                                if let Err(e) = settings_child.ensure_running(
+                                    config_path,
+                                    &db_path,
+                                    settings_ipc.pipe_name(),
+                                    Some("sentence-search"),
+                                ) {
+                                    eprintln!("chibipop: opening sentence search failed: {e:#}");
+                                }
+                                settings_ipc.send(&DaemonToClient::ShowWindow {
+                                    tab: Some("sentence-search".to_string()),
+                                    sentence: text,
+                                });
+                            }
+                            "pick_screenshot" => {
+                                let shot_ctx = controller.popup().map(|view| {
+                                    let session = view.session.clone();
+                                    let expr = crate::present::top_expr(view.presentation).to_string();
+                                    let fields = view
+                                        .presentation
+                                        .top
+                                        .as_ref()
+                                        .map(|card| {
+                                            crate::anki::fields_from_card(
+                                                card,
+                                                &card.blocks,
+                                                view.session.config().anki.include_dictionary_name,
+                                            )
+                                        })
+                                        .unwrap_or_default();
+                                    let anki_connected = view.anki.connected;
+                                    (session, expr, fields, anki_connected)
+                                });
+                                if let Some((session, expr, fields, anki_connected)) = shot_ctx {
+                                    drive!(Event::PopupLookupCancelled);
+                                    settings_ipc.send(&DaemonToClient::PopupHide);
+                                    disarm_for_selection();
+                                    let screenshot = session.config().actions.screenshot.clone();
+                                    let selected = match crate::action::screenshot::select_target(
+                                        &mut region_selection,
+                                        &screenshot,
+                                    ) {
+                                        Ok(Some(target)) => {
+                                            let previous = cfg.clone();
+                                            let previous_dicts = dicts.clone();
+                                            if let Ok(Some(updated)) =
+                                                persist_screenshot_target(&session, &target, config_path)
+                                            {
+                                                install_runtime_catalog!(
+                                                    updated,
+                                                    previous,
+                                                    previous_dicts
+                                                );
+                                                settings_ipc.send(&DaemonToClient::ConfigUpdated);
+                                            }
+                                            crate::text::capture::capture_upscaled_by(target.rect(), 1)
+                                                .ok()
+                                        }
+                                        Ok(None) | Err(_) => None,
+                                    };
+                                    for event in selection_release_events(Hooks::take_configured_binds()) {
+                                        drive!(event);
+                                    }
+                                    if controller.popup().is_some() {
+                                        if let Some(payload) = pending_popup_show.borrow().clone() {
+                                            settings_ipc.send(&DaemonToClient::PopupShow {
+                                                payload: Box::new(payload),
+                                            });
+                                        }
+                                    }
+                                    if let Some(cap) = selected {
+                                        let resolved = session.config();
+                                        let root = crate::action::screenshot::save_root(
+                                            &resolved.actions.screenshot,
+                                            &exe_dir,
+                                        );
+                                        if let Some(plan) = crate::shot::plan_add(
+                                            &expr,
+                                            &fields,
+                                            resolved,
+                                            &root,
+                                            crate::shot::epoch_secs(),
+                                        ) {
+                                            let anki = anki_snapshot(&session);
+                                            let _ = screenshot_tx.send((
+                                                RequestId(0),
+                                                session,
+                                                crate::action::ScreenshotCommand {
+                                                    bgra_buf: cap.buf,
+                                                    width: cap.w,
+                                                    height: cap.h,
+                                                    plan,
+                                                    anki,
+                                                    anki_connected,
+                                                },
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            "back" => {
+                                drive!(Event::BackRequested);
+                            }
+                            "dismiss" => {
+                                drive!(Event::DismissRequested);
+                            }
+                            "expand_card" => {
+                                if let Some(i) = index {
+                                    let local = PhysPoint { x: 0, y: 0 };
+                                    drive!(Event::PointerDown {
+                                        local,
+                                        button: Button::Primary,
+                                        hit: Some(HitAction::ExpandEntry(i)),
+                                        text: None,
+                                    });
+                                    drive!(Event::PointerUp { local, button: Button::Primary });
+                                }
+                            }
+                            "drill_down" => {
+                                if let Some(q) = payload {
+                                    let local = PhysPoint { x: 0, y: 0 };
+                                    drive!(Event::PointerDown {
+                                        local,
+                                        button: Button::Primary,
+                                        hit: Some(HitAction::DrillDown(q)),
+                                        text: None,
+                                    });
+                                    drive!(Event::PointerUp { local, button: Button::Primary });
+                                }
+                            }
+                            "open_url" => {
+                                if let Some(url) = payload {
+                                    if url.starts_with("http://") || url.starts_with("https://") {
+                                        open_url(&url);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -2000,17 +2145,19 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 TrayCommand::OpenSearch => {
                     capture_guard_prev_visible.set(false);
                     overlay_prev_visible.set(false);
-                    btn_prev_visible.set(false);
                     drive!(Event::DismissRequested);
-                    open_search_window_mode(
-                        &mut search_windows,
-                        &db_path,
-                        rules_path.as_deref(),
-                        catalog.session(None)?,
+                    if let Err(e) = settings_child.ensure_running(
                         config_path,
-                        chibipop::search::SearchMode::Dictionary,
-                        None,
-                    );
+                        &db_path,
+                        settings_ipc.pipe_name(),
+                        Some("dictionary-search"),
+                    ) {
+                        eprintln!("chibipop: opening search failed: {e:#}");
+                    }
+                    settings_ipc.send(&DaemonToClient::ShowWindow {
+                        tab: Some("dictionary-search".to_string()),
+                        sentence: None,
+                    });
                 }
                 TrayCommand::SetDefaultProfile(id) => {
                     let previous = cfg.clone();
@@ -2032,6 +2179,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     if settings_child.is_running() && settings_ipc.is_connected() {
                         settings_ipc.send(&DaemonToClient::ShowWindow {
                             tab: Some("logs".to_string()),
+                            sentence: None,
                         });
                     } else if let Err(e) = settings_child.ensure_running(
                         config_path,
@@ -2049,7 +2197,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             }
             if std::mem::take(&mut want_settings) {
                 if settings_child.is_running() && settings_ipc.is_connected() {
-                    settings_ipc.send(&DaemonToClient::ShowWindow { tab: None });
+                    settings_ipc.send(&DaemonToClient::ShowWindow {
+                        tab: None,
+                        sentence: None,
+                    });
                 } else if let Err(e) = settings_child.ensure_running(
                     config_path,
                     &db_path,
@@ -2069,101 +2220,113 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         // Handle the OS half of screenshot-on-add outside every Command batch.
         while let Some(pending) = pending_shots.pop_front() {
             drive!(Event::PopupLookupCancelled);
-            set_parent_visibility(&parent_popups, false);
-            let _ = popup.hide();
-            if let Some(button) = &anki_button {
-                button.hide();
-            }
-            disarm_for_selection(&popup, &mut pointer_buttons);
+            settings_ipc.send(&DaemonToClient::PopupHide);
+            disarm_for_selection();
             let screenshot = pending.session.config().actions.screenshot.clone();
-            let selected = match crate::action::screenshot::select_target(
-                &mut region_selection,
-                &screenshot,
-            ) {
-                Ok(Some(target)) => {
-                    let previous = cfg.clone();
-                    let previous_dicts = dicts.clone();
-                    match persist_screenshot_target(&pending.session, &target, config_path) {
-                        Ok(Some(updated)) => {
-                            install_runtime_catalog!(updated, previous, previous_dicts);
-                            settings_ipc.send(&DaemonToClient::ConfigUpdated);
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            eprintln!("chibipop: saving screenshot target failed: {error:#}");
-                        }
-                    }
-                    match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
-                        Ok(cap) => Some((target, cap)),
-                        Err(error) => {
-                            eprintln!("chibipop: grabbing the screenshot failed: {error:#}");
-                            None
-                        }
+            let auto_target = if !crate::action::screenshot::has_pinned_target(&screenshot) {
+                crate::action::screenshot::window_target_at(pending.anchor_point)
+            } else {
+                None
+            };
+            let selected = if let Some(target) = auto_target {
+                match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
+                    Ok(cap) => Some((target, cap)),
+                    Err(error) => {
+                        eprintln!("chibipop: grabbing the screenshot failed: {error:#}");
+                        None
                     }
                 }
-                Ok(None) => {
-                    if crate::action::selection::take_window_miss() {
-                        let msg = "No visible application window matched the clicked point; try holding Alt to drag a region.";
-                        eprintln!("chibipop: {msg}");
+            } else {
+                match crate::action::screenshot::select_target(
+                    &mut region_selection,
+                    &screenshot,
+                ) {
+                    Ok(Some(target)) => {
+                        let previous = cfg.clone();
+                        let previous_dicts = dicts.clone();
+                        match persist_screenshot_target(&pending.session, &target, config_path) {
+                            Ok(Some(updated)) => {
+                                install_runtime_catalog!(updated, previous, previous_dicts);
+                                settings_ipc.send(&DaemonToClient::ConfigUpdated);
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                eprintln!("chibipop: saving screenshot target failed: {error:#}");
+                            }
+                        }
+                        match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
+                            Ok(cap) => Some((target, cap)),
+                            Err(error) => {
+                                eprintln!("chibipop: grabbing the screenshot failed: {error:#}");
+                                None
+                            }
+                        }
                     }
-                    None
-                }
-                Err(error) => {
-                    eprintln!("chibipop: resolving the screenshot target failed: {error:#}");
-                    None
+                    Ok(None) => {
+                        if crate::action::selection::take_window_miss() {
+                            let msg = "No visible application window matched the clicked point; try holding Alt to drag a region.";
+                            eprintln!("chibipop: {msg}");
+                        }
+                        None
+                    }
+                    Err(error) => {
+                        eprintln!("chibipop: resolving the screenshot target failed: {error:#}");
+                        None
+                    }
                 }
             };
             for event in selection_release_events(Hooks::take_configured_binds()) {
                 drive!(event);
             }
-            let view = screenshot_restore_view(&controller);
-            if view.is_some() {
-                set_parent_visibility(&parent_popups, true);
-                let _ = popup.show_without_activating();
+            if screenshot_restore_view(&controller).is_some() {
+                if let Some(payload) = pending_popup_show.borrow().clone() {
+                    settings_ipc.send(&DaemonToClient::PopupShow {
+                        payload: Box::new(payload),
+                    });
+                }
             }
-            sync_anki_button(anki_button.as_ref(), view);
             if pending.edit_before_add {
                 let anki = anki_snapshot(&pending.session);
                 let initial = anki::preview_mapped_fields(&pending.plan.fields, &anki.field_map);
-                disarm_for_selection(&popup, &mut pointer_buttons);
-                let edited = crate::ui::anki_editor::edit_fields_modal(&pending.plan.expr, &initial);
-                for event in selection_release_events(Hooks::take_configured_binds()) {
-                    drive!(event);
-                }
-                match edited {
-                    None => {
-                        drive!(Event::NoteWritten {
+                let request_id = next_anki_editor_id;
+                next_anki_editor_id = next_anki_editor_id.wrapping_add(1).max(1);
+                let _ = settings_child.ensure_running(
+                    config_path,
+                    &db_path,
+                    settings_ipc.pipe_name(),
+                    None,
+                );
+                let sent = settings_ipc.send(&DaemonToClient::OpenAnkiEditor {
+                    request_id,
+                    expression: pending.plan.expr.clone(),
+                    deck: anki.deck,
+                    model: anki.model,
+                    fields: initial,
+                });
+                if sent {
+                    let entry = match selected {
+                        Some((_target, cap)) => PendingAnkiEditor::Shot {
+                            id: pending.id,
+                            plan: pending.plan,
+                            session: pending.session,
+                            bgra_buf: cap.buf,
+                            width: cap.w,
+                            height: cap.h,
+                        },
+                        None => PendingAnkiEditor::Note {
                             id: pending.id,
                             expr: pending.plan.expr,
                             session: pending.session,
-                            status: NoteWriteStatus::Failed,
-                        });
-                    }
-                    Some(mapped) => match selected {
-                        Some((_target, cap)) => {
-                            spawn_save_and_add_mapped(
-                                pending.id,
-                                pending.plan,
-                                mapped,
-                                pending.session,
-                                cap.buf,
-                                cap.w,
-                                cap.h,
-                                &add_tx,
-                                main_tid,
-                            );
-                        }
-                        None => {
-                            spawn_add_mapped_note(
-                                pending.id,
-                                pending.plan.expr,
-                                mapped,
-                                pending.session,
-                                &add_tx,
-                                main_tid,
-                            );
-                        }
-                    },
+                        },
+                    };
+                    pending_anki_editors.insert(request_id, entry);
+                } else {
+                    drive!(Event::NoteWritten {
+                        id: pending.id,
+                        expr: pending.plan.expr,
+                        session: pending.session,
+                        status: NoteWriteStatus::Failed,
+                    });
                 }
             } else {
                 match selected {
@@ -2189,30 +2352,37 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         while let Some(pending) = pending_edits.pop_front() {
             let anki = anki_snapshot(&pending.session);
             let initial = anki::preview_mapped_fields(&pending.fields, &anki.field_map);
-            disarm_for_selection(&popup, &mut pointer_buttons);
-            let edited = crate::ui::anki_editor::edit_fields_modal(&pending.expr, &initial);
-            for event in selection_release_events(Hooks::take_configured_binds()) {
-                drive!(event);
-            }
-            match edited {
-                Some(mapped) => {
-                    spawn_add_mapped_note(
-                        pending.id,
-                        pending.expr,
-                        mapped,
-                        pending.session,
-                        &add_tx,
-                        main_tid,
-                    );
-                }
-                None => {
-                    drive!(Event::NoteWritten {
+            let request_id = next_anki_editor_id;
+            next_anki_editor_id = next_anki_editor_id.wrapping_add(1).max(1);
+            let _ = settings_child.ensure_running(
+                config_path,
+                &db_path,
+                settings_ipc.pipe_name(),
+                None,
+            );
+            let sent = settings_ipc.send(&DaemonToClient::OpenAnkiEditor {
+                request_id,
+                expression: pending.expr.clone(),
+                deck: anki.deck,
+                model: anki.model,
+                fields: initial,
+            });
+            if sent {
+                pending_anki_editors.insert(
+                    request_id,
+                    PendingAnkiEditor::Note {
                         id: pending.id,
                         expr: pending.expr,
                         session: pending.session,
-                        status: NoteWriteStatus::Failed,
-                    });
-                }
+                    },
+                );
+            } else {
+                drive!(Event::NoteWritten {
+                    id: pending.id,
+                    expr: pending.expr,
+                    session: pending.session,
+                    status: NoteWriteStatus::Failed,
+                });
             }
         }
     }
@@ -2339,48 +2509,26 @@ fn ocr_backend_or_unavailable(
     }
 }
 
-/// Measures, places, shows, and paints the popup.
-fn show_presentation(
-    popup: &Popup,
-    renderer: &mut Renderer,
-    (max_height_percent, max_width_percent, avoid_anchor, button_h): (i32, i32, bool, i32),
-    inputs: SceneInputs<'_>,
-    anchor: PhysRect,
-    scroll: i32,
-) -> Result<(PhysRect, i32, i32)> {
-    let started = std::time::Instant::now();
-    let monitor = monitor_rect_for(anchor);
-    let max_w = ((monitor.w * max_width_percent) / 100).max(1);
-    let mut max_h = ((monitor.h * max_height_percent) / 100).max(1);
-    if avoid_anchor {
-        max_h = max_h.min(crate::geom::popup_height_outside(anchor, monitor, POPUP_GAP).saturating_sub(button_h));
-        anyhow::ensure!(max_h > 0, "No space above or below the selection. Use Sentence search.");
-    }
-
-    // Use `view_h` below, not `content_h`.
-    let (w, view_h, content_h) = renderer
-        .measure(inputs, (max_w, max_h))
-        .context("measuring popup content")?;
-    let measured = std::time::Instant::now();
-
-    let reserved_h = if avoid_anchor { button_h } else { 0 };
-    let placed = place_popup(anchor, (w, view_h.saturating_add(reserved_h)), monitor, POPUP_GAP);
-    let rect = PhysRect { h: view_h, ..placed };
-    if avoid_anchor {
-        anyhow::ensure!(placed.y + placed.h <= anchor.y || placed.y >= anchor.y + anchor.h,
-            "Popup cannot fit above or below the selection. Use Sentence search.");
-    }
-    popup.show_at(rect).context("moving/showing the popup")?;
-    let shown = std::time::Instant::now();
-    renderer
-        .paint(inputs, scroll)
-        .context("painting the popup")?;
-    eprintln!("chibipop: popup stage=present measure_ms={:.3} show_ms={:.3} paint_ms={:.3} elapsed_ms={:.3}",
-        (measured - started).as_secs_f64() * 1000.0,
-        (shown - measured).as_secs_f64() * 1000.0,
-        shown.elapsed().as_secs_f64() * 1000.0,
-        started.elapsed().as_secs_f64() * 1000.0);
-    Ok((rect, content_h, view_h))
+/// Reads custom popup assets and broadcasts them to the Tauri host.
+fn broadcast_popup_assets(ipc: &SettingsIpcServer, theme_name: &str) {
+    let css_path = crate::paths::beside_exe("popup.css");
+    let html_path = crate::paths::beside_exe("popup.html");
+    let js_path = crate::paths::beside_exe("popup.js");
+    let css = if let Some(preset) = crate::ui::theme::preset_theme_css(theme_name) {
+        preset.to_string()
+    } else {
+        std::fs::read_to_string(&css_path).unwrap_or_else(|_| {
+            let base = if theme_name == "light" {
+                Theme::light()
+            } else {
+                Theme::dark()
+            };
+            crate::ui::css::to_css(&base)
+        })
+    };
+    let html = std::fs::read_to_string(&html_path).unwrap_or_default();
+    let js = std::fs::read_to_string(&js_path).unwrap_or_default();
+    ipc.send(&DaemonToClient::PopupAssetsUpdated { css, html, js });
 }
 
 /// Returns the effective Anki settings with the field-map fallback.
@@ -2519,36 +2667,6 @@ fn cursor_now() -> PhysPoint {
     }
     PhysPoint { x: pt.x, y: pt.y }
 }
-fn set_parent_visibility(parents: &std::cell::RefCell<Vec<(Popup, Renderer)>>, visible: bool) {
-    for (popup, _) in parents.borrow().iter() {
-        if visible { let _ = popup.show_without_activating(); }
-        else { let _ = popup.hide(); }
-    }
-}
-
-fn popup_query_at(
-    controller: &Controller,
-    popup: &Popup,
-    renderer: &mut Renderer,
-    parent_popups: &std::cell::RefCell<Vec<(Popup, Renderer)>>,
-    screen: PhysPoint,
-) -> Option<(usize, PhysPoint, Option<String>)> {
-    let depth = controller.popup_at(screen)?;
-    let view = if depth == controller.popup_depth() { controller.popup() }
-        else { controller.parent_popup(depth) }?;
-    let local = PhysPoint { x: screen.x - view.popup.x, y: screen.y - view.popup.y };
-    let query = if depth == controller.popup_depth() {
-        if !popup.is_visible() { return None; }
-        renderer.hover_query(local, view.scroll)
-    } else {
-        let mut parents = parent_popups.borrow_mut();
-        let (popup, renderer) = parents.get_mut(depth)?;
-        if !popup.is_visible() { return None; }
-        renderer.hover_query(local, view.scroll)
-    };
-    Some((depth, local, query))
-}
-
 fn selection_release_events(
     edges: Vec<crate::input::hooks::BindEvent>,
 ) -> impl Iterator<Item = Event> {
@@ -2558,55 +2676,11 @@ fn selection_release_events(
 }
 
 /// Disarms hooks for a pump.
-fn disarm_for_selection(popup: &Popup, pointer_buttons: &mut u8) {
+fn disarm_for_selection() {
     Hooks::set_scroll_armed(false);
     Hooks::set_click_armed(false);
     Hooks::discard_pointer_state();
     crate::input::hooks::discard_keyboard_actions();
-    *pointer_buttons = 0;
-    popup.release_pointer();
-}
-
-/// Convert a screen point into popup-local physical coordinates.
-fn popup_local(controller: &Controller, screen: PhysPoint) -> Option<(PhysPoint, i32)> {
-    let view = controller.popup()?;
-    Some((
-        PhysPoint {
-            x: screen.x - view.popup.x,
-            y: screen.y - view.popup.y,
-        },
-        view.scroll,
-    ))
-}
-
-/// Hit-test the cached `PopupScene`.
-///
-/// When measurement fails, return `None` so input handling can continue.
-fn popup_text_hit(renderer: &mut Renderer, local: PhysPoint, scroll: i32) -> Option<TextAddr> {
-    match renderer.text_hit(local, scroll) {
-        Ok(text) => text,
-        Err(e) => {
-            eprintln!("chibipop: popup text hit failed: {e}");
-            None
-        }
-    }
-}
-/// Return whether a screen point is inside the separate Anki button.
-fn anki_button_hit(
-    controller: &Controller,
-    button: Option<&AnkiButton>,
-    screen: PhysPoint,
-) -> bool {
-    let Some(button) = button.filter(|b| b.is_visible()) else {
-        return false;
-    };
-    let Some(view) = controller.popup() else {
-        return false;
-    };
-    screen.x >= view.popup.x
-        && screen.x < view.popup.x + view.popup.w
-        && screen.y >= view.popup.y + view.popup.h
-        && screen.y < view.popup.y + view.popup.h + button.height_phys()
 }
 
 /// Returns the monitor that contains the anchor.
@@ -2644,39 +2718,6 @@ fn monitor_rect_for(anchor: PhysRect) -> PhysRect {
 /// Returns the current popup state for screenshot restoration.
 fn screenshot_restore_view(controller: &Controller) -> Option<PopupView<'_>> {
     controller.popup()
-}
-
-/// Places, paints, or hides the Anki button.
-///
-/// The button sits below the popup and has the same left and right edges.
-fn sync_anki_button(btn: Option<&AnkiButton>, view: Option<PopupView<'_>>) {
-    let Some(btn) = btn else { return };
-    let Some(v) = view else {
-        btn.hide();
-        return;
-    };
-    let live = derive_session(v.session);
-    let theme = theme_from_config(&live.popup);
-    btn.set_capture_exclusion(live.exclude_from_capture);
-    if !live.anki_enabled {
-        btn.hide();
-        return;
-    }
-    let Some((text, color)) = anki_button_label(v.presentation, &theme, v.anki) else {
-        btn.hide();
-        return;
-    };
-    let r = PhysRect {
-        x: v.popup.x,
-        y: v.popup.y + v.popup.h,
-        w: v.popup.w,
-        h: btn.height_phys(),
-    };
-    if let Err(e) = btn.show_at(r) {
-        eprintln!("chibipop: positioning the Anki button failed: {e:#}");
-        return;
-    }
-    btn.render(&text, color, &theme);
 }
 
 fn sync_static_region_overlay(overlay: Option<&StaticRegionOverlay>, live: &LiveSettings) {
@@ -2727,6 +2768,7 @@ struct PendingShot {
     session: ProfileSession,
     plan: crate::shot::ShotPlan,
     edit_before_add: bool,
+    anchor_point: PhysPoint,
 }
 
 struct PendingEdit {
@@ -2734,6 +2776,22 @@ struct PendingEdit {
     expr: String,
     fields: HashMap<String, String>,
     session: ProfileSession,
+}
+
+enum PendingAnkiEditor {
+    Note {
+        id: RequestId,
+        expr: String,
+        session: ProfileSession,
+    },
+    Shot {
+        id: RequestId,
+        plan: crate::shot::ShotPlan,
+        session: ProfileSession,
+        bgra_buf: Vec<u8>,
+        width: i32,
+        height: i32,
+    },
 }
 
 /// Builds the command for one authorized screenshot add.
@@ -2754,18 +2812,20 @@ fn parked_add_command(
 
 /// Provides the values that Command handling needs.
 struct Exec<'a> {
-    popup: &'a Popup,
-    parent_popups: &'a std::cell::RefCell<Vec<(Popup, Renderer)>>,
+    settings_ipc: &'a SettingsIpcServer,
+    settings_child: &'a mut SettingsChild,
+    config_path: &'a Path,
+    db_path: &'a Path,
+    popup_visible: &'a std::cell::Cell<bool>,
+    tauri_over_popup: &'a std::cell::Cell<bool>,
+    pending_popup_show: &'a std::cell::RefCell<Option<PopupShowPayload>>,
     capture_guard_active: &'a AtomicBool,
     cancel_hidden_hover: &'a std::cell::Cell<bool>,
-    capture_restore: [&'a std::cell::Cell<bool>; 3],
-    db_path: &'a Path,
-    renderer: &'a mut Renderer,
+    capture_restore: [&'a std::cell::Cell<bool>; 2],
     live: &'a LiveSettings,
     exe_dir: &'a Path,
     overlay: Option<&'a Overlay>,
     static_overlay: Option<&'a StaticRegionOverlay>,
-    anki_button: Option<&'a AnkiButton>,
     trigger_tx: &'a mpsc::Sender<Trigger>,
     selected_text: &'a mut crate::action::selected_text::Reader,
     pending_selected_sentence: &'a mut Option<(ProfileSession, String)>,
@@ -2778,9 +2838,6 @@ struct Exec<'a> {
     pending_edits: &'a mut std::collections::VecDeque<PendingEdit>,
     force_edit_next_add: &'a mut bool,
     analysis: &'a chibipop::analysis::Service,
-    pointer_buttons: &'a mut u8,
-    last_pointer: &'a mut Option<PhysPoint>,
-    last_pointer_text: &'a mut Option<TextAddr>,
 }
 
 /// Drives one Event until the state machine has no more work.
@@ -2816,54 +2873,41 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
         eprintln!("chibipop: {}", command_diagnostic(&cmd));
     }
     match cmd {
-        // Windows excludes its popup from its own captures at the OS level.
-        Command::PushPopup => {
-            let depth = controller.popup_depth().saturating_sub(1);
-            let view = controller.parent_popup(depth)?;
-            let live = derive_session(view.session);
-            let theme = theme_from_config(&live.popup);
-            let saved = (|| -> Result<(Popup, Renderer)> {
-                let popup = Popup::create(live.exclude_from_capture)?;
-                popup.set_alpha((theme.opacity * 255.0).round().clamp(0.0, 255.0) as u8);
-                let mut renderer = Renderer::new(popup.hwnd(), x.db_path)?;
-                popup.show_at(view.popup)?;
-                renderer.paint(SceneInputs {
-                    presentation: view.presentation, theme: &theme, show_back: view.show_back,
-                    side_panel: live.side_panel, render: live.popup.render_settings(),
-                    selection: live.anki_enabled.then_some(view.selection),
-                }, view.scroll)?;
-                Ok((popup, renderer))
-            })();
-            match saved {
-                Ok(saved) => {
-                    if saved.0.capture_exclusion().needs_capture_guard() {
-                        x.capture_guard_active.store(true, Ordering::SeqCst);
-                    }
-                    x.parent_popups.borrow_mut().push(saved);
-                    None
-                }
-                Err(error) => {
-                    eprintln!("chibipop: retaining parent popup failed: {error:#}");
-                    Some(Event::PopupPlaceFailed)
-                }
-            }
-        }
-        Command::RestorePopup { depth } => {
-            x.parent_popups.borrow_mut().truncate(depth);
+        Command::PushPopup => None,
+        Command::RestorePopup { depth: _ } => {
             if let Some(view) = controller.popup() {
                 let live = derive_session(view.session);
-                x.popup.set_capture_exclusion(live.exclude_from_capture);
                 sync_static_region_overlay(x.static_overlay, &live);
-                if let Err(error) = x.popup.show_at(view.popup) {
-                    eprintln!("chibipop: restoring parent popup failed: {error:#}");
-                }
+                let theme = theme_from_config(&live.popup);
+                let selection = if live.anki_enabled { controller.selection() } else { None };
+                let monitor = monitor_rect_for(view.anchor);
+                let payload = build_popup_show_payload(
+                    view.session.config(),
+                    &theme,
+                    view.presentation,
+                    view.anki,
+                    selection,
+                    PopupShowOptions {
+                        anchor: view.anchor,
+                        monitor,
+                        avoid_anchor: controller.selected_text_popup(),
+                        scroll: view.scroll,
+                        show_back: view.show_back,
+                    },
+                );
+                *x.pending_popup_show.borrow_mut() = Some(payload.clone());
+                x.popup_visible.set(true);
+                x.settings_ipc.send(&DaemonToClient::PopupShow {
+                    payload: Box::new(payload),
+                });
+                sync_popup_capture_guard(x, live.exclude_from_capture);
+            } else {
+                sync_popup_capture_guard(x, x.live.exclude_from_capture);
             }
-            sync_popup_capture_guard(x);
             None
         }
         Command::ClearPopupParents => {
-            x.parent_popups.borrow_mut().clear();
-            sync_popup_capture_guard(x);
+            sync_popup_capture_guard(x, x.live.exclude_from_capture);
             None
         }
         // It uses WDA_EXCLUDEFROMCAPTURE or the hide-and-reshow Capture guard.
@@ -2922,80 +2966,70 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
             None
         }
         Command::ShowPopup { presentation, anchor, scroll, show_back } => {
-            let live = derive_session(controller.current_session()?);
+            let session = controller.current_session()?;
+            let live = derive_session(session);
             sync_static_region_overlay(x.static_overlay, &live);
-            let theme = theme_from_config(&live.popup);
-            x.popup.set_capture_exclusion(live.exclude_from_capture);
-            x.popup.set_alpha((theme.opacity * 255.0).round().clamp(0.0, 255.0) as u8);
-            let selection = if live.anki_enabled { controller.selection() } else { None };
-            let shown = show_presentation(
-                x.popup,
-                x.renderer,
-                (live.max_height_percent, live.max_width_percent, controller.selected_text_popup(),
-                    x.anki_button.map_or(0, AnkiButton::height_phys)),
-                SceneInputs {
-                    presentation: &presentation,
-                    theme: &theme,
-                    show_back,
-                    side_panel: live.side_panel,
-                    render: live.popup.render_settings(),
-                    selection,
-                },
-                anchor,
-                scroll,
-            );
-            sync_popup_capture_guard(x);
-            match shown {
-                Ok((rect, content_h, view_h)) => Some(Event::PopupPlaced { rect, content_h, view_h }),
-                Err(e) => {
-                    eprintln!("chibipop: showing the popup failed: {e:#}");
-                    Some(Event::PopupPlaceFailed)
-                }
+            if let Err(e) = x.settings_child.ensure_running(
+                x.config_path,
+                x.db_path,
+                x.settings_ipc.pipe_name(),
+                None,
+            ) {
+                eprintln!("chibipop: ensuring settings host for popup failed: {e:#}");
             }
+            let theme = theme_from_config(&live.popup);
+            let selection = if live.anki_enabled { controller.selection() } else { None };
+            let default_anki =
+                crate::present::AnkiPopupState::fresh(live.anki_enabled, live.overwrite_duplicates);
+            let anki = controller.anki().unwrap_or(&default_anki);
+            let monitor = monitor_rect_for(anchor);
+            let payload = build_popup_show_payload(
+                session.config(),
+                &theme,
+                &presentation,
+                anki,
+                selection,
+                PopupShowOptions {
+                    anchor,
+                    monitor,
+                    avoid_anchor: controller.selected_text_popup(),
+                    scroll,
+                    show_back,
+                },
+            );
+            *x.pending_popup_show.borrow_mut() = Some(payload.clone());
+            x.popup_visible.set(true);
+            x.settings_ipc.send(&DaemonToClient::PopupShow {
+                payload: Box::new(payload),
+            });
+            sync_popup_capture_guard(x, live.exclude_from_capture);
+            None
         }
         Command::RepaintPopup { scroll, show_back } => {
-            let mut feedback = None;
-            if let Some(view) = controller.popup() {
-                let live = derive_session(view.session);
-                let theme = theme_from_config(&live.popup);
-                let selection = if live.anki_enabled { controller.selection() } else { None };
-                match x.renderer.paint(
-                    SceneInputs {
-                        presentation: view.presentation,
-                        theme: &theme,
-                        show_back,
-                        side_panel: live.side_panel,
-                        render: live.popup.render_settings(),
+            if controller.is_shown() {
+                if let Some(view) = controller.popup() {
+                    let live = derive_session(view.session);
+                    let selection = if live.anki_enabled { controller.selection() } else { None };
+                    let payload = build_popup_update_payload(
+                        view.presentation,
+                        view.anki,
                         selection,
-                    },
-                    scroll,
-                ) {
-                    Ok(()) => {
-                        if *x.pointer_buttons != 0 {
-                            if let Some(local) = *x.last_pointer {
-                                let text = popup_text_hit(x.renderer, local, scroll);
-                                if text != *x.last_pointer_text {
-                                    *x.last_pointer_text = text;
-                                    feedback = Some(Event::PointerMoved { local, text });
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("chibipop: repainting the popup failed: {e:#}");
-                    }
+                        live.popup.render_settings().roles,
+                        scroll,
+                        show_back,
+                    );
+                    x.settings_ipc.send(&DaemonToClient::PopupUpdate { payload });
                 }
             }
-            feedback
+            None
         }
         Command::HidePopup => {
             for visible in x.capture_restore { visible.set(false); }
-            x.parent_popups.borrow_mut().clear();
-            sync_popup_capture_guard(x);
-            let _ = x.popup.hide();
-            if let Some(b) = x.anki_button {
-                b.hide();
-            }
+            x.popup_visible.set(false);
+            x.tauri_over_popup.set(false);
+            *x.pending_popup_show.borrow_mut() = None;
+            sync_popup_capture_guard(x, x.live.exclude_from_capture);
+            x.settings_ipc.send(&DaemonToClient::PopupHide);
             if let Some(ov) = x.overlay {
                 ov.hide();
             }
@@ -3014,29 +3048,33 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
             None
         }
         Command::SyncAnkiButton => {
-            sync_anki_button(x.anki_button, controller.popup());
-            sync_popup_capture_guard(x);
-            None
-        }
-        Command::SetScrollArmed(armed) => {
-            Hooks::set_scroll_armed(armed);
-            None
-        }
-        Command::SetClickArmed(armed) => {
-            // Keep the low-level hook armed through a captured drag outside
-            // the popup. The release clears `pointer_buttons` before this
-            // command runs.
-            Hooks::set_click_armed(armed || *x.pointer_buttons != 0);
-            None
-        }
-        Command::SetDragging(dragging) => {
-            if dragging {
-                x.popup.capture_pointer();
-            } else {
-                x.popup.release_pointer();
+            if controller.is_shown() {
+                if let Some(view) = controller.popup() {
+                    let live = derive_session(view.session);
+                    let selection = if live.anki_enabled { controller.selection() } else { None };
+                    let payload = build_popup_update_payload(
+                        view.presentation,
+                        view.anki,
+                        selection,
+                        live.popup.render_settings().roles,
+                        view.scroll,
+                        view.show_back,
+                    );
+                    x.settings_ipc.send(&DaemonToClient::PopupUpdate { payload });
+                    sync_popup_capture_guard(x, live.exclude_from_capture);
+                }
             }
             None
         }
+        Command::SetScrollArmed(_) => {
+            Hooks::set_scroll_armed(false);
+            None
+        }
+        Command::SetClickArmed(_) => {
+            Hooks::set_click_armed(false);
+            None
+        }
+        Command::SetDragging(_) => None,
         Command::SetAddArmed(armed) => {
             Hooks::set_add_armed(armed);
             None
@@ -3049,15 +3087,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
             Hooks::discard_scroll();
             None
         }
-        Command::SetCursorShape { local, scroll } => {
-            let clickable = x.renderer.hit_test(local.x, local.y, scroll).is_some();
-            if clickable {
-                if let Ok(cur) = unsafe { LoadCursorW(None, IDC_HAND) } {
-                    unsafe { SetCursor(Some(cur)) };
-                }
-            }
-            None
-        }
+        Command::SetCursorShape { .. } => None,
         Command::CheckDupes { generation, exprs, session } => {
             let refs = unique_exprs(exprs);
             let anki = anki_snapshot(&session);
@@ -3097,6 +3127,10 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
             let edit_before_add =
                 resolved.anki.edit_before_add || std::mem::take(x.force_edit_next_add);
             let root = crate::action::screenshot::save_root(&resolved.actions.screenshot, x.exe_dir);
+            let anchor_point = controller
+                .popup()
+                .map(|view| view.anchor.center())
+                .unwrap_or_else(cursor_now);
             let pending = crate::shot::plan_add(
                 &expr,
                 &fields,
@@ -3109,6 +3143,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                 session: session.clone(),
                 plan,
                 edit_before_add,
+                anchor_point,
             });
             if let Some(pending) = pending {
                 x.pending_shots.push_back(pending);
@@ -3273,18 +3308,19 @@ fn theme_from_config(popup: &crate::config::PopupConfig) -> Theme {
         let css_path = crate::paths::beside_exe("popup.css");
         std::fs::read_to_string(&css_path).ok()
     } else {
-        None
+        crate::ui::theme::preset_theme_css(&popup.theme).map(str::to_string)
     };
     theme_from_config_with_css(popup, css.as_deref())
 }
 
 fn theme_from_config_with_css(popup: &crate::config::PopupConfig, css: Option<&str>) -> Theme {
-    let mut theme = match popup.theme.as_str() {
-        "light" => Theme::light(),
-        _ => Theme::dark(),
+    let mut theme = if popup.theme == "light" || crate::ui::theme::is_light_preset(&popup.theme) {
+        Theme::light()
+    } else {
+        Theme::dark()
     };
     theme.font_name = popup.font.clone();
-    if popup.theme == "custom" {
+    if popup.theme == "custom" || crate::ui::theme::preset_theme_css(&popup.theme).is_some() {
         if let Some(css) = css {
             let errors = crate::ui::css::parse(css, &mut theme);
             for e in &errors {
@@ -3308,10 +3344,7 @@ struct LiveSettings {
     language: String,
     exclude_from_capture: bool,
     show_lookup_log: bool,
-    max_height_percent: i32,
-    max_width_percent: i32,
     scroll_popup: bool,
-    side_panel: bool,
     summary_chars: usize,
     anki_enabled: bool,
     overwrite_duplicates: bool,
@@ -3364,10 +3397,7 @@ fn derive(cfg: &ResolvedConfig) -> LiveSettings {
         language: cfg.ocr.language.clone(),
         exclude_from_capture: cfg.popup.exclude_from_capture,
         show_lookup_log: cfg.debug.show_lookup_log,
-        max_height_percent: i32::from(cfg.popup.max_height_percent),
-        max_width_percent: i32::from(cfg.popup.max_width_percent),
         scroll_popup: cfg.popup.scroll_popup,
-        side_panel: cfg.popup.side_panel,
         summary_chars: cfg.popup.summary_chars,
         anki_enabled: cfg.anki.enabled,
         overwrite_duplicates: cfg.anki.overwrite_duplicates,
@@ -3417,26 +3447,10 @@ fn worker_settings(live: &LiveSettings, dicts: &[DictInfo]) -> WorkerSettings {
 }
 
 
-fn sync_popup_capture_guard(x: &Exec<'_>) {
-    let needed = capture_guard_needed(
-        x.popup.capture_exclusion(),
-        x.overlay.map(Overlay::capture_exclusion),
-        x.anki_button.map(AnkiButton::capture_exclusion),
-    ) || x.parent_popups.borrow().iter()
-        .any(|(popup, _)| popup.capture_exclusion().needs_capture_guard());
+fn sync_popup_capture_guard(x: &Exec<'_>, exclude_from_capture: bool) {
+    let needed = !exclude_from_capture
+        || x.overlay.is_some_and(|o| o.capture_exclusion().needs_capture_guard());
     x.capture_guard_active.store(needed, Ordering::SeqCst);
-}
-
-/// Returns true when at least one window needs the Capture guard.
-/// `None` means that the window does not exist.
-fn capture_guard_needed(
-    popup: CaptureExclusion,
-    overlay: Option<CaptureExclusion>,
-    button: Option<CaptureExclusion>,
-) -> bool {
-    popup.needs_capture_guard()
-        || overlay.is_some_and(CaptureExclusion::needs_capture_guard)
-        || button.is_some_and(CaptureExclusion::needs_capture_guard)
 }
 
 
@@ -3491,6 +3505,7 @@ fn search_windows_handle_message(
 }
 
 
+#[cfg(test)]
 fn open_search_window_mode(
     windows: &mut Vec<crate::ui::search_window::SearchWindow>,
     database: &Path,
@@ -3664,6 +3679,15 @@ mod tests {
         popup.theme = "custom".into();
         let custom = theme_from_config_with_css(&popup, Some(css));
         assert_eq!(custom.headword_text, (0x12, 0x34, 0x56));
+
+        popup.theme = "catppuccin-mocha".into();
+        let mocha = theme_from_config(&popup);
+        assert_eq!(mocha.background, (0x1e, 0x1e, 0x2e));
+        assert_eq!(mocha.headword_text, (0xcd, 0xd6, 0xf4));
+
+        popup.theme = "catppuccin-latte".into();
+        let latte = theme_from_config(&popup);
+        assert_eq!(latte.background, (0xef, 0xf1, 0xf5));
     }
 
     #[test]
@@ -4325,20 +4349,20 @@ mod tests {
         );
     }
 
-    /// Do not remove the last Dictionary.
+    /// Removing the last Dictionary empties the library and database.
     #[test]
-    fn an_apply_that_would_empty_the_library_is_refused() {
+    fn an_apply_that_empties_the_library_succeeds() {
         let (dir, _guard) = edit_scratch("last_one");
         let library = dir.join("library");
         let db = built_db(&dir, &library);
         let form = staged_form(&[], &["FixtureTerms"]);
 
         let (tx, _rx) = mpsc::channel::<EditMsg>();
-        let err = apply_edits(&db, &library, &form, &tx).expect_err("the last one is refused");
+        let report = apply_edits(&db, &library, &form, &tx).expect("removing the last one succeeds");
 
-        assert!(format!("{err:#}").contains("no dictionary"), "{err:#}");
-        assert_eq!(1, dict_rows(&db).len(), "the database must be untouched");
-        assert!(library.join("terms.zip").exists(), "the archive must stay");
+        assert!(report.dicts.is_empty(), "report should list no dictionaries");
+        assert!(dict_rows(&db).is_empty(), "the database must have no dictionaries");
+        assert!(!library.join("terms.zip").exists(), "the archive must be removed");
     }
 
     #[test]
@@ -4771,6 +4795,7 @@ mod tests {
             session,
             plan: cat_add_plan(picture_path.clone()),
             edit_before_add: false,
+            anchor_point: PhysPoint { x: 0, y: 0 },
         };
 
         let command = parked_add_command(

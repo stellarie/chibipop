@@ -6,9 +6,22 @@
   interface Props {
     themeName: string;
     customCss?: string;
+    customHtml?: string;
+    customJs?: string;
+    ankiEnabled?: boolean;
+    initialSentence?: string | null;
+    onConsumedInitialSentence?: () => void;
   }
 
-  let { themeName, customCss = '' }: Props = $props();
+  let {
+    themeName,
+    customCss = '',
+    customHtml = '',
+    customJs = '',
+    ankiEnabled = false,
+    initialSentence = null,
+    onConsumedInitialSentence,
+  }: Props = $props();
 
   let text = $state('');
   let loading = $state(false);
@@ -16,6 +29,21 @@
   let result = $state<SearchResultDto | null>(null);
   let invokeError = $state<string | null>(null);
   let requestSeq = 0;
+
+  $effect(() => {
+    if (!initialSentence || !initialSentence.trim()) return;
+    const incoming = initialSentence;
+    text = incoming;
+    clearSelection();
+    onConsumedInitialSentence?.();
+    const list = [...incoming];
+    const firstIdx = list.findIndex((c) => c.trim().length > 0);
+    if (firstIdx >= 0) {
+      queueMicrotask(() => {
+        lookupAt(firstIdx);
+      });
+    }
+  });
 
   let chars = $derived<string[]>([...text]);
   let hasText = $derived(text.trim().length > 0);
@@ -162,7 +190,15 @@
     {:else}
       <div class="card-list">
         {#each cards as card, idx (`${card.expression}-${card.reading ?? ''}-${idx}`)}
-          <PopupCardView {card} {themeName} {customCss} />
+          <PopupCardView
+            {card}
+            {themeName}
+            {customCss}
+            {customHtml}
+            {customJs}
+            {ankiEnabled}
+            sentence={text.trim() || null}
+          />
         {/each}
       </div>
     {/if}

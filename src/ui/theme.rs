@@ -189,3 +189,61 @@ impl Theme {
     }
 }
 
+/// Built-in preset theme slugs embedded from `themes/*.css`.
+pub const PRESET_THEMES: &[&str] = &[
+    "midnight-purple",
+    "ocean-breeze",
+    "sakura-light",
+    "warm-paper",
+    "catppuccin-mocha",
+    "catppuccin-latte",
+    "tokyo-night",
+    "nord",
+    "matcha-green",
+    "gruvbox-dark",
+];
+
+/// Returns embedded CSS for a built-in preset theme slug.
+pub fn preset_theme_css(name: &str) -> Option<&'static str> {
+    match name {
+        "midnight-purple" => Some(include_str!("../../themes/midnight-purple.css")),
+        "ocean-breeze" => Some(include_str!("../../themes/ocean-breeze.css")),
+        "sakura-light" => Some(include_str!("../../themes/sakura-light.css")),
+        "warm-paper" => Some(include_str!("../../themes/warm-paper.css")),
+        "catppuccin-mocha" => Some(include_str!("../../themes/catppuccin-mocha.css")),
+        "catppuccin-latte" => Some(include_str!("../../themes/catppuccin-latte.css")),
+        "tokyo-night" => Some(include_str!("../../themes/tokyo-night.css")),
+        "nord" => Some(include_str!("../../themes/nord.css")),
+        "matcha-green" => Some(include_str!("../../themes/matcha-green.css")),
+        "gruvbox-dark" => Some(include_str!("../../themes/gruvbox-dark.css")),
+        _ => None,
+    }
+}
+
+/// Returns true when a preset uses the light base theme.
+pub fn is_light_preset(name: &str) -> bool {
+    matches!(name, "sakura-light" | "catppuccin-latte")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_preset_themes_parse_without_errors() {
+        for &slug in PRESET_THEMES {
+            let css = preset_theme_css(slug).expect("preset CSS must exist");
+            let mut theme = if is_light_preset(slug) {
+                Theme::light()
+            } else {
+                Theme::dark()
+            };
+            let errors = crate::ui::css::parse(css, &mut theme);
+            assert!(errors.is_empty(), "preset {slug} had CSS errors: {errors:?}");
+        }
+        assert!(preset_theme_css("dark").is_none());
+        assert!(preset_theme_css("light").is_none());
+        assert!(preset_theme_css("custom").is_none());
+    }
+}
+

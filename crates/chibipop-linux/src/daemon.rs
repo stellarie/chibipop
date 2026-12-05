@@ -6001,6 +6001,23 @@ mod tests {
     /// The test can then assert one known duplicate.
     fn canned_reply(request: &serde_json::Value) -> String {
         match request.get("action").and_then(|a| a.as_str()) {
+            Some("canAddNotesWithErrorDetail") => {
+                let notes = request
+                    .get("params")
+                    .and_then(|p| p.get("notes"))
+                    .and_then(|n| n.as_array())
+                    .map_or(0, Vec::len);
+                let items: Vec<&str> = (0..notes)
+                    .map(|i| {
+                        if i == 0 {
+                            "{\"canAdd\":false,\"error\":\"cannot create note because it is a duplicate\"}"
+                        } else {
+                            "{\"canAdd\":true,\"error\":null}"
+                        }
+                    })
+                    .collect();
+                format!("{{\"result\":[{}],\"error\":null}}", items.join(","))
+            }
             Some("canAddNotes") => {
                 let notes = request
                     .get("params")
@@ -6081,7 +6098,7 @@ mod tests {
 
         let seen = anki.seen();
         assert_eq!(1, seen.len(), "one check, one request: {seen:?}");
-        assert_eq!(Some("canAddNotes"), seen[0]["action"].as_str());
+        assert_eq!(Some("canAddNotesWithErrorDetail"), seen[0]["action"].as_str());
         let notes = seen[0]["params"]["notes"].as_array().expect("the notes");
         assert_eq!(2, notes.len(), "one note per expression: {notes:?}");
         assert_eq!(Some("Mining"), notes[0]["deckName"].as_str());

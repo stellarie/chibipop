@@ -5,7 +5,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, HANDLE, DUPLICATE_SAME_ACCESS,
+    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::Console::{
@@ -45,8 +45,13 @@ struct CaptureState {
 /// Starts live log capture.
 pub fn start_capture() -> Result<CaptureGuard> {
     let result = start_capture_inner();
-    if let Err(error) = &result {
-        append_log(&format!("chibipop: live log capture unavailable: {error:#}\n"));
+    match &result {
+        Ok(_) => {
+            eprintln!("chibipop v{} live log capture active", env!("CARGO_PKG_VERSION"));
+        }
+        Err(error) => {
+            append_log(&format!("chibipop: live log capture unavailable: {error:#}\n"));
+        }
     }
     result
 }
@@ -133,10 +138,12 @@ struct PreparedStream {
 
 impl PreparedStream {
     fn new(kind: STD_HANDLE, name: &str) -> Result<Self> {
-        let original = get_standard_handle(kind)?;
-        let sink = match original {
-            Some(handle) => ForwardSink::new(duplicate_handle(handle)?),
-            None => ForwardSink::None,
+        let (original_raw, sink) = match get_standard_handle(kind) {
+            Some(handle) => match duplicate_optional_handle(handle) {
+                Some(dup) => (handle_raw(handle), ForwardSink::new(dup)),
+                None => (0, ForwardSink::None),
+            },
+            None => (0, ForwardSink::None),
         };
         let (reader, writer) = create_pipe()?;
         let (done_tx, done) = mpsc::channel();
@@ -149,7 +156,7 @@ impl PreparedStream {
             .context("starting a diagnostic reader")?;
         Ok(Self {
             kind,
-            original: original.map_or(0, handle_raw),
+            original: original_raw,
             writer: Some(writer),
             worker: Some(worker),
             done,
@@ -328,13 +335,11 @@ fn reader_loop(
     let _ = done.send(());
 }
 
-fn get_standard_handle(kind: STD_HANDLE) -> Result<Option<HANDLE>> {
+fn get_standard_handle(kind: STD_HANDLE) -> Option<HANDLE> {
     // SAFETY: `kind` is one of the two standard output handle identifiers.
-    let handle = unsafe { GetStdHandle(kind) }.context("reading a standard handle")?;
-    if handle.is_invalid() {
-        Ok(None)
-    } else {
-        Ok(Some(handle))
+    match unsafe { GetStdHandle(kind) } {
+        Ok(handle) if !handle.is_invalid() => Some(handle),
+        _ => None,
     }
 }
 
@@ -347,10 +352,10 @@ fn set_standard_handle(kind: STD_HANDLE, handle: HANDLE) -> Result<()> {
     unsafe { SetStdHandle(kind, handle) }.context("setting a standard handle")
 }
 
-fn duplicate_handle(handle: HANDLE) -> Result<OwnedHandle> {
+fn duplicate_optional_handle(handle: HANDLE) -> Option<OwnedHandle> {
     let mut duplicate = HANDLE::default();
     // SAFETY: The current process owns `handle`. `duplicate` is writable storage.
-    unsafe {
+    let result = unsafe {
         let process = GetCurrentProcess();
         DuplicateHandle(
             process,
@@ -361,9 +366,11 @@ fn duplicate_handle(handle: HANDLE) -> Result<OwnedHandle> {
             false,
             DUPLICATE_SAME_ACCESS,
         )
+    };
+    match result {
+        Ok(()) if !duplicate.is_invalid() => Some(OwnedHandle(duplicate)),
+        _ => None,
     }
-    .context("duplicating a standard handle")?;
-    Ok(OwnedHandle(duplicate))
 }
 
 fn create_pipe() -> Result<(OwnedHandle, OwnedHandle)> {

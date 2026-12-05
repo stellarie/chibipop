@@ -1,16 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ankiFetchFields,
+    ankiTestAndRefresh,
     applySettings,
     clearLookupCache,
     dictionaryStageAdd,
     dictionaryStageRemove,
     getInitialState,
+    hardResetDictionaries,
     installMeikiocr,
-    loadPopupCss,
+    loadPopupAssets,
     onExternalConfigUpdated,
     onLogUpdate,
     onMeikiocrProgress,
+    onOpenAnkiEditor,
+    onOpenSentenceSearch,
+    onPopupAssetsUpdated,
     onProgress,
     onRuntimeStatus,
     onSelectTab,
@@ -18,9 +24,13 @@
     profileAction,
     quitApp,
     reloadFromDisk,
+    repairDictionaryDb,
     setShowAdvanced,
+    submitAnkiEditor,
+    takePendingSentence,
+    writeEditedAnkiCard,
   } from './lib/api';
-  import { TAB_GROUPS, TABS } from './lib/layout';
+  import { SIMPLE_TABS, TAB_GROUPS, TABS, type NavTabId } from './lib/layout';
   import type {
     Bind,
     DictionaryItemDto,
@@ -30,9 +40,9 @@
     ProfileActionDto,
     RankingStrategy,
     SettingsStateDto,
-    TabId,
   } from './lib/types';
 
+  import AnkiCardEditorModal from './lib/components/AnkiCardEditorModal.svelte';
   import CssEditorModal from './lib/components/CssEditorModal.svelte';
   import FooterBar from './lib/components/FooterBar.svelte';
   import SetupBanners from './lib/components/SetupBanners.svelte';
@@ -49,28 +59,79 @@
   import SearchTab from './lib/tabs/SearchTab.svelte';
   import SentenceSearchTab from './lib/tabs/SentenceSearchTab.svelte';
   import ShortcutsTab from './lib/tabs/ShortcutsTab.svelte';
+  import SimpleSetupTab from './lib/tabs/SimpleSetupTab.svelte';
 
   const MAX_LOG_CHARS = 120_000;
+  const TOP_GROUPS = TAB_GROUPS.filter((g) => g !== 'Search');
+  const SEARCH_TABS = TABS.filter((t) => t.group === 'Search');
+  const ALL_TABS = [...SIMPLE_TABS, ...TABS];
 
   let state = $state<SettingsStateDto | null>(null);
-  let activeTab = $state<TabId>('popup');
+  let activeTab = $state<NavTabId>('quick-setup');
   let dirty = $state(false);
   let busy = $state(false);
+  let repairingDicts = $state(false);
+  let hardResetting = $state(false);
   let progressStatus = $state('');
   let statusText = $state('');
   let statusIsError = $state(false);
   let cssModalOpen = $state(false);
-  let customPopupCss = $state('');
+  let popupAssets = $state<{ css: string; html: string; js: string }>({
+    css: '',
+    html: '',
+    js: '',
+  });
   let screenshotResetTargets = $state(false);
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
+  let pendingSentence = $state<string | null>(null);
+  let ankiDecks = $state<string[]>([]);
+  let ankiModels = $state<string[]>([]);
+  let ankiFields = $state<string[]>([]);
+  let ankiStatus = $state('');
+  let ankiTesting = $state(false);
+
+  type AnkiEditorSession =
+    | {
+        mode: 'ipc';
+        requestId: number;
+        expression: string;
+        deck: string;
+        model: string;
+        fields: [string, string][];
+      }
+    | {
+        mode: 'search';
+        expression: string;
+        deck: string;
+        model: string;
+        fields: [string, string][];
+        resolve: (msg: string) => void;
+        reject: (err: unknown) => void;
+      };
+
+  interface SearchAnkiEditorDetail {
+    expression: string;
+    reading: string | null;
+    sentence: string | null;
+    glossary: string;
+    glossary_html: string;
+    pitch_html: string | null;
+    frequency: string | null;
+    resolve: (msg: string) => void;
+    reject: (err: unknown) => void;
+  }
+
+  let ankiEditorSession = $state<AnkiEditorSession | null>(null);
+  let ankiEditorSaving = $state(false);
+  let ankiEditorError = $state<string | null>(null);
 
   let visibleTabs = $derived(
     TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
   );
 
   let activeTabMeta = $derived(
-    TABS.find((t) => t.id === activeTab) ?? TABS[0],
+    ALL_TABS.find((t) => t.id === activeTab) ?? SIMPLE_TABS[0],
   );
 
   let activeProfile = $derived(
@@ -81,8 +142,15 @@
     state ? state.staged_adds.length + state.staged_removes.length : 0,
   );
 
-  function tabHasWarning(tabId: TabId): boolean {
+  function tabHasWarning(tabId: NavTabId): boolean {
     if (!state) return false;
+    if (tabId === 'quick-setup') {
+      return (
+        state.setup_warnings.no_dictionaries ||
+        state.setup_warnings.ocr_language_unavailable ||
+        state.setup_warnings.anki_unmapped
+      );
+    }
     if (tabId === 'dictionaries') return state.setup_warnings.no_dictionaries;
     if (tabId === 'text-recognition') return state.setup_warnings.ocr_language_unavailable;
     if (tabId === 'anki') return state.setup_warnings.anki_unmapped;
@@ -113,9 +181,18 @@
   function applyState(next: SettingsStateDto, preserveTab = true) {
     state = next;
     screenshotResetTargets = false;
-    if (!preserveTab && next.initial_tab) {
-      const match = TABS.find((t) => t.id === next.initial_tab);
-      if (match) activeTab = match.id;
+    if (next.pending_sentence && next.pending_sentence.trim().length > 0) {
+      pendingSentence = next.pending_sentence;
+      activeTab = 'sentence-search';
+    } else if (!preserveTab) {
+      if (next.initial_tab) {
+        const match = ALL_TABS.find((t) => t.id === next.initial_tab);
+        if (match) {
+          activeTab = match.id;
+          return;
+        }
+      }
+      activeTab = next.show_advanced ? 'popup' : 'quick-setup';
     }
   }
 
@@ -132,7 +209,16 @@
   onMount(() => {
     const unlisteners: (() => void)[] = [];
 
-    refreshState(false);
+    refreshState(false).then(() => {
+      takePendingSentence()
+        .then((s) => {
+          if (s && s.trim().length > 0) {
+            pendingSentence = s;
+            activeTab = 'sentence-search';
+          }
+        })
+        .catch(() => {});
+    });
 
     Promise.all([
       onRuntimeStatus((rs) => {
@@ -164,6 +250,27 @@
           activeTab = match.id;
         }
       }),
+      onOpenSentenceSearch(({ sentence }) => {
+        if (sentence && sentence.trim().length > 0) {
+          pendingSentence = sentence;
+          activeTab = 'sentence-search';
+        }
+      }),
+      onOpenAnkiEditor((payload) => {
+        ankiEditorError = null;
+        ankiEditorSaving = false;
+        ankiEditorSession = {
+          mode: 'ipc',
+          requestId: payload.request_id,
+          expression: payload.expression,
+          deck: payload.deck,
+          model: payload.model,
+          fields: payload.fields,
+        };
+      }),
+      onPopupAssetsUpdated((assets) => {
+        popupAssets = { css: assets.css, html: assets.html, js: assets.js };
+      }),
       onExternalConfigUpdated(() => {
         if (!dirty) {
           reloadFromDisk()
@@ -180,7 +287,58 @@
       unlisteners.push(...fns);
     });
 
+    const handleSearchAnkiEditor = (ev: Event) => {
+      const detail = (ev as CustomEvent<SearchAnkiEditorDetail>).detail;
+      if (!detail) return;
+      const ankiCfg = state?.cfg.anki;
+      const fieldMap = state?.field_map ?? ankiCfg?.field_map ?? [];
+      const furigana =
+        detail.reading && detail.reading !== detail.expression
+          ? `${detail.expression}[${detail.reading}]`
+          : detail.expression;
+      const sourceValues: Record<string, string> = {
+        expression: detail.expression,
+        reading: detail.reading ?? '',
+        furigana,
+        sentence: detail.sentence ?? '',
+        glossary: detail.glossary,
+        glossary_html: detail.glossary_html,
+        main_definition: detail.glossary,
+        main_definition_html: detail.glossary_html,
+        pitch: detail.pitch_html ?? '',
+        pitch_html: detail.pitch_html ?? '',
+        frequency: detail.frequency ?? '',
+      };
+
+      const fields: [string, string][] =
+        fieldMap.length > 0
+          ? fieldMap
+              .filter((m) => m.anki_field.trim().length > 0)
+              .map((m) => [m.anki_field, sourceValues[m.source] ?? ''])
+          : [
+              ['Expression', detail.expression],
+              ['Reading', detail.reading ?? ''],
+              ['Sentence', detail.sentence ?? ''],
+              ['Glossary', detail.glossary_html || detail.glossary],
+            ];
+
+      ankiEditorError = null;
+      ankiEditorSaving = false;
+      ankiEditorSession = {
+        mode: 'search',
+        expression: detail.expression,
+        deck: ankiCfg?.deck ?? '',
+        model: ankiCfg?.model ?? '',
+        fields,
+        resolve: detail.resolve,
+        reject: detail.reject,
+      };
+    };
+
+    window.addEventListener('chibipop:open-anki-editor', handleSearchAnkiEditor);
+
     return () => {
+      window.removeEventListener('chibipop:open-anki-editor', handleSearchAnkiEditor);
       for (const fn of unlisteners) fn();
     };
   });
@@ -206,16 +364,49 @@
   async function handleToggleAdvanced(next: boolean) {
     if (!state) return;
     state.show_advanced = next;
-    if (!next) {
-      const currentMeta = TABS.find((t) => t.id === activeTab);
-      if (currentMeta?.advancedOnly) {
+    if (next) {
+      if (activeTab === 'quick-setup') {
         activeTab = 'popup';
       }
+    } else if (activeTab !== 'dictionary-search' && activeTab !== 'sentence-search') {
+      activeTab = 'quick-setup';
     }
     try {
       await setShowAdvanced(next);
     } catch (err) {
       setStatus(String(err), true);
+    }
+  }
+
+  async function handleAnkiTest() {
+    if (!state) return;
+    ankiTesting = true;
+    ankiStatus = 'Testing AnkiConnect...';
+    try {
+      const res = await ankiTestAndRefresh(state.cfg.anki.url, state.cfg.anki.model);
+      ankiDecks = res.decks;
+      ankiModels = res.models;
+      ankiFields = res.fields;
+      ankiStatus = res.status;
+    } catch (err) {
+      ankiStatus = String(err);
+    } finally {
+      ankiTesting = false;
+    }
+  }
+
+  async function handleAnkiModelChange(model: string) {
+    if (!state) return;
+    state.cfg.anki.model = model;
+    dirty = true;
+    if (!model) {
+      ankiFields = [];
+      return;
+    }
+    try {
+      ankiFields = await ankiFetchFields(state.cfg.anki.url, model);
+    } catch {
+      ankiFields = [];
     }
   }
 
@@ -267,6 +458,44 @@
       setStatus(String(err), true);
     } finally {
       busy = false;
+    }
+  }
+
+  async function handleRepairDictionaries() {
+    if (!state || repairingDicts) return;
+    repairingDicts = true;
+    busy = true;
+    setStatus('Repairing and syncing dictionary database...', false);
+    try {
+      const next = await repairDictionaryDb();
+      applyState(next, true);
+      dirty = false;
+      setStatus('Dictionary database repaired and synced.', false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      repairingDicts = false;
+      busy = false;
+      progressStatus = '';
+    }
+  }
+
+  async function handleHardResetDictionaries() {
+    if (!state || hardResetting) return;
+    hardResetting = true;
+    busy = true;
+    setStatus('Hard resetting dictionaries...', false);
+    try {
+      const next = await hardResetDictionaries();
+      applyState(next, true);
+      dirty = false;
+      setStatus('Dictionaries hard reset. Library, database, and config cleared.', false);
+    } catch (err) {
+      setStatus(String(err), true);
+    } finally {
+      hardResetting = false;
+      busy = false;
+      progressStatus = '';
     }
   }
 
@@ -322,23 +551,61 @@
     }
   }
 
+  async function handleAnkiEditorCancel() {
+    const session = ankiEditorSession;
+    if (!session || ankiEditorSaving) return;
+    ankiEditorSession = null;
+    ankiEditorError = null;
+    if (session.mode === 'ipc') {
+      try {
+        await submitAnkiEditor(session.requestId, false, []);
+      } catch (err) {
+        setStatus(String(err), true);
+      }
+    } else {
+      session.resolve('Cancelled');
+    }
+  }
+
+  async function handleAnkiEditorConfirm(fields: [string, string][]) {
+    const session = ankiEditorSession;
+    if (!session || ankiEditorSaving) return;
+    ankiEditorSaving = true;
+    ankiEditorError = null;
+    try {
+      if (session.mode === 'ipc') {
+        await submitAnkiEditor(session.requestId, true, fields);
+        ankiEditorSession = null;
+        setStatus(`Submitted Anki card for "${session.expression}".`, false);
+      } else {
+        const msg = await writeEditedAnkiCard(session.expression, fields);
+        ankiEditorSession = null;
+        session.resolve(msg);
+      }
+    } catch (err) {
+      ankiEditorError = String(err);
+    } finally {
+      ankiEditorSaving = false;
+    }
+  }
+
   function markDirty() {
     dirty = true;
   }
 
-  function refreshCustomPopupCss() {
-    loadPopupCss()
-      .then((doc) => {
-        customPopupCss = doc.content;
+  function refreshCustomPopupAssets() {
+    loadPopupAssets()
+      .then((assets) => {
+        popupAssets = { css: assets.css, html: assets.html, js: assets.js };
       })
       .catch(() => {
-        customPopupCss = '';
+        popupAssets = { css: '', html: '', js: '' };
       });
   }
 
   $effect(() => {
     if (state?.cfg.popup.theme === 'custom') {
-      refreshCustomPopupCss();
+      refreshCustomPopupAssets();
     }
   });
 </script>
@@ -382,39 +649,80 @@
 
     <div class="app-body">
       <nav class="sidebar" aria-label="Settings sections">
-        {#each TAB_GROUPS as group}
-          {@const groupTabs = visibleTabs.filter((t) => t.group === group)}
-          {#if groupTabs.length > 0}
-            <div class="nav-group">
-              <div class="nav-group-title">{group}</div>
-              {#each groupTabs as tab (tab.id)}
-                <button
-                  type="button"
-                  class="nav-item"
-                  class:active={activeTab === tab.id}
-                  onclick={() => (activeTab = tab.id)}
-                >
-                  <span>{tab.label}</span>
-                  <span class="nav-badges">
-                    {#if tab.id === 'dictionaries' && stagedDictCount > 0}
-                      <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
-                    {/if}
-                    {#if tabHasWarning(tab.id)}
-                      <span class="nav-dot" title="Needs attention"></span>
-                    {/if}
-                  </span>
-                </button>
-              {/each}
-            </div>
-          {/if}
-        {/each}
+        {#if !state.show_advanced}
+          <div class="nav-group">
+            <div class="nav-group-title">Setup</div>
+            {#each SIMPLE_TABS as tab (tab.id)}
+              <button
+                type="button"
+                class="nav-item"
+                class:active={activeTab === tab.id}
+                onclick={() => (activeTab = tab.id)}
+              >
+                <span>{tab.label}</span>
+                <span class="nav-badges">
+                  {#if stagedDictCount > 0}
+                    <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                  {/if}
+                  {#if tabHasWarning(tab.id)}
+                    <span class="nav-dot" title="Needs attention"></span>
+                  {/if}
+                </span>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          {#each TOP_GROUPS as group}
+            {@const groupTabs = visibleTabs.filter((t) => t.group === group)}
+            {#if groupTabs.length > 0}
+              <div class="nav-group">
+                <div class="nav-group-title">{group}</div>
+                {#each groupTabs as tab (tab.id)}
+                  <button
+                    type="button"
+                    class="nav-item"
+                    class:active={activeTab === tab.id}
+                    onclick={() => (activeTab = tab.id)}
+                  >
+                    <span>{tab.label}</span>
+                    <span class="nav-badges">
+                      {#if tab.id === 'dictionaries' && stagedDictCount > 0}
+                        <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                      {/if}
+                      {#if tabHasWarning(tab.id)}
+                        <span class="nav-dot" title="Needs attention"></span>
+                      {/if}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {/each}
+        {/if}
+
+        <div
+          class="nav-group"
+          style="margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle);"
+        >
+          <div class="nav-group-title">Search</div>
+          {#each SEARCH_TABS as tab (tab.id)}
+            <button
+              type="button"
+              class="nav-item"
+              class:active={activeTab === tab.id}
+              onclick={() => (activeTab = tab.id)}
+            >
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+        </div>
       </nav>
 
       <main class="main-pane">
         <SetupBanners
           warnings={state.setup_warnings}
           runtimeStatus={state.runtime_status}
-          onNavigate={(tab) => (activeTab = tab)}
+          onNavigate={(tab) => (activeTab = state?.show_advanced ? tab : 'quick-setup')}
         />
 
         <div class="tab-scroll">
@@ -424,15 +732,52 @@
               <p class="page-subtitle">{activeTabMeta.description}</p>
             </header>
 
-            {#if activeTab === 'dictionary-search'}
+            {#if activeTab === 'quick-setup'}
+              <SimpleSetupTab
+                cfg={state.cfg}
+                binds={state.binds}
+                terms={state.terms}
+                stagedAdds={state.staged_adds}
+                stagedRemoves={state.staged_removes}
+                libraryEmpty={state.setup_warnings.no_dictionaries}
+                installedFonts={state.installed_fonts}
+                ocrLanguages={state.ocr_languages}
+                plugins={state.plugins}
+                enabledPlugins={state.cfg.plugins.enabled}
+                {meikiocrProgress}
+                fieldMap={state.field_map}
+                fieldSources={state.field_sources}
+                {ankiDecks}
+                {ankiModels}
+                {ankiFields}
+                {ankiStatus}
+                {ankiTesting}
+                onDirty={markDirty}
+                onAddDictionaries={handleAddDictionaries}
+                onRemoveDictionary={handleRemoveDictionary}
+                onOpenCssEditor={() => (cssModalOpen = true)}
+                onInstallMeikiocr={handleInstallMeikiocr}
+                onTogglePlugin={handleTogglePlugin}
+                onAnkiTest={handleAnkiTest}
+                onAnkiModelChange={handleAnkiModelChange}
+              />
+            {:else if activeTab === 'dictionary-search'}
               <SearchTab
                 themeName={state.cfg.popup.theme}
-                customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+                customCss={state.cfg.popup.theme === 'custom' ? popupAssets.css : ''}
+                customHtml={state.cfg.popup.theme === 'custom' ? popupAssets.html : ''}
+                customJs={state.cfg.popup.theme === 'custom' ? popupAssets.js : ''}
+                ankiEnabled={state.cfg.anki.enabled}
               />
             {:else if activeTab === 'sentence-search'}
               <SentenceSearchTab
                 themeName={state.cfg.popup.theme}
-                customCss={state.cfg.popup.theme === 'custom' ? customPopupCss : ''}
+                customCss={state.cfg.popup.theme === 'custom' ? popupAssets.css : ''}
+                customHtml={state.cfg.popup.theme === 'custom' ? popupAssets.html : ''}
+                customJs={state.cfg.popup.theme === 'custom' ? popupAssets.js : ''}
+                ankiEnabled={state.cfg.anki.enabled}
+                initialSentence={pendingSentence}
+                onConsumedInitialSentence={() => (pendingSentence = null)}
               />
             {:else if activeTab === 'popup'}
               <PopupTab
@@ -488,6 +833,8 @@
                 staleEntries={state.stale_entries}
                 driftNotice={state.drift_notice}
                 {busy}
+                repairing={repairingDicts}
+                {hardResetting}
                 {progressStatus}
                 onTermsChange={(next: DictionaryItemDto[]) => {
                   if (state) {
@@ -515,6 +862,8 @@
                 }}
                 onAddDictionaries={handleAddDictionaries}
                 onRemoveDictionary={handleRemoveDictionary}
+                onRepairDictionaries={handleRepairDictionaries}
+                onHardResetDictionaries={handleHardResetDictionaries}
               />
             {:else if activeTab === 'text-recognition'}
               <OcrTab
@@ -587,8 +936,20 @@
     onSaved={(msg) => {
       setStatus(msg, false);
       if (state?.cfg.popup.theme === 'custom') {
-        refreshCustomPopupCss();
+        refreshCustomPopupAssets();
       }
     }}
+  />
+
+  <AnkiCardEditorModal
+    open={ankiEditorSession !== null}
+    expression={ankiEditorSession?.expression ?? ''}
+    deck={ankiEditorSession?.deck ?? ''}
+    model={ankiEditorSession?.model ?? ''}
+    fields={ankiEditorSession?.fields ?? []}
+    saving={ankiEditorSaving}
+    error={ankiEditorError}
+    onCancel={handleAnkiEditorCancel}
+    onConfirm={handleAnkiEditorConfirm}
   />
 {/if}

@@ -167,7 +167,7 @@ pub fn trigger_key_name(vk: u16) -> String {
 #[serde(default)]
 pub struct PopupConfig {
     pub sub_popups: bool,
-    /// The theme name. Use `"dark"` or `"light"`.
+    /// The theme name (`"dark"`, `"light"`, `"custom"`, or a preset slug).
     pub theme: String,
     /// Hides the popup from screen capture.
     ///

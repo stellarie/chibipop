@@ -1,0 +1,79 @@
+/* chibipop popup theme */
+/* Catppuccin Latte — soft pastel light. */
+/* Best on: light base theme. */
+:root {
+  --accent: #8839ef;
+}
+
+/* Panel background, border, shape */
+.popup {
+  background-color: #eff1f5;
+  border-color: #ccd0da;
+  border-radius: 12px;
+  border-width: 1px;
+  padding: 14px;
+  font-family: "Noto Sans JP";
+  opacity: 0.96;
+}
+
+/* Main word */
+.headword {
+  color: #4c4f69;
+  font-size: 21px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Kana reading */
+.reading {
+  color: #7287fd;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Definition text */
+.body {
+  color: #5c5f77;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Dictionary name label */
+.dict-label {
+  color: #ea76cb;
+  font-size: 12px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Frequency badge */
+.frequency {
+  color: #7c7f93;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Other results (collapsed) */
+.collapsed {
+  color: #6c6f85;
+  font-size: 13px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Frequency, POS tags */
+.dimmed {
+  color: #9ca0b0;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Horizontal rule */
+.separator {
+  color: #ccd0da;
+  height: 1px;
+}

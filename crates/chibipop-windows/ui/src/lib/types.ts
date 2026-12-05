@@ -251,6 +251,7 @@ export interface SettingsStateDto {
   runtime_status: RuntimeStatusDto;
   logs: string;
   setup_warnings: SetupWarningsDto;
+  pending_sentence?: string | null;
 }
 
 export interface DraftUpdateDto {
@@ -361,4 +362,29 @@ export interface SentenceSearchDto {
   selected_index: number | null;
   cards: SearchCardDto[];
   error: string | null;
+}
+
+export interface OpenAnkiEditorEvent {
+  request_id: number;
+  expression: string;
+  deck: string;
+  model: string;
+  fields: [string, string][];
+}
+
+export interface ProcessDiagDto {
+  pid: number;
+  name: string;
+  role: string;
+  cpu_percent: number;
+  ram_mb: number;
+}
+
+export interface SystemDiagnosticsDto {
+  cpu_percent: number;
+  ram_mb: number;
+  gpu_percent: number | null;
+  gpu_mem_mb: number | null;
+  process_count: number;
+  processes?: ProcessDiagDto[];
 }

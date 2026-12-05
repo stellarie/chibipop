@@ -1,7 +1,10 @@
 //! Windows Named Pipe JSON-lines IPC client.
 
+pub use crate::settings_ipc::{
+    ClientToDaemon, DaemonToClient, PhysRectDto, PopupAssetsDto, PopupShowPayload,
+};
+
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
@@ -13,48 +16,6 @@ use windows::Win32::Storage::FileSystem::{
     FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
 };
 use windows::Win32::System::Pipes::{PeekNamedPipe, WaitNamedPipeW};
-
-/// Messages sent from the settings window to the daemon.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClientToDaemon {
-    Hello,
-    ReloadConfig,
-    ReloadDictionary,
-    ClearLookupCache,
-    OpenSearch { mode: String, profile_id: String },
-    RestartApp,
-    QuitApp,
-}
-
-/// Messages sent from the daemon to the settings window.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DaemonToClient {
-    Ack {
-        ok: bool,
-        message: String,
-    },
-    RuntimeStatus {
-        scanning: String,
-        ocr_backend: String,
-        anki_enabled: bool,
-        fallback_notice: Option<String>,
-    },
-    LogSnapshot {
-        revision: u64,
-        text: String,
-    },
-    LogLine {
-        revision: u64,
-        text: String,
-    },
-    ConfigUpdated,
-    ShowWindow {
-        tab: Option<String>,
-    },
-    Shutdown,
-}
 
 struct RawPipe(HANDLE);
 
@@ -165,7 +126,7 @@ impl IpcClient {
                         }
                     };
                     let Some(bytes) = chunk else {
-                        std::thread::sleep(Duration::from_millis(15));
+                        std::thread::sleep(Duration::from_millis(1));
                         continue;
                     };
                     let _ = pending.write_all(&bytes);

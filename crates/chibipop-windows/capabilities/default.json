@@ -3,7 +3,8 @@
   "identifier": "default",
   "description": "Default capability for Chibipop Settings",
   "windows": [
-    "main"
+    "main",
+    "popup"
   ],
   "permissions": [
     "core:default",
