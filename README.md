@@ -6,11 +6,13 @@ English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
 `chibipop` for Windows and Linux (≧∀≦)
 
+**Windows**: `v0.10.00`
+**Linux**: `v0.9.14`
 </div>
 
 point at a word to become dekiru 
 
-<img width="2560" height="1080" alt="chibipop shows Japanese and English definitions over a Japanese game menu" src="https://github.com/user-attachments/assets/58834926-8563-4741-815a-94ab4c7d9c09" />
+<img width="1576" height="741" alt="{3937EBEF-5214-4265-BF83-D1C6D4227DD3}" src="https://github.com/user-attachments/assets/89e88e75-d197-47fd-88f4-f9aa5d5b8d9d" />
 
 ---
 ## FAQ so that people dont scroll down
@@ -21,6 +23,8 @@ point at a word to become dekiru
 5. Q: can you find me a wife A: go to issues
 
 ### chibipop is in active development and has a rapid release cycle - we may break stuff from time-to-time (who doesnt)
+### NOTE: if you're updating to v0.10.00 for the first time, you might need to back up you old settings
+
 **now that you have read all of the above, proceed**
 ---
 
@@ -33,6 +37,8 @@ chibipop is a popup dictionary for Japanese. Point at a Japanese word on your sc
 On Windows, `chibipop.exe` is a single binary with an embedded Tauri v2 and Svelte 5 interface. It runs the non-focus-stealing popup, Settings, Dictionary Search, Sentence Search, and the Anki Card Editor. On Linux, chibipop provides a Wayland lookup daemon and a settings window.
 
 <p align="center"><img src="docs/architecture.png" alt="Diagram: chibipop reads text near your pointer, finds the word in your dictionary, and shows a popup that can send a card to Anki." width="860"></p>
+<img width="1874" height="992" alt="{4C6051D1-3239-4B79-B2F2-D63A237D0E42}" src="https://github.com/user-attachments/assets/cf55705d-acd1-4704-820c-7ead99dabdc5" />
+<img width="1870" height="992" alt="{2A19AC40-D332-4A91-9B27-C958980FFC22}" src="https://github.com/user-attachments/assets/916aa930-670a-4f4d-a487-bfbc6b829a4b" />
 
 ## What you need
 
