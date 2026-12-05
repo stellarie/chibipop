@@ -221,10 +221,17 @@ struct RuntimeScreenshotResult {
     result: crate::action::ScreenshotResult,
 }
 
+enum MeikiocrInstallEvent {
+    Progress(String),
+    Succeeded(String),
+    Failed(String),
+}
+
 struct SettingsStatus {
     gen: Option<u64>,
     text: String,
     restart_required: bool,
+    meikiocr_install: Option<MeikiocrInstallEvent>,
 }
 
 /// Sequence guards every snapshot. The generation identifies the Apply it can complete.
@@ -365,6 +372,7 @@ impl SettingsStatus {
             gen: None,
             text,
             restart_required: false,
+            meikiocr_install: None,
         }
     }
 
@@ -373,6 +381,7 @@ impl SettingsStatus {
             gen: None,
             text,
             restart_required: true,
+            meikiocr_install: None,
         }
     }
 
@@ -381,12 +390,191 @@ impl SettingsStatus {
             gen: Some(gen),
             text,
             restart_required: false,
+            meikiocr_install: None,
+        }
+    }
+
+    fn meikiocr(text: String, event: MeikiocrInstallEvent) -> Self {
+        Self {
+            gen: None,
+            text,
+            restart_required: false,
+            meikiocr_install: Some(event),
         }
     }
 
     fn matches(&self, current_gen: u64) -> bool {
         self.gen.is_none_or(|gen| gen == current_gen)
     }
+}
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static LAST_OCR_FALLBACK: Mutex<Option<String>> = Mutex::new(None);
+
+fn record_ocr_fallback(msg: String) {
+    if let Ok(mut slot) = LAST_OCR_FALLBACK.lock() {
+        *slot = Some(msg);
+    }
+}
+
+fn take_ocr_fallback() -> Option<String> {
+    LAST_OCR_FALLBACK.lock().ok().and_then(|mut slot| slot.take())
+}
+
+fn restart_current_exe() -> Result<()> {
+    let exe = std::env::current_exe().context("locating current executable")?;
+    let target = exe
+        .parent()
+        .map(|dir| dir.join("chibipop.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or(exe);
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    std::process::Command::new(&target)
+        .args(&args)
+        .spawn()
+        .with_context(|| format!("spawning {}", target.display()))?;
+    Ok(())
+}
+
+fn venv_python_path(plugin_dir: &Path) -> PathBuf {
+    plugin_dir.join(".venv").join("Scripts").join("python.exe")
+}
+
+fn venv_site_packages_path(plugin_dir: &Path) -> PathBuf {
+    plugin_dir.join(".venv").join("Lib").join("site-packages")
+}
+
+fn venv_create_candidates() -> &'static [(&'static str, &'static [&'static str])] {
+    &[
+        ("uv", &["venv", "--seed", ".venv"]),
+        ("py", &["-3", "-m", "venv", ".venv"]),
+        ("python", &["-m", "venv", ".venv"]),
+    ]
+}
+
+fn format_toml_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if !raw.contains('\'') {
+        format!("'{raw}'")
+    } else {
+        format!("\"{raw}\"")
+    }
+}
+
+fn update_meikiocr_config_toml(existing: &str, site_packages: &Path) -> String {
+    let entry = format!("meikiocr_path = {}", format_toml_path(site_packages));
+    let mut replaced = false;
+    let mut lines: Vec<String> = Vec::new();
+    for line in existing.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with('#')
+            && trimmed.strip_prefix("meikiocr_path").is_some_and(|rest| {
+                rest.trim_start().starts_with('=')
+            })
+        {
+            if !replaced {
+                lines.push(entry.clone());
+                replaced = true;
+            }
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if !replaced {
+        if !lines.is_empty() && !lines.last().is_some_and(|l| l.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push(entry);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn write_meikiocr_config(plugin_dir: &Path) -> Result<()> {
+    let cfg_path = plugin_dir.join("config.toml");
+    let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+    let site_packages = venv_site_packages_path(plugin_dir);
+    let updated = update_meikiocr_config_toml(&existing, &site_packages);
+    std::fs::write(&cfg_path, updated)
+        .with_context(|| format!("writing {}", cfg_path.display()))
+}
+
+fn run_hidden_cmd(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+    envs: &[(&str, &str)],
+) -> Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .current_dir(dir)
+        .creation_flags(CREATE_NO_WINDOW);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().with_context(|| format!("running {program}"))
+}
+
+fn run_meikiocr_install(plugin_dir: &Path, progress: impl Fn(&str)) -> Result<()> {
+    std::fs::create_dir_all(plugin_dir)
+        .with_context(|| format!("creating {}", plugin_dir.display()))?;
+    let venv_py = venv_python_path(plugin_dir);
+    if !venv_py.is_file() {
+        progress("Creating meikiocr virtual environment...");
+        for &(prog, args) in venv_create_candidates() {
+            if let Ok(out) = run_hidden_cmd(prog, args, plugin_dir, &[]) {
+                if out.status.success() && venv_py.is_file() {
+                    break;
+                }
+            }
+        }
+    }
+    if !venv_py.is_file() {
+        bail!("Could not create .venv: install Python 3 or uv and try again.");
+    }
+
+    progress("Installing meikiocr packages...");
+    let py_str = venv_py.to_string_lossy().into_owned();
+    let pkgs = ["meikiocr", "onnxruntime", "opencv-python-headless", "numpy"];
+    let installed_with_uv = {
+        let mut args = vec!["pip", "install", "--python", &py_str];
+        args.extend_from_slice(&pkgs);
+        run_hidden_cmd("uv", &args, plugin_dir, &[])
+            .is_ok_and(|out| out.status.success())
+    };
+    if !installed_with_uv {
+        let _ = run_hidden_cmd(&py_str, &["-m", "ensurepip", "--upgrade"], plugin_dir, &[]);
+        let _ = run_hidden_cmd(&py_str, &["-m", "pip", "install", "--upgrade", "pip"], plugin_dir, &[]);
+        let mut args = vec!["-m", "pip", "install"];
+        args.extend_from_slice(&pkgs);
+        let out = run_hidden_cmd(&py_str, &args, plugin_dir, &[])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("pip install failed: {}", err.trim());
+        }
+    }
+
+    progress("Downloading meikiocr models...");
+    let hf_cache = plugin_dir.join("hf-cache");
+    std::fs::create_dir_all(&hf_cache)
+        .with_context(|| format!("creating {}", hf_cache.display()))?;
+    let hf_str = hf_cache.to_string_lossy().into_owned();
+    let warm = run_hidden_cmd(
+        &py_str,
+        &["-c", "import meikiocr; meikiocr.MeikiOCR(provider='CPUExecutionProvider')"],
+        plugin_dir,
+        &[("HF_HOME", &hf_str), ("HF_HUB_OFFLINE", "0")],
+    )?;
+    if !warm.status.success() {
+        let err = String::from_utf8_lossy(&warm.stderr);
+        bail!("meikiocr model download failed: {}", err.trim());
+    }
+
+    write_meikiocr_config(plugin_dir)?;
+    Ok(())
 }
 
 /// Runs the settings window without a tray.
@@ -448,6 +636,21 @@ pub fn settings_only(
                     if status.restart_required {
                         window.set_restart_required(true);
                     }
+                    if let Some(ev) = status.meikiocr_install {
+                        match ev {
+                            MeikiocrInstallEvent::Progress(msg) => {
+                                window.set_meikiocr_installing(true, &msg);
+                            }
+                            MeikiocrInstallEvent::Succeeded(msg) => {
+                                window.set_meikiocr_installing(false, &msg);
+                                window.auto_enable_meikiocr();
+                                window.set_status("MeikiOCR installed and selected. Click Apply to save.");
+                            }
+                            MeikiocrInstallEvent::Failed(msg) => {
+                                window.set_meikiocr_installing(false, &msg);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -465,18 +668,26 @@ pub fn settings_only(
                 DispatchMessageW(&msg);
             }
         }
-        if matches!(
-            service_settings_click(
-                &window,
-                &settings_tx,
-                &detect_tx,
-                &mut detect_gen,
-                tid,
-                &mut css_editor_so,
-            ),
-            Some(SettingsClick::ClearLookupCache)
-        ) && confirm_lookup_cache(window.hwnd()) {
-            window.set_status("Lookup cache unchanged: Chibipop is not running.");
+        match service_settings_click(
+            &window,
+            &settings_tx,
+            &detect_tx,
+            &mut detect_gen,
+            tid,
+            &mut css_editor_so,
+        ) {
+            Some(SettingsClick::ClearLookupCache) if confirm_lookup_cache(window.hwnd()) => {
+                window.set_status("Lookup cache unchanged: Chibipop is not running.");
+            }
+            Some(SettingsClick::RestartApp) => {
+                remember_settings_position(&window);
+                crate::diagnostics::shutdown_capture();
+                match restart_current_exe() {
+                    Ok(()) => return Ok(()),
+                    Err(e) => window.set_status(&format!("Restart failed: {e:#}")),
+                }
+            }
+            _ => {}
         }
         if let Some(mode) = window.take_search_request() {
             let session = crate::config::load_or_create(config_path)
@@ -1504,6 +1715,43 @@ fn service_settings_click(
             None
         }
         Some(SettingsClick::ClearLookupCache) => Some(SettingsClick::ClearLookupCache),
+        Some(SettingsClick::RestartApp) => Some(SettingsClick::RestartApp),
+        Some(SettingsClick::InstallMeikiocr) => {
+            let start_msg = "Installing meikiocr (creating venv & downloading packages)...";
+            w.set_meikiocr_installing(true, start_msg);
+            w.set_status(start_msg);
+            let tx = tx.clone();
+            let plugin_dir = crate::paths::beside_exe("plugins").join("meikiocr");
+            thread::spawn(move || {
+                let notify = |status: SettingsStatus| {
+                    let _ = tx.send(status);
+                    // SAFETY: This call wakes the main loop.
+                    unsafe {
+                        let _ = PostThreadMessageW(tid, WM_APP_SETTINGS, WPARAM(0), LPARAM(0));
+                    }
+                };
+                let result = run_meikiocr_install(&plugin_dir, |step| {
+                    notify(SettingsStatus::meikiocr(
+                        step.to_string(),
+                        MeikiocrInstallEvent::Progress(step.to_string()),
+                    ));
+                });
+                match result {
+                    Ok(()) => notify(SettingsStatus::meikiocr(
+                        "MeikiOCR installed and ready.".into(),
+                        MeikiocrInstallEvent::Succeeded("Installed and ready".into()),
+                    )),
+                    Err(e) => {
+                        let msg = format!("MeikiOCR install failed: {e:#}");
+                        notify(SettingsStatus::meikiocr(
+                            msg.clone(),
+                            MeikiocrInstallEvent::Failed(msg),
+                        ));
+                    }
+                }
+            });
+            None
+        }
         None => None,
     }
 }
@@ -1656,6 +1904,9 @@ fn sync_runtime_status(
     }
     let (language, engine) = runtime_status_labels(&next.1);
     window.set_runtime_status(&language, &engine, anki_enabled);
+    if let Some(msg) = take_ocr_fallback() {
+        window.set_status(&msg);
+    }
     *shown = Some(next);
 }
 
@@ -1929,6 +2180,9 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     // An authorized add that waits for a region.
     // See `PendingShot`.
     let mut pending_shots = std::collections::VecDeque::<PendingShot>::new();
+    let mut pending_edits = std::collections::VecDeque::<PendingEdit>::new();
+    let mut force_edit_next_add = false;
+    let mut pending_auto_apply = false;
     let mut want_settings = false;
     // Track popup pointer edges and the latest drag point.
     let mut pointer_buttons = 0u8;
@@ -2083,6 +2337,8 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     main_tid,
                     want_settings: &mut want_settings,
                     pending_shots: &mut pending_shots,
+                    pending_edits: &mut pending_edits,
+                    force_edit_next_add: &mut force_edit_next_add,
                     analysis: &analysis_service,
                     pointer_buttons: &mut pointer_buttons,
                     last_pointer: &mut last_pointer,
@@ -2223,7 +2479,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             // SAFETY: `w.hwnd()` stays live until `SettingsWindow` drops.
             // `msg` is this loop's stack storage.
             let handled = unsafe { IsDialogMessageW(w.hwnd(), &msg) }.as_bool();
-            let cache_click = service_settings_click(
+            let settings_click = service_settings_click(
                 w,
                 &settings_tx,
                 &detect_tx,
@@ -2231,7 +2487,28 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 main_tid,
                 &mut css_editor,
             );
-            if matches!(cache_click, Some(SettingsClick::ClearLookupCache))
+            if matches!(settings_click, Some(SettingsClick::RestartApp)) {
+                join_save(&mut save_job);
+                while let Ok(result) = save_rx.try_recv() {
+                    finish_save(
+                        None,
+                        &mut settings_form,
+                        &dicts,
+                        &mut pending_apply_save,
+                        result,
+                        config_path,
+                        save_sequence,
+                    );
+                }
+                remember_settings_position(w);
+                crate::diagnostics::shutdown_capture();
+                match restart_current_exe() {
+                    // SAFETY: Posts WM_QUIT to this thread's loop.
+                    Ok(()) => unsafe { PostQuitMessage(0) },
+                    Err(e) => w.set_status(&format!("Restart failed: {e:#}")),
+                }
+            }
+            if matches!(settings_click, Some(SettingsClick::ClearLookupCache))
                 && confirm_lookup_cache(w.hwnd())
             {
                 if cache_bust.is_some() {
@@ -2693,7 +2970,13 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     pointer_buttons |= bit;
                     if let Some((local, scroll)) = popup_local(&controller, edge.point) {
                         if anki_button_hit(&controller, anki_button.as_ref(), edge.point) {
-                            if button == Button::Primary {
+                            if button == Button::Secondary {
+                                force_edit_next_add = true;
+                                drive!(Event::AddRequested);
+                                if !controller.popup().is_some_and(|v| v.anki.adding) {
+                                    force_edit_next_add = false;
+                                }
+                            } else if button == Button::Primary {
                                 drive!(Event::AddRequested);
                             }
                             continue;
@@ -2738,10 +3021,17 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 pointer_buttons = 0;
                 last_pointer = None;
                 last_pointer_text = None;
+                force_edit_next_add = false;
             }
 
             // Use direct WM_LBUTTONDOWN as a fallback.
-            if anki_button.as_ref().is_some_and(|b| b.take_click()) {
+            if anki_button.as_ref().is_some_and(|b| b.take_edit_click()) {
+                force_edit_next_add = true;
+                drive!(Event::AddRequested);
+                if !controller.popup().is_some_and(|v| v.anki.adding) {
+                    force_edit_next_add = false;
+                }
+            } else if anki_button.as_ref().is_some_and(|b| b.take_click()) {
                 drive!(Event::AddRequested);
             }
 
@@ -2864,7 +3154,12 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         }
                     }
                 } else {
-                    match w.take_outcome() {
+                    let outcome = if std::mem::take(&mut pending_auto_apply) {
+                        Some(SettingsOutcome::Apply)
+                    } else {
+                        w.take_outcome()
+                    };
+                    match outcome {
                         // Keep the tray and hide only the settings window.
                         Some(SettingsOutcome::Cancel) => {
                             pending_apply_save = None;
@@ -3086,6 +3381,21 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         if status.restart_required {
                             w.set_restart_required(true);
                         }
+                        if let Some(ev) = status.meikiocr_install {
+                            match ev {
+                                MeikiocrInstallEvent::Progress(msg) => {
+                                    w.set_meikiocr_installing(true, &msg);
+                                }
+                                MeikiocrInstallEvent::Succeeded(msg) => {
+                                    w.set_meikiocr_installing(false, &msg);
+                                    w.auto_enable_meikiocr();
+                                    pending_auto_apply = true;
+                                }
+                                MeikiocrInstallEvent::Failed(msg) => {
+                                    w.set_meikiocr_installing(false, &msg);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3306,7 +3616,16 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         }
                     }
                 }
-                Ok(None) => None,
+                Ok(None) => {
+                    if crate::action::selection::take_window_miss() {
+                        let msg = "No visible application window matched the clicked point; try holding Alt to drag a region.";
+                        eprintln!("chibipop: {msg}");
+                        if let Some(w) = &settings {
+                            w.set_status(msg);
+                        }
+                    }
+                    None
+                }
                 Err(error) => {
                     eprintln!("chibipop: resolving the screenshot target failed: {error:#}");
                     None
@@ -3321,21 +3640,96 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 let _ = popup.show_without_activating();
             }
             sync_anki_button(anki_button.as_ref(), view);
-            match selected {
-                Some((_target, cap)) => {
-                    let anki = anki_snapshot(&pending.session);
-                    let job = parked_add_command(
-                        pending,
-                        anki,
-                        cap.buf,
-                        cap.w,
-                        cap.h,
+            if pending.edit_before_add {
+                let anki = anki_snapshot(&pending.session);
+                let initial = anki::preview_mapped_fields(&pending.plan.fields, &anki.field_map);
+                disarm_for_selection(&popup, &mut pointer_buttons);
+                let edited = crate::ui::anki_editor::edit_fields_modal(&pending.plan.expr, &initial);
+                for event in selection_release_events(Hooks::take_configured_binds()) {
+                    drive!(event);
+                }
+                match edited {
+                    None => {
+                        drive!(Event::NoteWritten {
+                            id: pending.id,
+                            expr: pending.plan.expr,
+                            session: pending.session,
+                            status: NoteWriteStatus::Failed,
+                        });
+                    }
+                    Some(mapped) => match selected {
+                        Some((_target, cap)) => {
+                            spawn_save_and_add_mapped(
+                                pending.id,
+                                pending.plan,
+                                mapped,
+                                pending.session,
+                                cap.buf,
+                                cap.w,
+                                cap.h,
+                                &add_tx,
+                                main_tid,
+                            );
+                        }
+                        None => {
+                            spawn_add_mapped_note(
+                                pending.id,
+                                pending.plan.expr,
+                                mapped,
+                                pending.session,
+                                &add_tx,
+                                main_tid,
+                            );
+                        }
+                    },
+                }
+            } else {
+                match selected {
+                    Some((_target, cap)) => {
+                        let anki = anki_snapshot(&pending.session);
+                        let job = parked_add_command(
+                            pending,
+                            anki,
+                            cap.buf,
+                            cap.w,
+                            cap.h,
+                        );
+                        let _ = screenshot_tx.send(job);
+                    }
+                    None => {
+                        let PendingShot { id, session, plan, .. } = pending;
+                        spawn_add_note(id, plan.expr, plan.fields, session, &add_tx, main_tid);
+                    }
+                }
+            }
+        }
+
+        while let Some(pending) = pending_edits.pop_front() {
+            let anki = anki_snapshot(&pending.session);
+            let initial = anki::preview_mapped_fields(&pending.fields, &anki.field_map);
+            disarm_for_selection(&popup, &mut pointer_buttons);
+            let edited = crate::ui::anki_editor::edit_fields_modal(&pending.expr, &initial);
+            for event in selection_release_events(Hooks::take_configured_binds()) {
+                drive!(event);
+            }
+            match edited {
+                Some(mapped) => {
+                    spawn_add_mapped_note(
+                        pending.id,
+                        pending.expr,
+                        mapped,
+                        pending.session,
+                        &add_tx,
+                        main_tid,
                     );
-                    let _ = screenshot_tx.send(job);
                 }
                 None => {
-                    let PendingShot { id, session, plan } = pending;
-                    spawn_add_note(id, plan.expr, plan.fields, session, &add_tx, main_tid);
+                    drive!(Event::NoteWritten {
+                        id: pending.id,
+                        expr: pending.expr,
+                        session: pending.session,
+                        status: NoteWriteStatus::Failed,
+                    });
                 }
             }
         }
@@ -3429,12 +3823,20 @@ fn open_ocr_backend(
                 })
             }
             Err(e) => {
-                eprintln!("chibipop: OCR plugin \"{name}\" failed, falling back to builtin: {e:#}");
+                let msg = format!(
+                    "OCR plugin \"{name}\" failed, using builtin: {e:#}"
+                );
+                eprintln!("chibipop: {msg}");
+                record_ocr_fallback(msg);
                 open_builtin_backend(language, monitor)
             }
         },
         EngineChoice::FellBack(name) => {
-            eprintln!("chibipop: OCR engine \"{name}\" is not enabled, falling back to builtin");
+            let msg = format!(
+                "OCR engine \"{name}\" is not enabled, using builtin."
+            );
+            eprintln!("chibipop: {msg}");
+            record_ocr_fallback(msg);
             open_builtin_backend(language, monitor)
         }
     }
@@ -3537,6 +3939,64 @@ fn spawn_add_note(
             anki.overwrite_duplicates,
         )
         .map_err(|e| format!("{e:#}"));
+        let _ = tx.send(AddNoteResult { id, session, expr, result });
+        // SAFETY: This call wakes the main loop.
+        unsafe {
+            let _ = PostThreadMessageW(main_tid, WM_APP_ADD_NOTE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// Adds one pre-edited note on a background thread.
+fn spawn_add_mapped_note(
+    id: RequestId,
+    expr: String,
+    mapped: Vec<(String, String)>,
+    session: ProfileSession,
+    add_tx: &mpsc::Sender<AddNoteResult>,
+    main_tid: u32,
+) {
+    let anki = anki_snapshot(&session);
+    let tx = add_tx.clone();
+    thread::spawn(move || {
+        let result = anki::write_mapped_note(
+            &anki.url,
+            &anki.deck,
+            &anki.model,
+            &mapped,
+            None,
+            anki.overwrite_duplicates,
+            &expr,
+        )
+        .map_err(|e| format!("{e:#}"));
+        let _ = tx.send(AddNoteResult { id, session, expr, result });
+        // SAFETY: This call wakes the main loop.
+        unsafe {
+            let _ = PostThreadMessageW(main_tid, WM_APP_ADD_NOTE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// Encodes, saves, and adds a pre-edited shot note.
+#[allow(clippy::too_many_arguments)]
+fn spawn_save_and_add_mapped(
+    id: RequestId,
+    plan: crate::shot::ShotPlan,
+    mapped: Vec<(String, String)>,
+    session: ProfileSession,
+    bgra_buf: Vec<u8>,
+    width: i32,
+    height: i32,
+    add_tx: &mpsc::Sender<AddNoteResult>,
+    main_tid: u32,
+) {
+    let anki = anki_snapshot(&session);
+    let expr = plan.expr.clone();
+    let tx = add_tx.clone();
+    thread::spawn(move || {
+        let result = crate::shot::encode(&bgra_buf, width, height, &plan)
+            .and_then(|image| crate::shot::save_and_add_mapped(&image, &plan, &mapped, &anki))
+            .map_err(|e| format!("{e:#}"));
         let _ = tx.send(AddNoteResult { id, session, expr, result });
         // SAFETY: This call wakes the main loop.
         unsafe {
@@ -3808,6 +4268,14 @@ struct PendingShot {
     id: RequestId,
     session: ProfileSession,
     plan: crate::shot::ShotPlan,
+    edit_before_add: bool,
+}
+
+struct PendingEdit {
+    id: RequestId,
+    expr: String,
+    fields: HashMap<String, String>,
+    session: ProfileSession,
 }
 
 /// Builds the command for one authorized screenshot add.
@@ -3818,7 +4286,7 @@ fn parked_add_command(
     width: i32,
     height: i32,
 ) -> (RequestId, ProfileSession, crate::action::ScreenshotCommand) {
-    let PendingShot { id, session, plan } = pending;
+    let PendingShot { id, session, plan, .. } = pending;
     (
         id,
         session,
@@ -3849,6 +4317,8 @@ struct Exec<'a> {
     main_tid: u32,
     want_settings: &'a mut bool,
     pending_shots: &'a mut std::collections::VecDeque<PendingShot>,
+    pending_edits: &'a mut std::collections::VecDeque<PendingEdit>,
+    force_edit_next_add: &'a mut bool,
     analysis: &'a chibipop::analysis::Service,
     pointer_buttons: &'a mut u8,
     last_pointer: &'a mut Option<PhysPoint>,
@@ -4166,6 +4636,8 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
         }
         Command::AddNote { id, expr, fields, session } => {
             let resolved = session.config();
+            let edit_before_add =
+                resolved.anki.edit_before_add || std::mem::take(x.force_edit_next_add);
             let root = crate::action::screenshot::save_root(&resolved.actions.screenshot, x.exe_dir);
             let pending = crate::shot::plan_add(
                 &expr,
@@ -4174,9 +4646,18 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                 &root,
                 crate::shot::epoch_secs(),
             )
-            .map(|plan| PendingShot { id, session: session.clone(), plan });
+            .map(|plan| PendingShot {
+                id,
+                session: session.clone(),
+                plan,
+                edit_before_add,
+            });
             if let Some(pending) = pending {
                 x.pending_shots.push_back(pending);
+                return None;
+            }
+            if edit_before_add {
+                x.pending_edits.push_back(PendingEdit { id, expr, fields, session });
                 return None;
             }
             spawn_add_note(id, expr, fields, session, x.add_tx, x.main_tid);
@@ -5940,6 +6421,7 @@ mod tests {
             id: RequestId(1),
             session,
             plan: cat_add_plan(picture_path.clone()),
+            edit_before_add: false,
         };
 
         let command = parked_add_command(
@@ -6050,5 +6532,33 @@ mod tests {
         assert!(picture_path.is_file(), "the PNG is on disk at {}", picture_path.display());
         assert!(matches!(result.filed, Ok(None)), "{:?}", result.filed);
         assert_eq!(None, result.write_status(), "a wordless picture leaves the popup alone");
+    }
+
+    #[test]
+    fn meikiocr_venv_candidates_prefer_uv_then_py_then_python() {
+        let candidates = venv_create_candidates();
+        assert_eq!(candidates.len(), 3);
+        assert_eq!(candidates[0], ("uv", &["venv", "--seed", ".venv"][..]));
+        assert_eq!(candidates[1], ("py", &["-3", "-m", "venv", ".venv"][..]));
+        assert_eq!(candidates[2], ("python", &["-m", "venv", ".venv"][..]));
+    }
+
+    #[test]
+    fn update_meikiocr_config_replaces_existing_or_appends() {
+        let dir = Path::new(r"C:\chibipop\plugins\meikiocr");
+        let site = venv_site_packages_path(dir);
+        assert_eq!(
+            venv_python_path(dir),
+            PathBuf::from(r"C:\chibipop\plugins\meikiocr\.venv\Scripts\python.exe")
+        );
+
+        let original = "# comment\nmeikiocr_path = \"\"\nthreads = 4\n";
+        let updated = update_meikiocr_config_toml(original, &site);
+        assert!(updated.contains("meikiocr_path = 'C:\\chibipop\\plugins\\meikiocr\\.venv\\Lib\\site-packages'"));
+        assert!(updated.contains("threads = 4"));
+        assert_eq!(updated.matches("meikiocr_path =").count(), 1);
+
+        let appended = update_meikiocr_config_toml("threads = 4\n", &site);
+        assert!(appended.contains("meikiocr_path = 'C:\\chibipop\\plugins\\meikiocr\\.venv\\Lib\\site-packages'"));
     }
 }

@@ -67,6 +67,13 @@ thread_local! {
     static TARGET: RefCell<Option<SelectionTarget>> = const { RefCell::new(None) };
     static MODE: Cell<ScreenshotMode> = const { Cell::new(ScreenshotMode::Region) };
     static ALLOW_TARGET_SWITCH: Cell<bool> = const { Cell::new(false) };
+    static LAST_WINDOW_MISS: Cell<bool> = const { Cell::new(false) };
+    static LAST_HOVER_RECT: Cell<Option<PhysRect>> = const { Cell::new(None) };
+}
+
+/// Return true if the last window click missed.
+pub fn take_window_miss() -> bool {
+    LAST_WINDOW_MISS.replace(false)
 }
 
 /// Return the smallest `PhysRect` that contains both drag points.
@@ -413,6 +420,24 @@ struct WindowSearch {
     matches: usize,
 }
 
+fn window_is_transparent_layered(hwnd: HWND, ex_style: u32) -> bool {
+    if (ex_style & WS_EX_LAYERED.0) == 0 {
+        return false;
+    }
+    let mut alpha = 0u8;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    // SAFETY: `alpha` and `flags` are valid stack outputs.
+    unsafe {
+        GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && (flags & LWA_ALPHA) != LAYERED_WINDOW_ATTRIBUTES_FLAGS(0)
+            && alpha == 0
+    }
+}
+
+fn is_shell_background_class(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd")
+}
+
 /// Search visible top-level windows in z-order.
 ///
 /// `EnumWindows` starts with the topmost window, so an at-point search can stop
@@ -420,14 +445,17 @@ struct WindowSearch {
 unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: `lparam` points to the `WindowSearch` supplied for this call.
     let search = unsafe { &mut *(lparam.0 as *mut WindowSearch) };
+    // SAFETY: `hwnd` is a live handle from `EnumWindows`.
     unsafe {
         let mut process_id = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut process_id as *mut u32));
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         if process_id == search.process_id
             || !IsWindowVisible(hwnd).as_bool()
             || IsIconic(hwnd).as_bool()
             || window_is_cloaked(hwnd)
-            || (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0) != 0
+            || (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) != 0
+            || window_is_transparent_layered(hwnd, ex_style)
         {
             return BOOL(1);
         }
@@ -436,6 +464,9 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     };
     let class = window_class(hwnd);
+    if is_shell_background_class(&class) {
+        return BOOL(1);
+    }
     let title = window_text(hwnd);
     match &search.kind {
         WindowSearchKind::At(point) if rect.contains(*point) => {
@@ -506,15 +537,10 @@ pub fn resolve_window(target: &ScreenshotWindow) -> Result<PhysRect> {
             target.app_id,
             target.title
         ),
-        1 => search
+        _ => search
             .result
             .map(|selection| selection.rect())
             .context("saved screenshot window has no bounds"),
-        _ => anyhow::bail!(
-            "saved screenshot window is ambiguous: class {:?}, title {:?}",
-            target.app_id,
-            target.title
-        ),
     }
 }
 
@@ -558,9 +584,36 @@ fn on_lbuttondown(hwnd: HWND) {
     }
 }
 
+fn update_window_hover(hwnd: HWND) {
+    if ANCHOR.get().is_some() {
+        return;
+    }
+    let next = if use_window_for_selection() {
+        find_window_at(cursor_point()).map(|t| t.rect())
+    } else {
+        None
+    };
+    if LAST_HOVER_RECT.replace(next) == next {
+        return;
+    }
+    let sel = next.map(|r| {
+        (
+            PhysPoint { x: r.x, y: r.y },
+            PhysPoint {
+                x: r.x + r.w,
+                y: r.y + r.h,
+            },
+        )
+    });
+    paint_overlay(hwnd, sel);
+}
+
 fn on_mousemove(hwnd: HWND) {
-    let Some(anchor) = ANCHOR.get() else { return };
-    paint_overlay(hwnd, Some((anchor, cursor_point())));
+    if let Some(anchor) = ANCHOR.get() {
+        paint_overlay(hwnd, Some((anchor, cursor_point())));
+        return;
+    }
+    update_window_hover(hwnd);
 }
 
 /// Return the region a drag commits.
@@ -579,8 +632,20 @@ fn on_lbuttonup() {
 }
 
 fn commit_release(point: PhysPoint) {
-    if let Some(region) = committed_region(ANCHOR.get(), point) {
+    let anchor = ANCHOR.get();
+    if let Some(region) = committed_region(anchor, point) {
         TARGET.with(|cell| *cell.borrow_mut() = Some(SelectionTarget::Region(region)));
+    } else if anchor.is_none() {
+        let missing = TARGET.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = find_window_at(point);
+            }
+            slot.is_none()
+        });
+        if missing {
+            LAST_WINDOW_MISS.set(true);
+        }
     }
     ANCHOR.set(None);
     // Finish while the selector still owns the button-up message.
@@ -593,6 +658,8 @@ fn on_cancel() {
     ANCHOR.set(None);
     TARGET.with(|cell| *cell.borrow_mut() = None);
     PRESSED.set(false);
+    LAST_WINDOW_MISS.set(false);
+    LAST_HOVER_RECT.set(None);
     DONE.set(true);
 }
 
@@ -607,6 +674,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEMOVE => {
             let _ = catch_unwind(|| on_mousemove(hwnd));
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            let _ = catch_unwind(|| update_window_hover(hwnd));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -726,6 +797,8 @@ impl RegionSelection {
         TARGET.with(|cell| *cell.borrow_mut() = None);
         MODE.set(mode);
         ALLOW_TARGET_SWITCH.with(|cell| cell.set(allow_target_switch));
+        LAST_WINDOW_MISS.set(false);
+        LAST_HOVER_RECT.set(None);
         DONE.set(false);
 
         let ctx = match build_paint_ctx() {

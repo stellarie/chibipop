@@ -79,6 +79,11 @@ help = "When off, the popup stays until you click outside it. That click only cl
 advanced = true
 
 [[tabs.sections.entries]]
+id = "popup-keep-on-hold-release"
+label = "Keep popup open on Hold release while hovered"
+help = "When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button."
+
+[[tabs.sections.entries]]
 id = "popup-sub-popups"
 label = "Hover over popup text to open sub-popups"
 help = "Hover over popup text to open another definition."
@@ -373,6 +378,11 @@ help = "Captures the configured area when adding an Anki card."
 inline_help = true
 
 [[tabs.sections.entries]]
+id = "anki-edit-before-add"
+label = "Edit card fields before adding"
+help = "Opens a field editor before sending each card to Anki. Right-clicking the popup Add button also opens the editor."
+
+[[tabs.sections.entries]]
 id = "screenshot-targets"
 label = "Screenshot source"
 help = "Choose options ask each time. Reuse options remember the first choice. Hold Alt to switch."
@@ -433,7 +443,7 @@ label = "Card fields"
 [[tabs.sections.entries]]
 id = "anki-field-map"
 label = "Choose card fields"
-help = "Choose which result value fills each Anki field."
+help = "Choose a value or type a template like {expression}[{reading}] for each Anki field."
 
 [[tabs]]
 id = "extensions"

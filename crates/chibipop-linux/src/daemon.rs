@@ -508,6 +508,23 @@ struct SentenceSync {
 /// the transparent popup commit before `slurp` starts or a fixed grab begins.
 #[derive(Debug, Default)]
 struct HideBarrier;
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
 impl AnkiCall {
     /// Network part of the call. It runs outside the pump.
     fn run(self) -> AnkiOutcome {
@@ -526,22 +543,57 @@ impl AnkiCall {
             }
             AnkiCall::Add { id, session, expr, fields } => {
                 let anki = &session.config().anki;
-                let note = chibipop::anki::write_note(
-                    &anki.url,
-                    &anki.deck,
-                    &anki.model,
-                    &fields,
-                    &anki.field_map,
-                    None,
-                    anki.overwrite_duplicates,
-                );
+                let note = if anki.edit_before_add {
+                    chibipop::anki::gui_add_note(
+                        &anki.url,
+                        &anki.deck,
+                        &anki.model,
+                        &fields,
+                        &anki.field_map,
+                        None,
+                    )
+                    .map(chibipop::anki::WriteResult::Added)
+                } else {
+                    chibipop::anki::write_note(
+                        &anki.url,
+                        &anki.deck,
+                        &anki.model,
+                        &fields,
+                        &anki.field_map,
+                        None,
+                        anki.overwrite_duplicates,
+                    )
+                };
                 AnkiOutcome::Added { id, session, expr, note: note.map_err(|e| format!("{e:#}")) }
             }
             AnkiCall::Shot { id, session, plan, bgra, w, h } => {
                 let anki = &session.config().anki;
                 let filed = (|| -> Result<chibipop::anki::WriteResult> {
                     let image = chibipop::shot::encode(&bgra, w, h, &plan)?;
-                    chibipop::shot::save_and_add(&image, &plan, anki)
+                    if anki.edit_before_add {
+                        chibipop::shot::save(&image, &plan)?;
+                        let picture = (!plan.picture_fields.is_empty()).then(|| {
+                            chibipop::anki::NotePicture {
+                                data_base64: encode_base64(&image),
+                                filename: format!(
+                                    "chibipop-screenshot-{}",
+                                    plan.path.file_name().unwrap_or_default().to_string_lossy()
+                                ),
+                                fields: plan.picture_fields.clone(),
+                            }
+                        });
+                        chibipop::anki::gui_add_note(
+                            &anki.url,
+                            &anki.deck,
+                            &anki.model,
+                            &plan.fields,
+                            &anki.field_map,
+                            picture.as_ref(),
+                        )
+                        .map(chibipop::anki::WriteResult::Added)
+                    } else {
+                        chibipop::shot::save_and_add(&image, &plan, anki)
+                    }
                 })();
                 AnkiOutcome::Shot {
                     id,

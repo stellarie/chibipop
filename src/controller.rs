@@ -462,6 +462,66 @@ pub fn note_payload(
     (expr, fields)
 }
 
+fn routes_main_definition(field_map: &[crate::config::FieldMapping]) -> bool {
+    field_map.iter().any(|m| {
+        m.source == "main_definition"
+            || m.source == "main_definition_html"
+            || m.source.contains("{main_definition}")
+            || m.source.contains("{main_definition_html}")
+    })
+}
+
+fn note_payload_with_map(
+    p: &Presentation,
+    first_dict_only: bool,
+    include_dictionary_name: bool,
+    selection: &CardSelection,
+    separator: Separator,
+    field_map: &[crate::config::FieldMapping],
+) -> (String, HashMap<String, String>) {
+    if selection.is_empty() || !routes_main_definition(field_map) {
+        return note_payload(
+            p,
+            first_dict_only,
+            include_dictionary_name,
+            selection,
+            separator,
+        );
+    }
+    let Some(card) = p.top.as_ref() else {
+        return (String::new(), HashMap::new());
+    };
+    let expr = card
+        .written
+        .as_deref()
+        .or(card.reading.as_deref())
+        .unwrap_or("")
+        .to_string();
+    let blocks_to_send = if first_dict_only {
+        &card.blocks[..1.min(card.blocks.len())]
+    } else {
+        &card.blocks[..]
+    };
+    let mut fields = crate::anki::fields_from_card(card, blocks_to_send, include_dictionary_name);
+    let sel = crate::anki::fields_from_selection(
+        card,
+        selection,
+        separator,
+        include_dictionary_name,
+    );
+    if let Some(v) = sel.get("main_definition") {
+        fields.insert("main_definition".to_string(), v.clone());
+    }
+    if let Some(v) = sel.get("main_definition_html") {
+        fields.insert("main_definition_html".to_string(), v.clone());
+    }
+    if let Some(sentence) = &p.sentence {
+        let surface = p.surface.as_ref().and_then(OcrSurface::as_str);
+        fields.insert("sentence".to_string(), bold_surface(sentence, surface));
+    }
+    (expr, fields)
+}
+
 /// Wrap the first `surface` inside `sentence` in `<b>`.
 ///
 /// An Anki field holds HTML, so `<b>` renders bold and stays searchable as the
@@ -707,6 +767,10 @@ pub struct Controller {
     latest_lookup: RequestId,
     selected_text: Option<SelectedTextState>,
     generation: u64,
+    /// Latest cursor position from pointer events.
+    last_cursor: Option<PhysPoint>,
+    /// True when Hold release kept a hovered popup open.
+    hold_lingered: bool,
     /// The monotonic dispatch tick that times pointer gestures.
     clock: u64,
 }
@@ -757,8 +821,17 @@ impl Controller {
             latest_lookup: RequestId(0),
             selected_text: None,
             generation: 0,
+            last_cursor: None,
+            hold_lingered: false,
             clock: 0,
         }
+    }
+
+    fn over_popup_or_button(&self, pt: PhysPoint) -> bool {
+        self.popup_at(pt).is_some()
+            || self.surface.as_ref().and_then(|s| s.placed).is_some_and(|p| {
+                PhysRect { h: p.popup.h + self.button_h, ..p.popup }.contains(pt)
+            })
     }
 
     pub fn trigger_mode(&self) -> TriggerMode {
@@ -774,7 +847,7 @@ impl Controller {
     }
 
     fn follows_pointer(&self) -> bool {
-        self.trigger_mode() == TriggerMode::Live || self.latched()
+        !self.hold_lingered && (self.trigger_mode() == TriggerMode::Live || self.latched())
     }
 
     pub fn active_bind_id(&self) -> Option<&str> {
@@ -811,7 +884,8 @@ impl Controller {
     }
 
     pub fn watches_outside_clicks(&self) -> bool {
-        self.selected_text_active()
+        self.hold_lingered
+            || self.selected_text_active()
             || (self.surface.is_some()
                 && (!self.follows_pointer() || !self.hides_on_cursor_exit()))
     }
@@ -1229,6 +1303,8 @@ impl Controller {
         session: ProfileSession,
         pos: PhysPoint,
     ) -> Vec<Command> {
+        self.last_cursor = Some(pos);
+        self.hold_lingered = false;
         if mode == TriggerMode::Toggle && self.latched() {
             return self.release_active_bind();
         }
@@ -1314,9 +1390,20 @@ impl Controller {
         out
     }
     fn tick(&mut self, cursor: PhysPoint, button_h: i32) -> Vec<Command> {
+        self.last_cursor = Some(cursor);
         self.clock = self.clock.wrapping_add(1);
         let tick = self.clock;
         self.button_h = button_h;
+        if self.hold_lingered
+            && !self.over_popup_or_button(cursor)
+            && self.hides_on_cursor_exit()
+            && self.hover_buttons == 0
+            && !self.surface.as_ref().is_some_and(|s| s.scroll_drag.is_some())
+        {
+            self.hold_lingered = false;
+            self.next_lookup_request();
+            return self.hide();
+        }
         let placed = self.surface.as_ref().and_then(|s| s.placed);
         let depth = self.popup_at(cursor);
         let hovered = depth.and_then(|depth| {
@@ -1750,12 +1837,13 @@ impl Controller {
         let separator = config.anki.selection_separator.into();
         s.presentation.top.as_ref()?;
         let selection = s.selection.card(0).cloned().unwrap_or_default();
-        let (expr, fields) = note_payload(
+        let (expr, fields) = note_payload_with_map(
             &s.presentation,
             first_dict_only,
             include_dictionary_name,
             &selection,
             separator,
+            &config.anki.field_map,
         );
         if s.anki.added.contains(&expr) || s.anki.updated.contains(&expr) {
             return None;
@@ -1793,9 +1881,24 @@ impl Controller {
         if self.selected_text_active() && !was_trigger_held {
             return Vec::new();
         }
-        if matches!(self.trigger_mode(), TriggerMode::Live | TriggerMode::Press) {
+        let mode = self.trigger_mode();
+        if matches!(mode, TriggerMode::Live | TriggerMode::Press) {
             return Vec::new();
         }
+        if matches!(mode, TriggerMode::HoldKey | TriggerMode::HoldShift)
+            && self.surface.is_some()
+            && (self.hover_buttons != 0
+                || (self.surface_config().is_some_and(|c| c.popup.keep_on_hold_release)
+                    && self.last_cursor.is_some_and(|pt| self.over_popup_or_button(pt))))
+        {
+            self.hold_lingered = true;
+            self.chain_bind = None;
+            self.last_accepted = None;
+            self.cancel_hover();
+            self.pending_cursor = None;
+            return Vec::new();
+        }
+        self.hold_lingered = false;
         self.chain_bind = None;
         self.last_accepted = None;
         self.cancel_hover();
@@ -1925,10 +2028,22 @@ impl Controller {
     }
 
     fn cursor_moved(&mut self, pos: PhysPoint) -> Vec<Command> {
+        self.last_cursor = Some(pos);
         if self.surface.as_ref().is_some_and(|s| s.scroll_drag.is_some()) {
             return Vec::new();
         }
-        if self.popup_at(pos).is_some() {
+        if self.hold_lingered {
+            if !self.over_popup_or_button(pos)
+                && self.hides_on_cursor_exit()
+                && self.hover_buttons == 0
+            {
+                self.hold_lingered = false;
+                self.next_lookup_request();
+                return self.hide();
+            }
+            return Vec::new();
+        }
+        if self.over_popup_or_button(pos) {
             return Vec::new();
         }
         if !self.mode_eligible() || !self.gate_open(pos) {
@@ -2198,6 +2313,7 @@ impl Controller {
 
     fn hide(&mut self) -> Vec<Command> {
         let stop_dragging = self.surface.as_ref().is_some_and(|s| s.scroll_drag.is_some());
+        self.hold_lingered = false;
         self.hover_buttons = 0;
         self.cancel_hover();
         self.chain_bind = None;

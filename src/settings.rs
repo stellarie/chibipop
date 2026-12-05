@@ -288,6 +288,46 @@ fn restore_staged_dictionary(
 }
 
 impl SettingsForm {
+    /// Returns setup warnings for incomplete settings.
+    pub fn setup_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.library_empty && self.staged_adds.is_empty() {
+            warnings.push("No dictionaries are installed. Add a dictionary archive.".into());
+        } else if !self.library_empty && self.terms.iter().all(|r| !r.enabled) {
+            warnings.push("All term dictionaries are disabled. Enable at least one.".into());
+        }
+        if self.cfg.anki.enabled {
+            if self.cfg.anki.deck.trim().is_empty() {
+                warnings.push("Anki is enabled, but no deck is set.".into());
+            }
+            if self.cfg.anki.model.trim().is_empty() {
+                warnings.push("Anki is enabled, but no note type is set.".into());
+            }
+            let map = self.field_map.as_deref().unwrap_or(&self.cfg.anki.field_map);
+            if !crate::anki::field_map_routes_expression(map) {
+                warnings.push(
+                    "Anki field map does not route expression or furigana.".into(),
+                );
+            }
+            if self.cfg.actions.screenshot.include_on_add
+                && !crate::anki::field_map_routes_screenshot(map)
+            {
+                warnings.push(
+                    "Screenshot on add is enabled, but no Anki field maps screenshot.".into(),
+                );
+            }
+        }
+        if self.cfg.ocr.engine != "builtin"
+            && !self.cfg.plugins.enabled.iter().any(|p| p == &self.cfg.ocr.engine)
+        {
+            warnings.push(format!(
+                "OCR engine '{}' is selected, but the extension is disabled.",
+                self.cfg.ocr.engine
+            ));
+        }
+        warnings
+    }
+
     /// The list of this role.
     pub fn list(&self, role: Role) -> &[DictRow] {
         match role {

@@ -741,24 +741,36 @@ fn safe_href(url: &str) -> bool {
     }
 }
 
-/// Escapes text content.
-/// This result is not safe inside an attribute value. See [`escape_attr`].
-fn escape_text(s: &str) -> String {
+fn escape_raw(s: &str, breaks: bool) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '\r' if breaks => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str("<br>");
+            }
+            '\n' if breaks => out.push_str("<br>"),
             _ => out.push(c),
         }
     }
     out
 }
 
+/// Escapes text content.
+/// This result is not safe inside an attribute value. See [`escape_attr`].
+fn escape_text(s: &str) -> String {
+    escape_raw(s, true)
+}
+
 /// Escapes text content and quotes for a `"..."` attribute value.
 fn escape_attr(s: &str) -> String {
-    escape_text(s).replace('"', "&quot;")
+    escape_raw(s, false).replace('"', "&quot;")
 }
 
 #[cfg(test)]

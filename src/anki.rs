@@ -1,6 +1,6 @@
 //! This module sends requests to AnkiConnect v6.
 
-use crate::dict::pitch::marked_morae;
+use crate::dict::pitch::{marked_morae, morae, Position};
 use crate::dict::gloss::{plain_selected, render_html, RoleFilter, Selection, Separator};
 use crate::select::CardSelection;
 use anyhow::{Context, Result};
@@ -108,13 +108,38 @@ pub fn find_duplicates(
         return Ok(HashSet::new());
     }
     require_expression_route(field_map)?;
-    let body = build_can_add_notes_body(deck, model, expressions, field_map);
-    let resp = post(url, &body)?;
-    let arr = resp
-        .get("result")
-        .and_then(|r| r.as_array())
-        .context("canAddNotes: no result")?;
-    Ok(collect_dupes(expressions, arr))
+    let detail_body = build_can_add_notes_body(
+        "canAddNotesWithErrorDetail",
+        deck,
+        model,
+        expressions,
+        field_map,
+    );
+    match post(url, &detail_body) {
+        Ok(resp) => {
+            let arr = resp
+                .get("result")
+                .and_then(|r| r.as_array())
+                .context("canAddNotesWithErrorDetail: no result")?;
+            collect_dupes_detail(expressions, arr)
+        }
+        Err(err) if err.to_string().to_ascii_lowercase().contains("unsupported action") => {
+            let body = build_can_add_notes_body(
+                "canAddNotes",
+                deck,
+                model,
+                expressions,
+                field_map,
+            );
+            let resp = post(url, &body)?;
+            let arr = resp
+                .get("result")
+                .and_then(|r| r.as_array())
+                .context("canAddNotes: no result")?;
+            Ok(collect_dupes(expressions, arr))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Builds a `canAddNotes` probe.
@@ -122,6 +147,7 @@ pub fn find_duplicates(
 /// Each note contains one word and uses the same `mapped_fields` route as an add.
 /// Anki then judges the note that this word receives.
 fn build_can_add_notes_body(
+    action: &str,
     deck: &str,
     model: &str,
     expressions: &[&str],
@@ -130,7 +156,10 @@ fn build_can_add_notes_body(
     let notes: Vec<_> = expressions
         .iter()
         .map(|&e| {
-            let fields = HashMap::from([("expression".to_string(), e.to_string())]);
+            let fields = HashMap::from([
+                ("expression".to_string(), e.to_string()),
+                ("furigana".to_string(), e.to_string()),
+            ]);
             serde_json::json!({
                 "deckName": deck,
                 "modelName": model,
@@ -143,10 +172,37 @@ fn build_can_add_notes_body(
         })
         .collect();
     serde_json::json!({
-        "action": "canAddNotes",
+        "action": action,
         "version": VERSION,
         "params": { "notes": notes },
     })
+}
+
+/// Parses `canAddNotesWithErrorDetail` entries.
+fn collect_dupes_detail(
+    expressions: &[&str],
+    entries: &[serde_json::Value],
+) -> Result<HashSet<String>> {
+    let mut dupes = HashSet::new();
+    for (&expr, entry) in expressions.iter().zip(entries) {
+        let can_add = entry
+            .get("canAdd")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if can_add {
+            continue;
+        }
+        let err = entry
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown error");
+        if err.to_ascii_lowercase().contains("duplicate") {
+            dupes.insert(expr.to_string());
+        } else {
+            anyhow::bail!("AnkiConnect rejected note check: {err}");
+        }
+    }
+    Ok(dupes)
 }
 
 /// Returns expressions for which `canAddNotes` returns `false`.
@@ -277,6 +333,76 @@ fn canonical_field_name(model_fields: &[String], configured: &str) -> Option<Str
         .cloned()
 }
 
+/// Resolves a source name or `{key}` template.
+pub fn resolve_field_value(
+    source: &str,
+    fields: &HashMap<String, String>,
+) -> Option<String> {
+    if !source.contains('{') {
+        return fields.get(source).filter(|v| !v.is_empty()).cloned();
+    }
+    let reading_redundant = {
+        let reading = fields.get("reading").map(String::as_str).unwrap_or("");
+        let expr = fields.get("expression").map(String::as_str).unwrap_or("");
+        reading.is_empty() || reading == expr
+    };
+    let template = if reading_redundant {
+        source.replace("[{reading}]", "")
+    } else {
+        source.to_string()
+    };
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push('{');
+            rest = after;
+            continue;
+        };
+        let key = &after[..close];
+        if let Some(val) = fields.get(key) {
+            out.push_str(val);
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    (!out.is_empty()).then_some(out)
+}
+
+/// Returns `true` when the map routes an expression.
+pub fn field_map_routes_expression(field_map: &[crate::config::FieldMapping]) -> bool {
+    field_map.iter().any(|m| {
+        m.source == "expression"
+            || m.source == "furigana"
+            || m.source.contains("{expression}")
+            || m.source.contains("{furigana}")
+    })
+}
+
+/// Returns `true` when the map routes a screenshot.
+pub fn field_map_routes_screenshot(field_map: &[crate::config::FieldMapping]) -> bool {
+    field_map
+        .iter()
+        .any(|m| m.source == "screenshot" || m.source.contains("{screenshot}"))
+}
+
+/// Resolves mapped `(anki_field, value)` pairs.
+pub fn preview_mapped_fields(
+    fields: &HashMap<String, String>,
+    field_map: &[crate::config::FieldMapping],
+) -> Vec<(String, String)> {
+    field_map
+        .iter()
+        .filter(|m| m.source != "screenshot")
+        .map(|m| {
+            let val = resolve_field_value(&m.source, fields).unwrap_or_default();
+            (m.anki_field.clone(), val)
+        })
+        .collect()
+}
+
 fn canonical_mapped_fields(
     fields: &HashMap<String, String>,
     field_map: &[crate::config::FieldMapping],
@@ -287,7 +413,7 @@ fn canonical_mapped_fields(
         let Some(name) = canonical_field_name(model_fields, &mapping.anki_field) else {
             continue;
         };
-        let value = fields.get(&mapping.source).cloned().unwrap_or_default();
+        let value = resolve_field_value(&mapping.source, fields).unwrap_or_default();
         out.insert(name, serde_json::json!(value));
     }
     out
@@ -328,16 +454,11 @@ fn mapped_fields(
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
     for mapping in field_map {
-        if let Some(value) = fields.get(&mapping.source) {
+        if let Some(value) = resolve_field_value(&mapping.source, fields) {
             out.insert(mapping.anki_field.clone(), serde_json::json!(value));
         }
     }
     out
-}
-
-/// Returns `true` when a field-map row sends the specified source.
-fn field_map_routes(field_map: &[crate::config::FieldMapping], source: &str) -> bool {
-    field_map.iter().any(|m| m.source == source)
 }
 
 /// Rejects a map that does not send the expression.
@@ -345,7 +466,7 @@ fn field_map_routes(field_map: &[crate::config::FieldMapping], source: &str) -> 
 /// The add and duplicate probe both need the looked-up word in the note.
 /// Without that word, the add creates an empty note and the probe cannot report a duplicate.
 fn require_expression_route(field_map: &[crate::config::FieldMapping]) -> Result<()> {
-    if field_map_routes(field_map, "expression") {
+    if field_map_routes_expression(field_map) {
         return Ok(());
     }
     anyhow::bail!(
@@ -408,6 +529,146 @@ pub fn add_note(
         .context("addNote did not return a note ID")
 }
 
+/// Opens Anki's Add Cards dialog with prefilled fields.
+pub fn gui_add_note(
+    url: &str,
+    deck: &str,
+    model: &str,
+    fields: &HashMap<String, String>,
+    field_map: &[crate::config::FieldMapping],
+    picture: Option<&NotePicture>,
+) -> Result<i64> {
+    require_expression_route(field_map)?;
+    let mut note = serde_json::json!({
+        "deckName": deck,
+        "modelName": model,
+        "fields": mapped_fields(fields, field_map),
+        "options": { "allowDuplicate": true, "duplicateScope": "deck" },
+    });
+    if let Some(pic) = picture {
+        note["picture"] = serde_json::json!([{
+            "data": pic.data_base64,
+            "filename": pic.filename,
+            "fields": pic.fields,
+        }]);
+    }
+    let body = serde_json::json!({
+        "action": "guiAddCards",
+        "version": VERSION,
+        "params": { "note": note },
+    });
+    let resp = post(url, &body)?;
+    Ok(resp.get("result").and_then(|r| r.as_i64()).unwrap_or(0))
+}
+
+/// Adds or updates a note from pre-mapped fields.
+pub fn write_mapped_note(
+    url: &str,
+    deck: &str,
+    model: &str,
+    mapped: &[(String, String)],
+    picture: Option<&NotePicture>,
+    overwrite_duplicates: bool,
+    expression: &str,
+) -> Result<WriteResult> {
+    let add_mapped = || -> Result<WriteResult> {
+        let mut map = serde_json::Map::new();
+        for (k, v) in mapped {
+            if !v.is_empty() {
+                map.insert(k.clone(), serde_json::json!(v));
+            }
+        }
+        let mut note = serde_json::json!({
+            "deckName": deck,
+            "modelName": model,
+            "fields": map,
+            "options": { "allowDuplicate": false, "duplicateScope": "deck" },
+        });
+        if let Some(pic) = picture {
+            note["picture"] = serde_json::json!([{
+                "data": pic.data_base64,
+                "filename": pic.filename,
+                "fields": pic.fields,
+            }]);
+        }
+        let body = serde_json::json!({
+            "action": "addNote",
+            "version": VERSION,
+            "params": { "note": note },
+        });
+        let resp = post(url, &body)?;
+        let id = resp
+            .get("result")
+            .and_then(|r| r.as_i64())
+            .context("addNote did not return a note ID")?;
+        Ok(WriteResult::Added(id))
+    };
+    if !overwrite_duplicates || expression.is_empty() {
+        return add_mapped();
+    }
+    let model_fields = model_field_names(url, model)?;
+    let first_field = model_fields.first().context("the note type has no fields")?;
+    let first_value = mapped
+        .iter()
+        .rev()
+        .find(|(k, _)| {
+            canonical_field_name(&model_fields, k).as_deref() == Some(first_field.as_str())
+        })
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(expression);
+    let deck_id = deck_id(url, deck)?;
+    let ids = note_ids(&post(
+        url,
+        &build_find_notes_body(deck_id, model, first_value),
+    )?)?;
+    let matches = if ids.is_empty() {
+        Vec::new()
+    } else {
+        exact_note_ids(
+            url,
+            deck,
+            &post(url, &build_notes_info_body(&ids))?,
+            &ids,
+            model,
+            first_field,
+            first_value,
+        )?
+    };
+    match matches.as_slice() {
+        [] => add_mapped(),
+        [note_id] => {
+            let mut update_fields = serde_json::Map::new();
+            for (k, v) in mapped {
+                if let Some(name) = canonical_field_name(&model_fields, k) {
+                    update_fields.insert(name, serde_json::json!(v));
+                }
+            }
+            if let Some(picture) = picture {
+                let media_fields: Vec<_> = picture
+                    .fields
+                    .iter()
+                    .filter_map(|f| canonical_field_name(&model_fields, f))
+                    .collect();
+                if !media_fields.is_empty() {
+                    let filename = store_media_file(url, picture)?;
+                    let image = serde_json::json!(format!(
+                        "<img src=\"{}\">",
+                        escape_html(&filename)
+                    ));
+                    for media_field in media_fields {
+                        update_fields.insert(media_field, image.clone());
+                    }
+                }
+            }
+            let body = build_update_note_fields_body(*note_id, update_fields);
+            post(url, &body)?;
+            Ok(WriteResult::Updated(*note_id))
+        }
+        _ => anyhow::bail!("multiple exact Anki notes match; no note was changed"),
+    }
+}
+
 /// Adds a note or updates one verified duplicate.
 pub fn write_note(
     url: &str,
@@ -432,17 +693,33 @@ pub fn write_note(
     let first_field = model_fields.first().context("the note type has no fields")?;
     let expression_maps_first = field_map
         .iter()
-        .filter(|mapping| mapping.source == "expression")
+        .filter(|m| {
+            m.source == "expression"
+                || m.source == "furigana"
+                || m.source.contains("{expression}")
+                || m.source.contains("{furigana}")
+        })
         .filter_map(|mapping| canonical_field_name(&model_fields, &mapping.anki_field))
         .any(|field| field == *first_field);
     if !expression_maps_first {
         anyhow::bail!("expression must map to the note type's first field");
     }
 
+    let first_value = field_map
+        .iter()
+        .rev()
+        .find(|m| {
+            canonical_field_name(&model_fields, &m.anki_field).as_deref()
+                == Some(first_field.as_str())
+        })
+        .and_then(|m| resolve_field_value(&m.source, fields))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| expression.to_string());
+
     let deck_id = deck_id(url, deck)?;
     let ids = note_ids(&post(
         url,
-        &build_find_notes_body(deck_id, model, expression),
+        &build_find_notes_body(deck_id, model, &first_value),
     )?)?;
     let matches = if ids.is_empty() {
         Vec::new()
@@ -454,7 +731,7 @@ pub fn write_note(
             &ids,
             model,
             first_field,
-            expression,
+            &first_value,
         )?
     };
     match matches.as_slice() {
@@ -464,7 +741,7 @@ pub fn write_note(
             if let Some(picture) = picture {
                 let media_fields: Vec<_> = field_map
                     .iter()
-                    .filter(|mapping| mapping.source == "screenshot")
+                    .filter(|m| m.source == "screenshot" || m.source.contains("{screenshot}"))
                     .filter_map(|mapping| canonical_field_name(&model_fields, &mapping.anki_field))
                     .collect();
                 if !media_fields.is_empty() {
@@ -546,6 +823,12 @@ fn html_definition_items(values: Vec<String>) -> String {
     }
 }
 
+fn escape_plain_line(value: &str) -> String {
+    escape_html(value)
+        .replace("\r\n", "<br>\n")
+        .replace('\n', "<br>\n")
+}
+
 /// Joins the plain-text definitions for one Dictionary group.
 ///
 /// - A lone definition carries no number. The item count decides the shape.
@@ -556,11 +839,14 @@ fn plain_definition_lines(values: Vec<String>) -> String {
         values
             .into_iter()
             .enumerate()
-            .map(|(index, value)| format!("{}. {value}", index + 1))
+            .map(|(index, value)| format!("{}. {}", index + 1, escape_plain_line(&value)))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("<br>\n")
     } else {
-        values.into_iter().collect()
+        values
+            .into_iter()
+            .map(|value| escape_plain_line(&value))
+            .collect()
     }
 }
 
@@ -569,12 +855,21 @@ fn glossary_fields<'a>(
     card: &crate::present::Card,
     groups: impl Iterator<Item = (&'a str, Vec<String>, Vec<String>)>,
     include_dictionary_name: bool,
+    selection_main: bool,
 ) -> HashMap<String, String> {
     let mut plain_groups = Vec::new();
     let mut html_groups = Vec::new();
+    let mut first_plain: Option<String> = None;
+    let mut first_html: Option<String> = None;
     for (dict_name, plain, html) in groups {
         if plain.is_empty() && html.is_empty() {
             continue;
+        }
+        if first_plain.is_none() {
+            first_plain = plain.first().map(|v| escape_plain_line(v));
+        }
+        if first_html.is_none() {
+            first_html = html.first().cloned();
         }
         if !plain.is_empty() {
             plain_groups.push(plain_dictionary_group(
@@ -591,11 +886,19 @@ fn glossary_fields<'a>(
             ));
         }
     }
-    fields_with_glossary(
-        card,
-        plain_groups.join(PLAIN_GROUP_SEPARATOR),
-        html_groups.join(HTML_GROUP_SEPARATOR),
-    )
+    let glossary = plain_groups.join(PLAIN_GROUP_SEPARATOR);
+    let glossary_html = html_groups.join(HTML_GROUP_SEPARATOR);
+    let main_def = if selection_main {
+        (!glossary.is_empty()).then(|| glossary.clone())
+    } else {
+        first_plain
+    };
+    let main_def_html = if selection_main {
+        (!glossary_html.is_empty()).then(|| glossary_html.clone())
+    } else {
+        first_html
+    };
+    fields_with_glossary(card, glossary, glossary_html, main_def, main_def_html)
 }
 
 /// Builds field values from a card.
@@ -614,7 +917,7 @@ pub fn fields_from_card(
             .collect();
         (block.dict_name.as_str(), plain, html)
     });
-    glossary_fields(card, groups, include_dictionary_name)
+    glossary_fields(card, groups, include_dictionary_name, false)
 }
 
 /// Builds field values from the selected ranges of every Entry.
@@ -646,13 +949,15 @@ pub fn fields_from_selection(
         }
         (block.dict_name.as_str(), plain, html)
     });
-    glossary_fields(card, groups, include_dictionary_name)
+    glossary_fields(card, groups, include_dictionary_name, true)
 }
 
 fn fields_with_glossary(
     card: &crate::present::Card,
     glossary: String,
     glossary_html: String,
+    main_definition: Option<String>,
+    main_definition_html: Option<String>,
 ) -> HashMap<String, String> {
     let expression = card
         .written
@@ -661,12 +966,24 @@ fn fields_with_glossary(
         .unwrap_or("")
         .to_string();
     let reading = card.reading.as_deref().unwrap_or("").to_string();
+    let furigana = if !reading.is_empty() && reading != expression {
+        format!("{expression}[{reading}]")
+    } else {
+        expression.clone()
+    };
     let mut fields = HashMap::from([
         ("expression".to_string(), expression),
         ("reading".to_string(), reading),
+        ("furigana".to_string(), furigana),
         ("glossary".to_string(), glossary),
         ("glossary_html".to_string(), glossary_html),
     ]);
+    if let Some(main) = main_definition.filter(|v| !v.is_empty()) {
+        fields.insert("main_definition".to_string(), main);
+    }
+    if let Some(main_html) = main_definition_html.filter(|v| !v.is_empty()) {
+        fields.insert("main_definition_html".to_string(), main_html);
+    }
     if let Some(freq) = card.freq {
         fields.insert("frequency".to_string(), freq.to_string());
     }
@@ -675,7 +992,60 @@ fn fields_with_glossary(
     if let Some(pitch) = pitch_html(card) {
         fields.insert("pitch_html".to_string(), pitch);
     }
+    if let Some(positions) = pitch_positions(card) {
+        fields.insert("pitch_positions".to_string(), positions);
+    }
+    if let Some(categories) = pitch_categories(card) {
+        fields.insert("pitch_categories".to_string(), categories);
+    }
     fields
+}
+
+fn pitch_reading(card: &crate::present::Card) -> Option<&str> {
+    card.reading
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .or_else(|| card.written.as_deref().filter(|w| !w.is_empty()))
+}
+
+fn pitch_positions(card: &crate::present::Card) -> Option<String> {
+    if card.pitch.is_empty() {
+        return None;
+    }
+    let out: String = card
+        .pitch
+        .iter()
+        .map(|row| match &row.accent.position {
+            Position::Downstep(n) => format!("[{n}]"),
+            Position::Pattern(p) => format!("[{p}]"),
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
+}
+
+fn pitch_categories(card: &crate::present::Card) -> Option<String> {
+    let reading = pitch_reading(card)?;
+    if card.pitch.is_empty() {
+        return None;
+    }
+    let mora_count = morae(reading).len();
+    if mora_count == 0 {
+        return None;
+    }
+    let mut cats = Vec::new();
+    for row in &card.pitch {
+        let cat = match &row.accent.position {
+            Position::Downstep(0) => "heiban",
+            Position::Downstep(1) => "atamadaka",
+            Position::Downstep(n) if (*n as usize) >= mora_count => "odaka",
+            Position::Downstep(_) => "nakadaka",
+            Position::Pattern(_) => continue,
+        };
+        if !cats.contains(&cat) {
+            cats.push(cat);
+        }
+    }
+    (!cats.is_empty()).then(|| cats.join(", "))
 }
 
 /// Builds the card's pitch accents in the marked-kana format used by Anki communities.
@@ -691,7 +1061,7 @@ fn fields_with_glossary(
 ///
 /// It returns `None` when the card has no accent, so the note has no empty field.
 fn pitch_html(card: &crate::present::Card) -> Option<String> {
-    let reading = card.reading.as_deref().filter(|r| !r.is_empty())?;
+    let reading = pitch_reading(card)?;
     if card.pitch.is_empty() {
         return None;
     }
@@ -786,7 +1156,7 @@ mod tests {
         assert_eq!(Some(&"ねこ".to_string()), f.get("reading"));
         assert_eq!(
             Some(
-                &"<b>大辞林</b><br>\nネコ科の哺乳類。<br><br>\n<b>Jitendex</b><br>\n1. cat\n2. feline"
+                &"<b>大辞林</b><br>\nネコ科の哺乳類。<br><br>\n<b>Jitendex</b><br>\n1. cat<br>\n2. feline"
                     .to_string()
             ),
             f.get("glossary"),
@@ -972,5 +1342,60 @@ mod tests {
     }
 
     // Tests for pitch fields.
+
+    #[test]
+    fn templates_pitch_and_duplicate_detail_work() {
+        let mut fields = HashMap::from([
+            ("expression".into(), "猫".into()),
+            ("reading".into(), "ねこ".into()),
+        ]);
+        assert_eq!(
+            resolve_field_value("{expression}[{reading}]", &fields).as_deref(),
+            Some("猫[ねこ]")
+        );
+        fields.insert("expression".into(), "ねこ".into());
+        assert_eq!(
+            resolve_field_value("{expression}[{reading}]", &fields).as_deref(),
+            Some("ねこ")
+        );
+
+        let mut kana_card = card(Some("ねこ"), None, None);
+        kana_card.pitch = vec![crate::present::PitchRow {
+            accent: crate::dict::pitch::Accent {
+                position: Position::Downstep(1),
+                nasal: vec![],
+                devoice: vec![],
+                tags: vec![],
+            },
+            dicts: vec!["Kanjium".into()],
+        }];
+        let built = fields_from_card(&kana_card, &[], false);
+        assert_eq!(built.get("furigana").map(String::as_str), Some("ねこ"));
+        assert_eq!(built.get("pitch_positions").map(String::as_str), Some("[1]"));
+        assert_eq!(built.get("pitch_categories").map(String::as_str), Some("atamadaka"));
+        assert!(built.contains_key("pitch_html"));
+
+        let server = scripted_anki(vec![
+            serde_json::json!({
+                "result": [
+                    { "canAdd": false, "error": "cannot create note because it is a duplicate" },
+                    { "canAdd": true, "error": null }
+                ],
+                "error": null
+            }),
+            serde_json::json!({
+                "result": [
+                    { "canAdd": false, "error": "deck was not found: Missing" }
+                ],
+                "error": null
+            }),
+        ]);
+        let dupes = find_duplicates(&server.url, "Default", "Basic", &["猫", "犬"], &write_fields())
+            .expect("duplicate detail");
+        assert!(dupes.contains("猫") && !dupes.contains("犬"));
+        let err = find_duplicates(&server.url, "Missing", "Basic", &["猫"], &write_fields())
+            .expect_err("non-duplicate rejection must bail");
+        assert!(format!("{err:#}").contains("deck was not found"));
+    }
 
 }

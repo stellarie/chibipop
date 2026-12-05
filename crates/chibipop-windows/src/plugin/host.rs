@@ -168,9 +168,64 @@ impl Drop for Job {
     }
 }
 
+fn venv_python_from_config(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("meikiocr_path") else {
+            continue;
+        };
+        let Some(rhs) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let raw = rhs.trim();
+        let unquoted = raw
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+            .unwrap_or(raw)
+            .trim();
+        if unquoted.is_empty() {
+            continue;
+        }
+        let sp = Path::new(unquoted);
+        let is_sp = sp
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("site-packages"));
+        let lib = sp.parent()?;
+        let is_lib = lib
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("lib"));
+        if is_sp && is_lib {
+            let py = lib.parent()?.join("Scripts").join("python.exe");
+            if py.is_file() {
+                return Some(py.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the plugin command, preferring venv.
+pub fn resolve_plugin_command(m: &Manifest, dir: &Path) -> String {
+    if m.command.eq_ignore_ascii_case("python") || m.command.eq_ignore_ascii_case("python3") {
+        let local = dir.join(".venv").join("Scripts").join("python.exe");
+        if local.is_file() {
+            return local.to_string_lossy().into_owned();
+        }
+        if let Some(configured) = venv_python_from_config(dir) {
+            return configured;
+        }
+    }
+    m.command.clone()
+}
+
 pub fn spawn(m: &Manifest, dir: &Path) -> Result<Host> {
     let job = Job::create()?;
-    let mut child = Command::new(&m.command)
+    let cmd = resolve_plugin_command(m, dir);
+    let mut child = Command::new(&cmd)
         .args(&m.args)
         .current_dir(dir)
         .stdin(Stdio::piped())
@@ -220,7 +275,7 @@ pub fn spawn(m: &Manifest, dir: &Path) -> Result<Host> {
 
     let outbox: Arc<Outbox> = Arc::default();
     let mine = Arc::clone(&outbox);
-    // This thread writes requests so a full pipe does not stop the caller.
+    // Writes requests without blocking the caller.
     std::thread::spawn(move || {
         while let Some(msg) = mine.take() {
             if stdin.write_all(&msg).is_err() || stdin.flush().is_err() {
@@ -366,5 +421,62 @@ mod tests {
         outbox.close();
         assert!(!outbox.put(b"one".to_vec()));
         assert_eq!(outbox.take(), None);
+    }
+
+    #[test]
+    fn resolve_plugin_command_prefers_local_then_configured_venv_python() {
+        let root = std::env::temp_dir().join(format!(
+            "chibipop-host-venv-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("plugin");
+        let ext_venv = root.join("ext-venv");
+        std::fs::create_dir_all(dir.join(".venv").join("Scripts")).unwrap();
+        std::fs::create_dir_all(ext_venv.join("Scripts")).unwrap();
+        std::fs::create_dir_all(ext_venv.join("Lib").join("site-packages")).unwrap();
+
+        let local_py = dir.join(".venv").join("Scripts").join("python.exe");
+        let ext_py = ext_venv.join("Scripts").join("python.exe");
+        std::fs::write(&ext_py, b"").unwrap();
+        let sp = ext_venv.join("Lib").join("site-packages");
+        std::fs::write(
+            dir.join("config.toml"),
+            format!("meikiocr_path = '{}'\n", sp.display()),
+        )
+        .unwrap();
+
+        let m = Manifest {
+            name: "meikiocr".to_string(),
+            version: "0.1.0".to_string(),
+            protocol: 1,
+            roles: vec![],
+            command: "python".to_string(),
+            args: vec!["adapter.py".to_string()],
+            text_provider: None,
+            field_contributor: None,
+        };
+
+        // Without local .venv/Scripts/python.exe, uses config.toml venv.
+        assert_eq!(
+            resolve_plugin_command(&m, &dir),
+            ext_py.to_string_lossy()
+        );
+
+        // With local .venv/Scripts/python.exe, prefers local venv.
+        std::fs::write(&local_py, b"").unwrap();
+        assert_eq!(
+            resolve_plugin_command(&m, &dir),
+            local_py.to_string_lossy()
+        );
+
+        // Non-python commands are returned unchanged.
+        let other = Manifest {
+            command: "node".to_string(),
+            ..m
+        };
+        assert_eq!(resolve_plugin_command(&other, &dir), "node");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

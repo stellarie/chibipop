@@ -258,6 +258,14 @@ fn action_hotkey_hit(down: bool, vk: u16, mods: u8) -> bool {
 
     let mut state = CONFIGURED_BINDS.lock().unwrap_or_else(|e| e.into_inner());
     let ConfiguredBinds { binds, pending } = &mut *state;
+    let held_lookup_mods: u8 = binds
+        .iter()
+        .filter(|b| {
+            b.down
+                && b.action == crate::config::BindAction::Lookup
+                && matches!(b.mode, TriggerMode::HoldKey | TriggerMode::HoldShift)
+        })
+        .fold(0u8, |acc, b| acc | modifier_bit(b.vk) | b.modifiers.unwrap_or(0));
     let mut selected_text = false;
     for bind in binds {
         if !bind_key_matches(vk, bind.vk) {
@@ -278,7 +286,12 @@ fn action_hotkey_hit(down: bool, vk: u16, mods: u8) -> bool {
                 continue;
             }
             let active_modifiers = mods & !modifier_bit(bind.vk);
-            if !bind.retired && bind.modifiers.is_none_or(|expected| active_modifiers == expected) {
+            let mods_match = bind.modifiers.is_none_or(|expected| {
+                active_modifiers == expected
+                    || (bind.action == crate::config::BindAction::AnkiAdd
+                        && (active_modifiers & !held_lookup_mods) == expected)
+            });
+            if !bind.retired && mods_match {
                 bind.down = true;
                 if bind.action == crate::config::BindAction::AnkiAdd {
                     ADD_SWALLOWED_KEYS[vk as usize].store(true, Ordering::SeqCst);
@@ -1459,5 +1472,48 @@ mod tests {
         assert!(Hooks::take_back());
         assert!(!Hooks::take_back());
         Hooks::set_back_armed(false);
+    }
+
+    #[test]
+    fn anki_add_hotkey_matches_while_hold_lookup_modifier_is_down() {
+        let _guard = keyboard_guard();
+        PHYSICAL_KEYS[0xA0].store(false, Ordering::SeqCst);
+        PHYSICAL_KEYS[0x45].store(false, Ordering::SeqCst);
+        let lookup = configured_bind(
+            "lookup-shift",
+            crate::config::BindAction::Lookup,
+            "Shift",
+            TriggerMode::HoldKey,
+        );
+        let add = configured_bind(
+            "anki-add",
+            crate::config::BindAction::AnkiAdd,
+            "E",
+            TriggerMode::Press,
+        );
+        Hooks::set_configured_binds(&[lookup, add]);
+        Hooks::set_add_armed(true);
+
+        assert!(!action_hotkey_hit(true, 0xA0, crate::config::MOD_SHIFT));
+        let _ = Hooks::take_configured_binds();
+
+        assert!(!action_hotkey_hit(true, 0x45, crate::config::MOD_SHIFT));
+        assert!(add_key_swallowed(true, 0x45));
+        assert_eq!(
+            vec![BindEvent {
+                id: Arc::from("anki-add"),
+                action: crate::config::BindAction::AnkiAdd,
+                down: true,
+            }],
+            Hooks::take_configured_binds(),
+        );
+
+        assert!(!action_hotkey_hit(false, 0x45, crate::config::MOD_SHIFT));
+        assert!(add_key_swallowed(false, 0x45));
+        assert!(!action_hotkey_hit(false, 0xA0, 0));
+        Hooks::set_add_armed(false);
+        Hooks::set_configured_binds(&[]);
+        PHYSICAL_KEYS[0xA0].store(false, Ordering::SeqCst);
+        PHYSICAL_KEYS[0x45].store(false, Ordering::SeqCst);
     }
 }

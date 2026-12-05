@@ -389,7 +389,7 @@ fn read_reported_freq(conn: &Connection, order: &[i64], entry_id: i64) -> Result
 fn read_pitch(conn: &Connection, term: &str, reading: &str) -> Result<Vec<PitchClaim>> {
     let mut stmt = conn.prepare_cached(
         "SELECT dict_id, downstep, pattern, nasal, devoice, tags \
-         FROM pitch WHERE term = ?1 AND reading = ?2",
+         FROM pitch WHERE term = ?1 AND (reading = ?2 OR (?1 = ?2 AND reading = ''))",
     )?;
     let rows = stmt
         .query_map(rusqlite::params![term, reading], |r| {

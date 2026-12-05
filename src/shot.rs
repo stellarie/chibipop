@@ -79,7 +79,7 @@ fn make_plan(
         .anki
         .field_map
         .iter()
-        .filter(|m| m.source == "screenshot")
+        .filter(|m| m.source == "screenshot" || m.source.contains("{screenshot}"))
         .map(|m| m.anki_field.clone())
         .collect();
     ShotPlan { expr, fields, path, picture_fields, encoding }
@@ -137,6 +137,33 @@ pub fn save_and_add(
         &anki.field_map,
         picture.as_ref(),
         anki.overwrite_duplicates,
+    )
+}
+
+/// Calls [`save`], then writes pre-mapped fields.
+pub fn save_and_add_mapped(
+    image: &[u8],
+    plan: &ShotPlan,
+    mapped: &[(String, String)],
+    anki: &AnkiConfig,
+) -> Result<crate::anki::WriteResult> {
+    save(image, plan)?;
+    let picture = (!plan.picture_fields.is_empty()).then(|| crate::anki::NotePicture {
+        data_base64: base64::engine::general_purpose::STANDARD.encode(image),
+        filename: format!(
+            "chibipop-screenshot-{}",
+            plan.path.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        fields: plan.picture_fields.clone(),
+    });
+    crate::anki::write_mapped_note(
+        &anki.url,
+        &anki.deck,
+        &anki.model,
+        mapped,
+        picture.as_ref(),
+        anki.overwrite_duplicates,
+        &plan.expr,
     )
 }
 
