@@ -1,0 +1,79 @@
+/* chibipop popup theme */
+/* Gruvbox Dark — retro warm amber dark. */
+/* Best on: dark base theme. */
+:root {
+  --accent: #fabd2f;
+}
+
+/* Panel background, border, shape */
+.popup {
+  background-color: #282828;
+  border-color: #504945;
+  border-radius: 10px;
+  border-width: 1px;
+  padding: 14px;
+  font-family: "Noto Sans JP";
+  opacity: 0.94;
+}
+
+/* Main word */
+.headword {
+  color: #fbf1c7;
+  font-size: 21px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Kana reading */
+.reading {
+  color: #fabd2f;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Definition text */
+.body {
+  color: #ebdbb2;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Dictionary name label */
+.dict-label {
+  color: #fe8019;
+  font-size: 12px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Frequency badge */
+.frequency {
+  color: #a89984;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Other results (collapsed) */
+.collapsed {
+  color: #d5c4a1;
+  font-size: 13px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Frequency, POS tags */
+.dimmed {
+  color: #928374;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Horizontal rule */
+.separator {
+  color: #504945;
+  height: 1px;
+}

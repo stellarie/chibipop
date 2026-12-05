@@ -1,0 +1,79 @@
+/* chibipop popup theme */
+/* Catppuccin Mocha — cozy pastel dark. */
+/* Best on: dark base theme. */
+:root {
+  --accent: #cba6f7;
+}
+
+/* Panel background, border, shape */
+.popup {
+  background-color: #1e1e2e;
+  border-color: #313244;
+  border-radius: 12px;
+  border-width: 1px;
+  padding: 14px;
+  font-family: "Noto Sans JP";
+  opacity: 0.94;
+}
+
+/* Main word */
+.headword {
+  color: #cdd6f4;
+  font-size: 21px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Kana reading */
+.reading {
+  color: #b4befe;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Definition text */
+.body {
+  color: #bac2de;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Dictionary name label */
+.dict-label {
+  color: #f5c2e7;
+  font-size: 12px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Frequency badge */
+.frequency {
+  color: #9399b2;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Other results (collapsed) */
+.collapsed {
+  color: #a6adc8;
+  font-size: 13px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Frequency, POS tags */
+.dimmed {
+  color: #6c7086;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Horizontal rule */
+.separator {
+  color: #313244;
+  height: 1px;
+}

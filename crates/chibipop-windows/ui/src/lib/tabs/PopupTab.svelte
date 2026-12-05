@@ -55,12 +55,26 @@
             </span>
           {/if}
         </div>
-        <div class="field-help">Dark and light use built-in colors. Custom uses popup.css.</div>
+        <div class="field-help">Built-in and preset themes apply ready-made colors. Custom uses popup.css.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.popup.theme} onchange={onDirty}>
-          <option value="dark">Dark</option>
-          <option value="light">Light</option>
+          <optgroup label="Built-in">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </optgroup>
+          <optgroup label="Themes">
+            <option value="midnight-purple">Midnight Purple</option>
+            <option value="ocean-breeze">Ocean Breeze</option>
+            <option value="sakura-light">Sakura Light</option>
+            <option value="warm-paper">Warm Paper</option>
+            <option value="catppuccin-mocha">Catppuccin Mocha</option>
+            <option value="catppuccin-latte">Catppuccin Latte</option>
+            <option value="tokyo-night">Tokyo Night</option>
+            <option value="nord">Nord</option>
+            <option value="matcha-green">Matcha Green</option>
+            <option value="gruvbox-dark">Gruvbox Dark</option>
+          </optgroup>
           <option value="custom">Custom</option>
         </select>
         <button

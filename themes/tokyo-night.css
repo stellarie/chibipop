@@ -1,0 +1,79 @@
+/* chibipop popup theme */
+/* Tokyo Night — deep indigo with cyan and lavender accents. */
+/* Best on: dark base theme. */
+:root {
+  --accent: #7aa2f7;
+}
+
+/* Panel background, border, shape */
+.popup {
+  background-color: #1a1b26;
+  border-color: #292e42;
+  border-radius: 10px;
+  border-width: 1px;
+  padding: 14px;
+  font-family: "Noto Sans JP";
+  opacity: 0.94;
+}
+
+/* Main word */
+.headword {
+  color: #c0caf5;
+  font-size: 21px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Kana reading */
+.reading {
+  color: #7dcfff;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Definition text */
+.body {
+  color: #a9b1d6;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Dictionary name label */
+.dict-label {
+  color: #bb9af7;
+  font-size: 12px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Frequency badge */
+.frequency {
+  color: #737aa2;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Other results (collapsed) */
+.collapsed {
+  color: #9aa5ce;
+  font-size: 13px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Frequency, POS tags */
+.dimmed {
+  color: #565f89;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Horizontal rule */
+.separator {
+  color: #292e42;
+  height: 1px;
+}

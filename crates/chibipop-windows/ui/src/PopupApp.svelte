@@ -501,6 +501,8 @@
     };
   });
 
+  const LIGHT_THEMES = new Set(['light', 'sakura-light', 'warm-paper', 'catppuccin-latte']);
+
   let topCard = $derived(show?.presentation.top ?? null);
   let collapsedCards = $derived(show?.presentation.collapsed ?? []);
   let hasCustomTemplate = $derived(customHtml.trim().length > 0);
@@ -508,6 +510,7 @@
   let metaItems = $derived(topCard ? [...topCard.pos, ...topCard.inflections] : []);
   let headwordChars = $derived(topCard ? [...topCard.expression] : []);
   let isCompact = $derived((show?.layout_mode ?? 'roomy') === 'compact');
+  let isLightTheme = $derived(LIGHT_THEMES.has(show?.theme_name ?? ''));
 </script>
 
 {#if visible && show}
@@ -517,7 +520,9 @@
     bind:this={popupRootEl}
     class="popup"
     class:compact={isCompact}
+    class:light-theme={isLightTheme}
     class:has-side-panel={show.side_panel && collapsedCards.length > 0}
+    data-theme={show.theme_name}
     style={buildRootStyle(show)}
     onpointerenter={handlePointerEnter}
     onpointermove={handlePointerMove}

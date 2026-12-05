@@ -2514,14 +2514,18 @@ fn broadcast_popup_assets(ipc: &SettingsIpcServer, theme_name: &str) {
     let css_path = crate::paths::beside_exe("popup.css");
     let html_path = crate::paths::beside_exe("popup.html");
     let js_path = crate::paths::beside_exe("popup.js");
-    let css = std::fs::read_to_string(&css_path).unwrap_or_else(|_| {
-        let base = if theme_name == "light" {
-            Theme::light()
-        } else {
-            Theme::dark()
-        };
-        crate::ui::css::to_css(&base)
-    });
+    let css = if let Some(preset) = crate::ui::theme::preset_theme_css(theme_name) {
+        preset.to_string()
+    } else {
+        std::fs::read_to_string(&css_path).unwrap_or_else(|_| {
+            let base = if theme_name == "light" {
+                Theme::light()
+            } else {
+                Theme::dark()
+            };
+            crate::ui::css::to_css(&base)
+        })
+    };
     let html = std::fs::read_to_string(&html_path).unwrap_or_default();
     let js = std::fs::read_to_string(&js_path).unwrap_or_default();
     ipc.send(&DaemonToClient::PopupAssetsUpdated { css, html, js });
@@ -3304,18 +3308,19 @@ fn theme_from_config(popup: &crate::config::PopupConfig) -> Theme {
         let css_path = crate::paths::beside_exe("popup.css");
         std::fs::read_to_string(&css_path).ok()
     } else {
-        None
+        crate::ui::theme::preset_theme_css(&popup.theme).map(str::to_string)
     };
     theme_from_config_with_css(popup, css.as_deref())
 }
 
 fn theme_from_config_with_css(popup: &crate::config::PopupConfig, css: Option<&str>) -> Theme {
-    let mut theme = match popup.theme.as_str() {
-        "light" => Theme::light(),
-        _ => Theme::dark(),
+    let mut theme = if popup.theme == "light" || crate::ui::theme::is_light_preset(&popup.theme) {
+        Theme::light()
+    } else {
+        Theme::dark()
     };
     theme.font_name = popup.font.clone();
-    if popup.theme == "custom" {
+    if popup.theme == "custom" || crate::ui::theme::preset_theme_css(&popup.theme).is_some() {
         if let Some(css) = css {
             let errors = crate::ui::css::parse(css, &mut theme);
             for e in &errors {
@@ -3674,6 +3679,15 @@ mod tests {
         popup.theme = "custom".into();
         let custom = theme_from_config_with_css(&popup, Some(css));
         assert_eq!(custom.headword_text, (0x12, 0x34, 0x56));
+
+        popup.theme = "catppuccin-mocha".into();
+        let mocha = theme_from_config(&popup);
+        assert_eq!(mocha.background, (0x1e, 0x1e, 0x2e));
+        assert_eq!(mocha.headword_text, (0xcd, 0xd6, 0xf4));
+
+        popup.theme = "catppuccin-latte".into();
+        let latte = theme_from_config(&popup);
+        assert_eq!(latte.background, (0xef, 0xf1, 0xf5));
     }
 
     #[test]

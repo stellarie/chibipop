@@ -1,0 +1,79 @@
+/* chibipop popup theme */
+/* Nord — arctic slate blue. */
+/* Best on: dark base theme. */
+:root {
+  --accent: #88c0d0;
+}
+
+/* Panel background, border, shape */
+.popup {
+  background-color: #2e3440;
+  border-color: #434c5e;
+  border-radius: 10px;
+  border-width: 1px;
+  padding: 14px;
+  font-family: "Noto Sans JP";
+  opacity: 0.94;
+}
+
+/* Main word */
+.headword {
+  color: #eceff4;
+  font-size: 21px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Kana reading */
+.reading {
+  color: #88c0d0;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Definition text */
+.body {
+  color: #d8dee9;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Dictionary name label */
+.dict-label {
+  color: #81a1c1;
+  font-size: 12px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Frequency badge */
+.frequency {
+  color: #8fbcbb;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Other results (collapsed) */
+.collapsed {
+  color: #c4cbd8;
+  font-size: 13px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Frequency, POS tags */
+.dimmed {
+  color: #6b768c;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Horizontal rule */
+.separator {
+  color: #434c5e;
+  height: 1px;
+}

@@ -1054,7 +1054,9 @@ fn popup_js_path() -> PathBuf {
 }
 
 fn default_popup_css(theme: &str) -> String {
-    if theme.eq_ignore_ascii_case("light") {
+    if let Some(preset) = chibipop::ui::theme::preset_theme_css(theme) {
+        preset.to_string()
+    } else if theme.eq_ignore_ascii_case("light") {
         css::to_css(&Theme::light())
     } else {
         css::to_css(&Theme::dark())

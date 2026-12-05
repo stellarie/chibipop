@@ -1,0 +1,79 @@
+/* chibipop popup theme */
+/* Matcha Green — calm warm sage and matcha dark. */
+/* Best on: dark base theme. */
+:root {
+  --accent: #a7c080;
+}
+
+/* Panel background, border, shape */
+.popup {
+  background-color: #1e2420;
+  border-color: #344038;
+  border-radius: 12px;
+  border-width: 1px;
+  padding: 14px;
+  font-family: "Noto Sans JP";
+  opacity: 0.94;
+}
+
+/* Main word */
+.headword {
+  color: #e6eadc;
+  font-size: 21px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Kana reading */
+.reading {
+  color: #a7c080;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Definition text */
+.body {
+  color: #ced6c4;
+  font-size: 15px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Dictionary name label */
+.dict-label {
+  color: #83c092;
+  font-size: 12px;
+  font-weight: bold;
+  font-style: normal;
+}
+
+/* Frequency badge */
+.frequency {
+  color: #859680;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Other results (collapsed) */
+.collapsed {
+  color: #a6b4a0;
+  font-size: 13px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Frequency, POS tags */
+.dimmed {
+  color: #6b7c68;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
+/* Horizontal rule */
+.separator {
+  color: #344038;
+  height: 1px;
+}
