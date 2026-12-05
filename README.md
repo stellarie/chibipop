@@ -37,8 +37,7 @@ chibipop is a popup dictionary for Japanese. Point at a Japanese word on your sc
 On Windows, `chibipop.exe` is a single binary with an embedded Tauri v2 and Svelte 5 interface. It runs the non-focus-stealing popup, Settings, Dictionary Search, Sentence Search, and the Anki Card Editor. On Linux, chibipop provides a Wayland lookup daemon and a settings window.
 
 <p align="center"><img src="docs/architecture.png" alt="Diagram: chibipop reads text near your pointer, finds the word in your dictionary, and shows a popup that can send a card to Anki." width="860"></p>
-<img width="1874" height="992" alt="{4C6051D1-3239-4B79-B2F2-D63A237D0E42}" src="https://github.com/user-attachments/assets/cf55705d-acd1-4704-820c-7ead99dabdc5" />
-<img width="1870" height="992" alt="{2A19AC40-D332-4A91-9B27-C958980FFC22}" src="https://github.com/user-attachments/assets/916aa930-670a-4f4d-a487-bfbc6b829a4b" />
+<img width="947" height="706" alt="{7C56E1C2-45B9-4720-BC69-5189A4B26243}" src="https://github.com/user-attachments/assets/0119d843-b631-4844-b87f-9235d97164c6" />
 
 ## What you need
 
