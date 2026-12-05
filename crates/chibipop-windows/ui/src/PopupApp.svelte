@@ -1053,4 +1053,49 @@
   :global(:where(.popup .popup-side-panel .collapsed-row)) {
     white-space: normal;
   }
+
+  :global(.popup .popup-scroll-body),
+  :global(.popup .popup-side-panel) {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+
+  :global(.popup.light-theme .popup-scroll-body),
+  :global(.popup.light-theme .popup-side-panel) {
+    scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+  }
+
+  :global(::-webkit-scrollbar) {
+    width: 6px;
+    height: 6px;
+  }
+
+  :global(::-webkit-scrollbar-button) {
+    display: none;
+  }
+
+  :global(::-webkit-scrollbar-track) {
+    background: transparent;
+  }
+
+  :global(::-webkit-scrollbar-corner) {
+    background: transparent;
+  }
+
+  :global(::-webkit-scrollbar-thumb) {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+  }
+
+  :global(::-webkit-scrollbar-thumb:hover) {
+    background: rgba(255, 255, 255, 0.32);
+  }
+
+  :global(.popup.light-theme ::-webkit-scrollbar-thumb) {
+    background: rgba(0, 0, 0, 0.18);
+  }
+
+  :global(.popup.light-theme ::-webkit-scrollbar-thumb:hover) {
+    background: rgba(0, 0, 0, 0.32);
+  }
 </style>
