@@ -19,6 +19,7 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const REPO: &str = "stellarie/chibipop";
 const ASSET_PREFIX: &str = "chibipop-v";
+const USER_AGENT: &str = concat!("chibipop/", env!("CARGO_PKG_VERSION"));
 
 /// Identifies the platform asset that a release check seeks.
 ///
@@ -111,14 +112,21 @@ pub fn news(current: &str) -> Result<Option<News>> {
 /// The URL argument lets tests point the request, payload, and matcher at a
 /// local server. Shipped call sites use the fixed repository.
 pub fn news_at(api_url: &str, current: &str) -> Result<Option<News>> {
-    let mut resp = ureq::get(api_url)
+    let mut resp = match ureq::get(api_url)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "chibipop")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("User-Agent", USER_AGENT)
         .config()
         .timeout_global(Some(TIMEOUT))
         .build()
         .call()
-        .context("reaching GitHub")?;
+    {
+        Ok(resp) => resp,
+        Err(ureq::Error::StatusCode(403 | 429)) => {
+            anyhow::bail!("GitHub API rate limit exceeded; try again later");
+        }
+        Err(e) => return Err(e).context("reaching GitHub"),
+    };
     let json: serde_json::Value = resp
         .body_mut()
         .read_json()
@@ -177,7 +185,7 @@ pub fn download_and_replace(release: &Release) -> Result<()> {
     let zip_path = dir.join("chibipop.update.zip");
 
     let resp = ureq::get(&release.asset_url)
-        .header("User-Agent", "chibipop")
+        .header("User-Agent", USER_AGENT)
         .config()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .build()
@@ -428,15 +436,21 @@ pub fn cleanup_old() {
 
 /// Returns true when `remote > current`.
 fn is_newer(remote: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Option<(u32, u32, u32)> {
-        let mut parts = s.split('.');
+    let parse = |s: &str| -> Option<((u32, u32, u32), bool)> {
+        let (core, is_stable) = match s.split_once('-') {
+            Some((c, _)) => (c, false),
+            None => (s, true),
+        };
+        let mut parts = core.split('.');
         let ma = parts.next()?.parse().ok()?;
         let mi = parts.next()?.parse().ok()?;
         let pa = parts.next()?.parse().ok()?;
-        Some((ma, mi, pa))
+        Some(((ma, mi, pa), is_stable))
     };
     match (parse(remote), parse(current)) {
-        (Some(r), Some(c)) => r > c,
+        (Some((r, r_stable)), Some((c, c_stable))) => {
+            r > c || (r == c && r_stable && !c_stable)
+        }
         _ => false,
     }
 }

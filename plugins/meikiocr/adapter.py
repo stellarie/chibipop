@@ -60,9 +60,16 @@ if _CFG.get("meikiocr_path"):
 
 # HF settings must land before huggingface_hub is imported.
 # HF_HUB_OFFLINE keeps a hover off the network once the cache is warm.
-os.environ.setdefault(
-    "HF_HOME", _CFG.get("hf_home") or os.path.join(_plugin_dir(), "hf-cache")
-)
+_hf_home = _CFG.get("hf_home") or os.path.join(_plugin_dir(), "hf-cache")
+os.environ.setdefault("HF_HOME", _hf_home)
+_hf_hub = os.path.join(_hf_home, "hub")
+if not os.path.isdir(_hf_hub) and os.path.isdir(_hf_home):
+    try:
+        if any(name.startswith("models--") for name in os.listdir(_hf_home)):
+            os.environ.setdefault("HUGGINGFACE_HUB_CACHE", _hf_home)
+    except OSError:
+        pass
+os.environ.setdefault("HUGGINGFACE_HUB_CACHE", _hf_hub)
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 

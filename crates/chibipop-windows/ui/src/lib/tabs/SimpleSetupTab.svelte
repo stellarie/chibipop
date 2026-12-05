@@ -21,6 +21,8 @@
     cfg: ResolvedConfig;
     binds: Bind[];
     terms: DictionaryItemDto[];
+    frequency: DictionaryItemDto[];
+    pitch: DictionaryItemDto[];
     stagedAdds: StagedAddDto[];
     stagedRemoves: string[];
     libraryEmpty: boolean;
@@ -50,6 +52,8 @@
     cfg,
     binds,
     terms,
+    frequency,
+    pitch,
     stagedAdds,
     stagedRemoves,
     libraryEmpty,
@@ -155,12 +159,19 @@
   }
 </script>
 
+<!-- First-time setup notice -->
+<div class="banner info" style="margin-bottom:14px;">
+  <span>
+    <strong>First-time setup:</strong> After saving your settings, you may need to restart chibipop so everything initializes cleanly.
+  </span>
+</div>
+
 <!-- 1. Dictionaries -->
 <section class="section-card">
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">1. Dictionaries</h2>
-      <p class="section-subtitle">Add Yomitan .zip dictionaries to enable lookups.</p>
+      <p class="section-subtitle">Add Yomitan .zip dictionaries (definitions, frequency, or pitch accent) to enable lookups.</p>
     </div>
     <div class="section-actions">
       <button type="button" class="primary" onclick={onAddDictionaries}>+ Add .zip dictionary...</button>
@@ -183,17 +194,18 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Dictionary</th>
+        <th style="width:96px;">Type</th>
         <th style="width:90px;"></th>
       </tr>
     </thead>
     <tbody>
-      {#if terms.length === 0}
+      {#if terms.length === 0 && frequency.length === 0 && pitch.length === 0}
         <tr>
-          <td colspan="3" class="empty-cell">
+          <td colspan="4" class="empty-cell">
             {#if libraryEmpty}
               No dictionaries installed yet. Click "+ Add .zip dictionary..." to get started.
             {:else}
-              No definition dictionaries enabled.
+              No dictionaries enabled.
             {/if}
           </td>
         </tr>
@@ -211,6 +223,57 @@
               </label>
             </td>
             <td>{item.name}</td>
+            <td><span class="dict-kind-pill">Definitions</span></td>
+            <td style="text-align:right;">
+              <button
+                type="button"
+                class="danger compact-btn"
+                onclick={() => onRemoveDictionary(item.name)}
+              >
+                Remove
+              </button>
+            </td>
+          </tr>
+        {/each}
+        {#each frequency as item (item.name)}
+          <tr>
+            <td>
+              <label class="toggle-switch">
+                <input
+                  type="checkbox"
+                  bind:checked={item.enabled}
+                  onchange={onDirty}
+                />
+                <span class="toggle-slider"></span>
+              </label>
+            </td>
+            <td>{item.name}</td>
+            <td><span class="dict-kind-pill">Frequency</span></td>
+            <td style="text-align:right;">
+              <button
+                type="button"
+                class="danger compact-btn"
+                onclick={() => onRemoveDictionary(item.name)}
+              >
+                Remove
+              </button>
+            </td>
+          </tr>
+        {/each}
+        {#each pitch as item (item.name)}
+          <tr>
+            <td>
+              <label class="toggle-switch">
+                <input
+                  type="checkbox"
+                  bind:checked={item.enabled}
+                  onchange={onDirty}
+                />
+                <span class="toggle-slider"></span>
+              </label>
+            </td>
+            <td>{item.name}</td>
+            <td><span class="dict-kind-pill">Pitch</span></td>
             <td style="text-align:right;">
               <button
                 type="button"
@@ -734,6 +797,16 @@
     color: var(--text-muted);
     text-align: center;
     padding: 12px;
+  }
+
+  .dict-kind-pill {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
   }
 
   .shortcuts-table {
