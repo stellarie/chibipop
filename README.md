@@ -23,7 +23,7 @@ point at a word to become dekiru
 5. Q: can you find me a wife A: go to issues
 
 ### chibipop is in active development and has a rapid release cycle - we may break stuff from time-to-time (who doesnt)
-### NOTE: if you're updating to v0.10.00 for the first time, you might need to back up you old settings
+### NOTE: if you're updating to v0.10.00 for the first time, you might need to back up your old settings
 
 **now that you have read all of the above, proceed**
 ---
