@@ -1106,7 +1106,14 @@ fn merge_shared_form(
     baseline_frequency: &[DictRow],
     form: &SettingsForm,
 ) {
-    if form.cfg.trigger.mode != form.baseline_cfg.trigger.mode {
+    let has_lookup_bind = form
+        .catalog
+        .binds
+        .iter()
+        .any(|b| b.enabled && b.action == crate::config::BindAction::Lookup);
+    if has_lookup_bind {
+        catalog.live_lookup = false;
+    } else if form.cfg.trigger.mode != form.baseline_cfg.trigger.mode {
         catalog.live_lookup = form.cfg.trigger.mode == crate::config::TriggerMode::Live;
     }
     if form.cfg.plugins.enabled != form.baseline_cfg.plugins.enabled {

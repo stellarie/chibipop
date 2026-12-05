@@ -243,8 +243,17 @@ impl ProfileSettings {
     }
 
     pub fn materialize(&self, config: &Config) -> ResolvedConfig {
+        let has_lookup_bind = config
+            .binds
+            .iter()
+            .any(|b| b.enabled && b.action == BindAction::Lookup);
+        let mode = if config.live_lookup && !has_lookup_bind {
+            TriggerMode::Live
+        } else {
+            TriggerMode::Press
+        };
         ResolvedConfig {
-            trigger: TriggerConfig { mode: if config.live_lookup { TriggerMode::Live } else { TriggerMode::Press },
+            trigger: TriggerConfig { mode,
                 per_character_lookup: self.per_character_lookup },
             popup: self.popup.clone(), ocr: self.ocr.clone(), anki: self.anki.clone(),
             actions: self.actions.clone(), application: config.application.clone(),
