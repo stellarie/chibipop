@@ -109,6 +109,7 @@ pub struct AppState {
     pub initial_tab: Option<String>,
     pub ipc: Option<IpcClient>,
     pub ack_waiter: Mutex<Option<mpsc::Sender<(bool, String)>>>,
+    pub popup_sync: Mutex<popup::PopupSyncState>,
     pub inner: Mutex<InnerState>,
 }
 
@@ -1249,6 +1250,16 @@ pub fn get_popup_initial_state(state: State<'_, AppState>) -> Result<PopupInitia
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn popup_ready(state: State<'_, AppState>) -> Result<Option<PopupShowPayload>, String> {
+    let sync = state.popup_sync.lock().map_err(|_| "popup sync lock poisoned".to_string())?;
+    if sync.placed {
+        Ok(None)
+    } else {
+        Ok(sync.pending.clone())
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn popup_placed(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1265,6 +1276,10 @@ pub fn popup_placed(
         payload.w,
         payload.view_h,
     )?;
+    if let Ok(mut sync) = state.popup_sync.lock() {
+        sync.placed = true;
+        sync.pending = None;
+    }
     if let Ok(mut inner) = state.inner.lock() {
         inner.popup_visible = true;
     }

@@ -216,6 +216,10 @@ export function getPopupInitialState(): Promise<PopupInitialStateDto> {
   return invoke<PopupInitialStateDto>('get_popup_initial_state');
 }
 
+export function popupReady(): Promise<PopupShowPayload | null> {
+  return invoke<PopupShowPayload | null>('popup_ready');
+}
+
 export function popupPlaced(args: {
   anchor: PhysRectDto;
   monitor: PhysRectDto;

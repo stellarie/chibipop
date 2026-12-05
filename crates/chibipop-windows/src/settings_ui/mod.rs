@@ -110,6 +110,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         initial_tab: args.tab,
         ipc: ipc.clone(),
         ack_waiter: Mutex::new(None),
+        popup_sync: Mutex::new(popup::PopupSyncState::default()),
         inner: Mutex::new(InnerState {
             form,
             dicts,
@@ -238,14 +239,25 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                         }
                     }
                     DaemonToClient::PopupShow { payload } => {
+                        let st = handle.state::<AppState>();
                         let was_visible = {
-                            let st = handle.state::<AppState>();
                             let mut guard = st.inner.lock().ok();
                             if let Some(inner) = guard.as_deref_mut() {
                                 inner.popup_show = Some((*payload).clone());
                                 inner.popup_visible
                             } else {
                                 false
+                            }
+                        };
+                        let gen = {
+                            let mut guard = st.popup_sync.lock().ok();
+                            if let Some(sync) = guard.as_deref_mut() {
+                                sync.pending = Some((*payload).clone());
+                                sync.generation = sync.generation.wrapping_add(1);
+                                sync.placed = false;
+                                sync.generation
+                            } else {
+                                0
                             }
                         };
                         if let Some(win) = handle.get_webview_window("popup") {
@@ -257,7 +269,50 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                                 let _ = popup::move_hidden_to_monitor(&win, payload.monitor);
                             }
                         }
+                        let fallback_payload = (*payload).clone();
                         let _ = handle.emit("popup://show", *payload);
+                        let fallback_handle = handle.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("popup-place-fallback".to_string())
+                            .spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(150));
+                                let should_fallback = {
+                                    let st = fallback_handle.state::<AppState>();
+                                    st.popup_sync
+                                        .lock()
+                                        .map(|sync| sync.generation == gen && !sync.placed)
+                                        .unwrap_or(false)
+                                };
+                                if !should_fallback {
+                                    return;
+                                }
+                                if let Some(win) = fallback_handle.get_webview_window("popup") {
+                                    let (w, h) = popup::fallback_popup_size(&fallback_payload);
+                                    if let Ok(placed) = popup::place_and_show_popup(
+                                        &win,
+                                        fallback_payload.anchor,
+                                        fallback_payload.monitor,
+                                        fallback_payload.avoid_anchor,
+                                        w,
+                                        h,
+                                    ) {
+                                        let st = fallback_handle.state::<AppState>();
+                                        if let Ok(mut inner) = st.inner.lock() {
+                                            inner.popup_visible = true;
+                                        }
+                                        if let Some(ipc) = &st.ipc {
+                                            let _ = ipc.send(&ClientToDaemon::PopupPlaced {
+                                                x: placed.x,
+                                                y: placed.y,
+                                                w: placed.w,
+                                                h: placed.h,
+                                                content_h: placed.h,
+                                                view_h: placed.h,
+                                            });
+                                        }
+                                    }
+                                }
+                            });
                     }
                     DaemonToClient::PopupUpdate { payload } => {
                         let st = handle.state::<AppState>();
@@ -277,6 +332,11 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                         if let Ok(mut inner) = st.inner.lock() {
                             inner.popup_visible = false;
                             inner.popup_show = None;
+                        }
+                        if let Ok(mut sync) = st.popup_sync.lock() {
+                            sync.pending = None;
+                            sync.generation = sync.generation.wrapping_add(1);
+                            sync.placed = false;
                         }
                         if let Some(win) = handle.get_webview_window("popup") {
                             let _ = popup::hide_popup_hwnd(&win);
@@ -331,6 +391,11 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                     if let Ok(mut inner) = st.inner.lock() {
                         inner.popup_visible = false;
                     }
+                    if let Ok(mut sync) = st.popup_sync.lock() {
+                        sync.pending = None;
+                        sync.generation = sync.generation.wrapping_add(1);
+                        sync.placed = false;
+                    }
                     if let Some(win) = window.app_handle().get_webview_window("popup") {
                         let _ = popup::hide_popup_hwnd(&win);
                     }
@@ -371,6 +436,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::save_popup_assets,
             commands::reset_popup_assets,
             commands::get_popup_initial_state,
+            commands::popup_ready,
             commands::popup_placed,
             commands::popup_action,
             commands::popup_hover_changed,
