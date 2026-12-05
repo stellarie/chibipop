@@ -28,37 +28,32 @@ point at a word to become dekiru
 
 ## What is this? ♡
 
-chibipop is a popup dictionary for Japanese. Point at a Japanese word on your screen, and a small window shows its meaning. It works on games, videos, and images, where you cannot select text.
+chibipop is a popup dictionary for Japanese. Point at a Japanese word on your screen to see its reading, meaning, pitch accent, and frequency. It works on games, videos, and images where you cannot select text.
 
-It has two parts:
-
-- **The lookup program.** It reads the text near your pointer with optical character recognition (OCR) and finds the word in your dictionaries.
-- **The settings window.** You add dictionaries, choose keys, and connect Anki here.
-
-The popup shows how to read the word, what it means, its pitch accent, and how common it is ♡
+On Windows, `chibipop.exe` is a single binary with an embedded Tauri v2 and Svelte 5 interface. It runs the non-focus-stealing popup, Settings, Dictionary Search, Sentence Search, and the Anki Card Editor. On Linux, chibipop provides a Wayland lookup daemon and a settings window.
 
 <p align="center"><img src="docs/architecture.png" alt="Diagram: chibipop reads text near your pointer, finds the word in your dictionary, and shows a popup that can send a card to Anki." width="860"></p>
 
 ## What you need
 
 - Windows 10 or 11, or Linux with a Wayland desktop (Hyprland, Sway, or KDE Plasma).
-- Windows: Japanese text recognition. Install Japanese, with its OCR feature, in Windows Settings under Time & language.
-- Linux: a Japanese font such as Noto Sans CJK, the GNU C Library (glibc) 2.39 or newer, and a libstdc++ that provides `GLIBCXX_3.4.31`.
-- A dictionary file. chibipop includes no dictionary. [Jitendex](https://jitendex.org/pages/downloads.html) is a free Japanese-to-English dictionary. Download **Jitendex for Yomitan**. Do not unzip the `.zip` file.
-- Optional: Anki with the [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on, to make flashcards.
+- Windows: Japanese optical character recognition (OCR) in Windows Settings under Time & language, or MeikiOCR (1-click install inside chibipop).
+- Linux: a Japanese font such as Noto Sans CJK, GNU C Library (glibc) 2.39 or newer, and `libstdc++` with `GLIBCXX_3.4.31`.
+- A dictionary archive. chibipop includes no dictionary. Download **Jitendex for Yomitan** from [Jitendex](https://jitendex.org/pages/downloads.html). Do not unzip the `.zip` file.
+- Optional: Anki with the [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on to create flashcards.
 
 ## Install ~
 
 ### 1. Download
 
-Get the file for your system from [Releases](https://github.com/stellarie/chibipop/releases).
+Download the archive for your system from [Releases](https://github.com/stellarie/chibipop/releases).
 
 | System | File |
 |---|---|
 | Windows | `chibipop-vX.Y.Z-windows-x64.zip` |
 | Linux | `chibipop-vX.Y.Z-linux-x64.tar.gz` |
 
-On Windows, right-click the zip and choose **Extract All**. On Linux, run:
+On Windows, extract the `.zip` archive. On Linux, run:
 
 ```bash
 tar xzf chibipop-vX.Y.Z-linux-x64.tar.gz
@@ -68,99 +63,105 @@ The extracted folder holds `chibipop` (`chibipop.exe` on Windows). On Nix, `nix 
 
 ### 2. Add a dictionary
 
-On Windows, double-click `chibipop.exe`. On Linux, run:
+On Windows, double-click `chibipop.exe`. The **Quick Setup** dashboard opens in Simple Mode. Add your dictionary `.zip` file and wait for the build to finish.
+
+On Linux, run:
 
 ```bash
 ./chibipop settings
 ```
 
-Open the **Dictionaries** tab. On Windows, click **Add…**, pick your dictionary `.zip` file, and click **Apply**. On Linux, click **Browse…**, pick the file, and click **Rebuild**. Wait for the build to finish.
+Open **Dictionaries**, pick your `.zip` file, and click **Rebuild**. Wait for the build to finish.
 
-### 3. Start
+### 3. Start and read
 
-On Windows, lookup starts when the build ends. On Linux, run:
+On Windows, lookup starts when the dictionary build ends. On Linux, run:
 
 ```bash
 ./chibipop run
 ```
 
-Keep the terminal open. The log line `worker: pipeline up` shows that chibipop is ready.
-
-### 4. Read a word
-
-Put the pointer on Japanese text. In the default mode, **Follow pointer**, the popup follows your pointer.
-
-If no popup appears, add a dictionary, wait for the build to finish, and check the lookup mode on the **Shortcuts** tab.
+Keep the terminal open. The log line `worker: pipeline up` confirms that chibipop is ready. Point at Japanese text to show the popup.
 
 ## Lookup modes ~
 
-| Mode | What it does |
+| Mode | Behavior |
 |---|---|
 | **Follow pointer** | The popup follows your pointer. This is the default. |
 | **While held** | Lookup runs while you hold a key. |
 | **Turn on / off** | One key press starts lookup. The next press stops it. |
 | **Once per press** | Each key press looks up one word. |
 
-On Windows, chibipop reads your lookup key itself. On Linux, your desktop must send the key to chibipop. Set up a Bind (a key linked to an action) on the **Shortcuts** tab. The tab shows the exact lines to paste into your desktop settings. This example is for Hyprland, with a Bind named `my-lookup`:
+On Windows, chibipop reads lookup keys directly. Add keys with **+ Add Screen lookup key** and toggle release-to-hide in Settings.
+
+On Linux, your desktop sends the key to chibipop. Set up a Bind on the **Shortcuts** tab and paste the generated lines into your desktop config. Example for Hyprland with a Bind named `my-lookup`:
 
 ```text
 bind = ALT, F, exec, chibipop ctl bind-down my-lookup
 bindr = ALT, F, exec, chibipop ctl bind-up my-lookup
 ```
 
-**While held** needs both lines. **Turn on / off** needs the first line only.
+**While held** requires both lines. **Turn on / off** requires the first line only.
 
 ## Features
 
 | Feature | What it does |
 |---|---|
-| Anki cards | Adds a card from the popup, with the sentence and an optional screenshot. |
-| Dictionary search | Looks up a word that you type. |
-| Sentence search | Splits a pasted sentence into words that you can click. |
-| Selected text | Looks up the text that you selected, without reading the screen. |
-| Copy screen text | Copies the text in an area that you pick to the clipboard. |
-| Profiles | Store separate popup, text reader, dictionary, and Anki settings for each use. |
-| Themes | Change how the popup looks. Four themes are in [`themes/`](themes/). |
-| OCR plugins | Windows only. A plugin replaces the text reader. |
+| **Quick Setup & Settings** | **Simple Mode** gives a one-page **Quick Setup** dashboard (Dictionaries, Lookup & Shortcuts, Popup, OCR + 1-click MeikiOCR, and Anki). **Advanced Mode** organizes **Reading**, **Dictionaries & Anki**, **System**, and bottom-pinned **Search**. |
+| **Popup & Popup Studio** | WebView2 popup with real CSS3 and a contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Shot`, `Back`, `×`). Customize with the 3-tab (`CSS \| HTML \| JS`) **Popup Studio** (live preview, `? Hints` overlay, default HTML reference, custom HTML templates, and Available Tags + Custom Tags & Preview modal). Four themes live in [`themes/`](themes/). |
+| **Anki & Mining** | Checks duplicates with `canAddNotesWithErrorDetail`. Supports `<br>` glossary newlines, kana-only pitch fallback (`pitch_positions` and `pitch_categories`), `main_definition` / `main_definition_html`, dynamic `{expression}[{reading}]` templates with live preview, `anki.edit_before_add` with the Anki Card Editor modal, and Auto-window mining screenshots (captures the window under the lookup anchor by default, with sticky window or crop override). |
+| **Search** | **Dictionary Search** looks up typed words. **Sentence Search** displays a plain clickable sentence with no automatic tokenization or furigana. |
+| **1-Click MeikiOCR** | Windows only. Opt-in `Install meikiocr` button in its Extensions row. Uses 64-bit Python 3.10–3.13 or `uv`, creates a local `.venv`, pre-warms the Hugging Face cache, and syncs `ocr.engine`. |
+| **Updater & Diagnostics** | Full multi-file Windows self-updater that preserves user files and provides **Restart now**. Includes Live Logs and System Diagnostics (CPU, RAM, GPU, and Processes). |
+| **Extras** | Selected-text lookup, screen-area text copy, and per-use Profiles. |
 
-The [guide](docs/GUIDE.md) explains each feature step by step.
+Read the [guide](docs/GUIDE.md) for step-by-step instructions.
 
 ## Privacy and safety (｀ω´)ゞ
 
-chibipop reads the screen around your pointer. A plugin also runs a program with your full user rights.
+chibipop reads the screen around your pointer. Plugins run as separate programs with your user rights.
 
-- **Treat saved screenshots as private.** An Anki card can include a screenshot. chibipop keeps a copy in the `screenshots` folder, and Anki keeps another copy.
-- Add only plugins that you trust. A plugin is a separate program.
-- chibipop uses the internet only when you click **Check for updates**. On Windows, it can then replace `chibipop.exe` with the new version.
-- chibipop sends Anki cards to AnkiConnect on your own computer, at `http://localhost:8765` unless you change the address.
-- chibipop never downloads a model on the first run.
+- **Treat saved screenshots as private.** Anki cards can include a screenshot. chibipop saves a copy in `screenshots`, and Anki stores another copy.
+- Add only plugins that you trust.
+- chibipop uses the internet only when you click **Check for updates** or opt into 1-click **Install meikiocr**.
+- chibipop sends Anki cards to AnkiConnect on your computer at `http://localhost:8765` unless you change the address.
+- chibipop never downloads a model automatically on first run.
 
 > GNOME cannot show the popup yet. chibipop does not support X11.
 
-> Vertical text is in beta. It can miss the first character.
+> Vertical text is in beta and can miss the first character.
 
 ## Configuration
 
-| Setting | Where | Default |
+| Setting | Location | Default |
 |---|---|---|
-| Lookup mode | **Shortcuts** tab | **Follow pointer** |
-| Screen area size | **Text recognition** tab | 500 × 100 pixels |
-| Anki address | **Anki** tab | `http://localhost:8765` |
-| Screenshot folder | **Anki** tab on Linux. `save_dir` in `chibipop.toml` on Windows. | `screenshots` |
-| Popup style | A `popup.css` file next to the settings file | built-in style |
-| Settings file | `chibipop.toml` next to the program on Windows. `~/.config/chibipop/` on Linux. | created on the first run |
+| Lookup mode | **Quick Setup** or **Reading** | **Follow pointer** |
+| Screen area size | **Quick Setup** or **Reading** | 500 × 100 pixels |
+| Anki address | **Quick Setup** or **Dictionaries & Anki** | `http://localhost:8765` |
+| Screenshot folder | `save_dir` in `chibipop.toml` (or **Anki** tab on Linux) | `screenshots` |
+| Popup style | **Popup Studio** or `popup.css` next to `chibipop.toml` | built-in style |
+| Settings file | `chibipop.toml` next to `chibipop.exe` on Windows; `~/.config/chibipop/` on Linux | created on first run |
 
-The [guide](docs/GUIDE.md) covers every setting.
+The [guide](docs/GUIDE.md) documents every setting.
 
 ## Build it yourself
 
-Install [Rust](https://rustup.rs) stable. Both platform crates build a binary named `chibipop`. Run the commands for your platform:
+Install [Rust](https://rustup.rs) stable. On Windows, also install [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io) to build the embedded UI (`dist/index.html` and `dist/popup.html`).
 
 ```bash
-cargo build --release -p chibipop-windows   # Windows
-cargo build --release -p chibipop-linux     # Linux
-cargo test --workspace --exclude chibipop-linux     # Windows
-cargo test --workspace --exclude chibipop-windows   # Linux
+# Windows UI
+cd crates/chibipop-windows/ui
+pnpm install --frozen-lockfile
+pnpm check
+pnpm build
+
+# Windows binary and tests
+cargo build --release -p chibipop-windows
+cargo test --workspace --exclude chibipop-linux
+
+# Linux binary and tests (Linux CI gate is temporarily paused for UI parity)
+cargo build --release -p chibipop-linux
+cargo test --workspace --exclude chibipop-windows
 ```
 
 ## License

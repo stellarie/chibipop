@@ -30,8 +30,8 @@ crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
   input/ action/ plugin/  Hooks, the actions they drive, the plugin host.
   ui/render/            Direct2D paint, DirectWrite TextMeasure adapter.
   settings_ipc.rs       Named Pipe IPC server and `settings-ui` child launcher.
-  settings_ui/          Embedded Tauri v2 backend, Named Pipe IPC client, commands.
-crates/chibipop-windows/ui/  Svelte 5 + Vite frontend for the 10-tab settings window.
+  settings_ui/          Embedded Tauri v2 backend (Settings, Popup, Search, Anki Editor, Diagnostics).
+crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Simple/Advanced Settings, Popup, Search, Anki Editor).
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
 themes/ plugins/ data/  CSS themes; bundled meikiocr; deconjugator.json.
@@ -181,6 +181,10 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Both platform bins adapt to any measurer-contract change in the same commit.
 - `TextMeasure` has exactly three methods: `measure`, `caret_boxes`, and `hit_offset`.
   `hit_offset` maps a run-relative point to a UTF-16 caret offset.
+- Windows renders the live popup in a pre-warmed, non-focus-stealing WebView2 window
+  (`popup.html`) with real CSS3, custom HTML/JS templates, and a Contextual Action Bar
+  (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Shot`, `Back`, `×`). DirectWrite `TextMeasure`
+  and geometry goldens remain in `crates/chibipop-windows/src/ui/render/`.
 - `PopupScene` is the measured popup in one uniform, unit-agnostic pixel space. Core
   never receives a scale factor.
 - The platform bin measures and places the popup. The bin hit-tests painted popup text
@@ -359,11 +363,28 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   (`crates/chibipop-windows/src/settings_ui/` and `crates/chibipop-windows/ui/`).
   In live mode, the daemon spawns `chibipop.exe settings-ui` and communicates over
   a Windows Named Pipe using JSON-lines messages.
+- Windows Settings offers two modes:
+  - **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries, Lookup & Shortcuts
+    (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
+  - **Advanced Mode**: `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and
+    System Diagnostics for CPU, RAM, GPU, and Processes), and bottom-pinned `Search`.
+- **Popup Studio** (Windows) provides a 3-tab (`CSS | HTML | JS`) editor with live preview,
+  a `? Hints` overlay, a default HTML layout reference, custom HTML templates, and an
+  Available Tags + Custom Tags & Preview modal.
+- **Anki and mining** (Windows) use `canAddNotesWithErrorDetail` duplicate checks, `<br>`
+  glossary newlines, kana-only pitch fallback (`pitch_positions`/`pitch_categories`),
+  `main_definition`/`main_definition_html`, dynamic `{expression}[{reading}]` templates
+  with live preview, `anki.edit_before_add` with the Tauri Anki Card Editor modal, and
+  Auto-window mining screenshots (capturing the window under the lookup anchor by default,
+  with sticky window or crop override).
+- **MeikiOCR 1-click install** (Windows) is opt-in inside the MeikiOCR Extensions row. It
+  uses 64-bit Python 3.10–3.13 or `uv`, creates a local `.venv`, pre-warms the Hugging Face
+  cache, and syncs `ocr.engine`.
 - Runtime status comes from the concrete OCR backend. Save sequences reject stale results.
   General > Window behavior controls background-on-close and defaults off. When enabled,
   live Settings X hides its window and keeps the daemon running. Tray Settings shows the
   retained window, and tray Quit exits after active edits finish. When disabled, live Settings
-  X exits after active edits finish. Standalone Settings X always exits. The Logs tab
+  X exits after active edits finish. Standalone Settings X always exits. Live Logs
   displays bounded live output inside the settings window.
 - Interactive Windows commands tee output into a bounded live log. Machine-readable commands
   keep their output contract. Restore original streams before spawning a replacement daemon.
@@ -430,7 +451,9 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Sentence search derives UTF-8 word ranges from enabled dictionary matches through the normal lookup engine, including Japanese inflections and Chinese text.
 - Clicks request candidates for the selected word and its shorter internal matches, within the normal result cap.
 - OCR-to-clipboard optionally opens Sentence search with the captured text. Linux transfers that text through bounded child stdin, not process arguments.
-- Search windows accept native text input. Windows uses native controls; Linux runs a separate iced process.
+- Search windows accept native text input. Windows embeds Dictionary Search and Sentence
+  Search (plain clickable sentence, no auto-tokenization or furigana) in the Tauri v2 + Svelte 5
+  UI. Linux runs a separate iced process.
 - Search controls and definitions use the existing CSS parser and theme roles. Candidate summaries use the collapsed text role.
 - Windows search reads CSS beside the executable. Linux search reads it beside the active config file.
 - Escape dismisses active search windows and invalidates pending replies. Native IME composition handles its own Escape first.
@@ -526,9 +549,13 @@ Comments in `crates/chibipop-windows/tests/geometry_goldens.rs` and
   suffix must never change shape.
 - On Linux, self-update is check-only and button-only. It never writes files and never
   connects to the network at startup.
-- Only Windows uses the `.new` and `.old` executable swap.
-- CI runs two native jobs with mirrored gates and no cross-compilation. Each job excludes
-  the other platform bin crate.
+- Only Windows uses the multi-file self-updater (`.new`/`.old` swap preserving user files
+  and offering `Restart now`).
+- Windows CI runs the Tier 0 gate: `pnpm install --frozen-lockfile`, `pnpm check`,
+  `pnpm build`, verification of `dist/index.html` and `dist/popup.html`,
+  `cargo test --workspace --exclude chibipop-linux`, and Clippy Pass 1 and Pass 2.
+- The Linux CI gate is temporarily disabled (`if: false`) until Linux UI parity is updated.
+- Each platform build excludes the other platform bin crate.
 - The CI runner image is pinned to `ubuntu-24.04`. This is the oldest image that can link
   the statically linked `ort` prebuilt binary.
 

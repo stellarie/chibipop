@@ -294,11 +294,22 @@ one box where `probe` shows several.
 
 Windows settings run in an embedded Tauri v2 + Svelte 5 window inside `chibipop.exe`
 (spawned as `chibipop.exe settings-ui` in live mode and communicating over a Windows Named Pipe).
-It uses ten tabs: Popup,
-General, Shortcuts, Profiles, Dictionaries, Text recognition, Anki, Extensions, Debug, and
-Logs. All shortcut controls appear together on Shortcuts. Optional shortcuts have Clear
-buttons. Escape remains reserved for closing the popup. General > Window behavior controls
-background-on-close. The setting defaults off.
+The same embedded UI provides:
+
+- **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries, Lookup & Shortcuts
+  (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
+- **Advanced Mode**: `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and
+  System Diagnostics for CPU, RAM, GPU, and Processes), and bottom-pinned `Search`.
+- **Live Popup (`popup.html`)**: pre-warmed, non-focus-stealing WebView2 window with real CSS3,
+  Contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Shot`, `Back`, `×`),
+  and 3-tab (`CSS | HTML | JS`) Popup Studio with live preview, `? Hints` overlay, default HTML
+  layout reference, custom HTML templates, and Available Tags + Custom Tags & Preview modal.
+- **Search & Anki Editor**: Dictionary Search, Sentence Search (plain clickable sentence, no
+  auto-tokenization or furigana), and the Anki Card Editor modal (`anki.edit_before_add`) with
+  live sample card preview.
+
+Escape remains reserved for closing the popup. General > Window behavior controls
+background-on-close and defaults off.
 
 Resize or maximize settings to give controls more room. Lists, fields, help text, and the
 pinned footer adapt to the window size. The footer separates Apply progress from the active
@@ -307,11 +318,11 @@ matching save completes. Unsaved controls do not change the runtime line. Changi
 engine replaces the Worker-owned backend without a restart. The runtime line names the
 backend currently running.
 
-The **Logs** tab displays bounded recent output and live updates. Selecting text or scrolling
-to older output pauses following. Returning to the tail resumes it. With background-on-close
-off, live Settings X exits after active edits finish. When enabled, X hides Settings and
-keeps the daemon running. Use tray Settings to restore it and tray Quit to exit. Standalone
-Settings X always exits.
+**Live Logs** (under **System**) displays bounded recent output and live updates. Selecting
+text or scrolling to older output pauses following. Returning to the tail resumes it. With
+background-on-close off, live Settings X exits after active edits finish. When enabled, X hides
+Settings and keeps the daemon running. Use tray Settings to restore it and tray Quit to exit.
+Standalone Settings X always exits.
 
 **Debug > Clear lookup cache** applies to the running Windows daemon. Confirmation names cached
 OCR pixels and text, parsed definitions, dictionary styles, frequencies, and decoded dictionary
@@ -673,11 +684,13 @@ measurement goals until Windows working-set and private-byte results are recorde
 
 ### `capture_mode`
 
-`capture_mode` selects the target that screenshot-on-add captures. The default is
-`"region"`.
+`capture_mode` selects the target that screenshot-on-add captures. On Windows, Auto-window
+mode captures the window under the lookup anchor by default, with sticky window or crop
+override. On Linux, the default is `"region"`.
 
 | Value | Selection |
 |---|---|
+| `"auto-window"` | Capture the window under the lookup anchor (Windows default), with sticky window or crop override. |
 | `"region"` | Select a region on every screenshot. |
 | `"window"` | Select a visible window on every screenshot. |
 | `"fixed-region"` | Select a region once, then reuse its saved physical rectangle. |
@@ -766,11 +779,16 @@ sentence that does not contain the surface form stays plain.
 
 The five default `[[anki.field_map]]` blocks are `Expression`/`expression`,
 `ExpressionReading`/`reading`, `Glossary`/`glossary`, `Frequency`/`frequency`
-and `FreqSort`/`frequency`.
+and `FreqSort`/`frequency`. Additional field values include `main_definition`,
+`main_definition_html`, `pitch_html` (with kana-only fallback), `pitch_positions`,
+and `pitch_categories`. Glossary fields use `<br>` newlines. Windows supports
+dynamic templates such as `{expression}[{reading}]` with live preview and
+`anki.edit_before_add` to open the Tauri Anki Card Editor modal before sending.
 
 ### `anki.overwrite_duplicates`
 
-This setting defaults to `false`.
+This setting defaults to `false`. Duplicate checks use AnkiConnect's
+`canAddNotesWithErrorDetail`.
 
 A duplicate is a note in the selected deck. The note has the same note type
 and the same first-field value. Child decks and other decks do not count.
@@ -1073,9 +1091,10 @@ highlight on you get one box, not four.
 
 ## Tests
 
-Each host runs the workspace minus the foreign bin crate. The two numbers
-differ because the two bin crates carry different tests, not because either
-host skips core.
+Each host runs the workspace minus the foreign bin crate. On Windows, CI also runs the
+Tauri/Svelte frontend checks (`pnpm install --frozen-lockfile`, `pnpm check`, `pnpm build`,
+and verification of `dist/index.html` and `dist/popup.html`) before Rust tests and Clippy.
+The Linux CI gate is temporarily disabled (`if: false`) until Linux UI parity is updated.
 
 ```bash
 cargo test --workspace --exclude chibipop-linux     # Windows

@@ -110,13 +110,23 @@ exercises the v0.8.0 incremental path, which did not exist that day.
 <a id="tier-0"></a>
 ## The automated gate (~2 min, no screen)
 
-**The `cargo` lines below are the CI contract.** `.github/workflows/ci.yml` is the authoritative
-source for this gate. Read that workflow before you trust this prose, because the workflow moves
+**The `pnpm` and `cargo` lines below are the Windows CI contract.** `.github/workflows/ci.yml` is the authoritative
+source for this gate. The Linux CI gate is temporarily disabled (`if: false`) until Linux UI parity is updated.
+Read that workflow before you trust this prose, because the workflow moves
 first and this page follows it. The clippy baseline last moved on **2026-08-26**, per the comment
 in `ci.yml`. The test and timing numbers beside the lines were last re-measured on **2026-08-11**.
 The two clippy lines are counts rather than exit codes, and that is deliberate — see the note
 under the table. CI additionally passes `--color never` and runs the suite three times; both of
 those are explained in the callouts below, and neither is optional there.
+
+Windows Tier 0 runs the Tauri/Svelte frontend checks in `crates/chibipop-windows/ui/` before Rust tests:
+
+```bash
+pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile
+pnpm --dir crates/chibipop-windows/ui check
+pnpm --dir crates/chibipop-windows/ui build
+test -f crates/chibipop-windows/ui/dist/index.html && test -f crates/chibipop-windows/ui/dist/popup.html
+```
 
 **The first two lines are local setup and are not in `ci.yml`** — checked, not assumed. That
 distinction matters for the stray-killing line, because CI has no chibipop installed and this
@@ -1167,8 +1177,8 @@ silently kept the old engine also leaves the PID alone.
   the bare tag, not the `(not installed)` label.
 - **Apply rewrites a hand-edited tag to the one Windows reports. That is expected — do not file
   it.** Since tags match by subtag boundary, `language = "zh-Hans"` selects the installed
-  `zh-Hans-CN` row (`src/ui/settings_window.rs:1794-1797`); `read` then returns **the row's** tag,
-  not the string that was configured (`:1999-2009`), `apply_to` copies it into `ocr.language`
+  `zh-Hans-CN` row; reading the form returns **the row's** tag,
+  not the string that was configured, `apply_to` copies it into `ocr.language`
   (`src/settings.rs:292`), and Apply writes the file with no compare-against-old
   (`src/app.rs:1162`). So pressing Apply **for any unrelated setting** rewrites `chibipop.toml` to
   `language = "zh-Hans-CN"`. A bare `zh` resolves the same way, to the **first** matching row in
@@ -1882,12 +1892,10 @@ true first-run path, before any config exists.
    unchanged without spawning a plugin. The stderr startup line reads
    `chibipop: OCR engine: windows-ocr` (`WindowsOcr::name()` at
    `src/text/ocr.rs:275`).
-2. `chibipop.exe settings` opens with eight tabs: Popup, General, Shortcuts, Dictionaries,
-   Text recognition, Anki, Extensions, and Debug. The layout asset defines their order.
-3. The **Text reader** dropdown on Text recognition lists **"Built-in (Windows OCR)"**
-   and **"meikiocr"**. The list is `["builtin"]` extended by
-   `discovered_text_providers(found)` (`src/ui/settings_window.rs`), which
-   includes every successfully parsed discovered text-provider.
+2. `chibipop.exe settings` opens the embedded Tauri v2 + Svelte 5 settings window
+   (Simple Mode `Quick Setup` or Advanced Mode: `Reading`, `Dictionaries & Anki`, `System`, and `Search`).
+3. The **Text reader** dropdown lists **"Built-in (Windows OCR)"**
+   and **"meikiocr"** (built from `["builtin"]` plus every successfully parsed discovered text-provider).
 4. The **Extensions** tab does not say "No plugins found" here. `discover()` finds
    `plugins/meikiocr` and lists one row: **"meikiocr 0.1.0"**, status
    **"Disabled"**, with the **Enable** checkbox unchecked. The state comes from the

@@ -28,11 +28,20 @@ The bundled [`plugins/meikiocr/`](../plugins/meikiocr/) plugin needs Python and 
 
 ## Add meikiocr
 
-[meikiocr](https://github.com/rtr46/meikiocr) is an OCR engine for Japanese game text. The Windows download already holds its plugin in `plugins/meikiocr/`. The download does not include Python, the meikiocr package, or the models.
+[meikiocr](https://github.com/rtr46/meikiocr) is an OCR engine for Japanese game text. The Windows download includes its adapter in `plugins/meikiocr/`.
 
-You need Python 3 on your `PATH`, because the plugin starts with the command `python`. You need an internet connection for the setup only.
+### 1-click install (recommended)
 
-### 1. Install the package
+1. Open Settings and go to **Extensions** (or **Quick Setup > OCR**).
+2. Click **Install meikiocr** inside the meikiocr row.
+
+The opt-in installer uses 64-bit Python 3.10–3.13 or `uv`. It creates a local `.venv`, pre-warms the Hugging Face model cache, and sets `ocr.engine` to `meikiocr` automatically.
+
+### Manual setup
+
+If you prefer manual setup, install 64-bit Python 3.10–3.13 on your `PATH`. You need an internet connection for setup only.
+
+#### 1. Install the package
 
 Open PowerShell in the chibipop folder. Run:
 

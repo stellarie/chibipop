@@ -4,14 +4,28 @@ chibipop is a Japanese popup dictionary. A daemon reads screen text with OCR
 and paints a popup. `ARCHITECTURE.md` describes the structure and the rules.
 `CONTEXT.md` defines the vocabulary.
 
+## Mandatory pre-work and post-work rule
+
+Before you change any file, read `AGENTS.md`, `ARCHITECTURE.md`, `CONTEXT.md`,
+and every relevant file in `docs/`.
+
+After you change any file, update `AGENTS.md` and every affected file in `docs/`
+in the same change.
+
 ## Commands
 
-Linux is the development platform. CI verifies Windows. Every link command
-must exclude one bin crate. Both bin crates produce a binary named `chibipop`.
-Cargo puts every binary into one target directory. Therefore, a command that
-spans both crates causes two linkers to race for one file path.
+Linux is the development platform. CI verifies Windows. CI temporarily disables
+the Linux gate (`if: false`) until Linux UI parity is complete.
+
+Every link command must exclude one bin crate. Both bin crates produce a binary
+named `chibipop`. Cargo puts every binary into one target directory. Therefore,
+a command that spans both crates causes two linkers to race for one file path.
 
 ```bash
+# Windows UI build (required before building or testing chibipop-windows).
+# Windows CI Tier 0 verifies dist/index.html and dist/popup.html after build.
+pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile && pnpm --dir crates/chibipop-windows/ui check && pnpm --dir crates/chibipop-windows/ui build
+
 cargo build --release -p chibipop-linux
 cargo build --release -p chibipop-windows
 
@@ -73,9 +87,11 @@ of `workflow_dispatch` with `bless=true` rewrites the goldens into an artifact. 
 src/                     core library `chibipop`: behavior, no OS calls
 src/analysis/            Japanese analysis service and model checks
 src/select/              Card selection and gesture state
-crates/chibipop-linux/   Wayland bin, tray, OCR engine under src/ocr/
-crates/chibipop-windows/ Win32 bin, DirectWrite measurement, geometry goldens
-docs/                    GUIDE, PLUGINS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
+crates/chibipop-linux/               Wayland bin, tray, OCR engine under src/ocr/
+crates/chibipop-windows/             Win32 bin, Tauri v2 host, DirectWrite measurement, geometry goldens
+crates/chibipop-windows/src/settings_ui/  Tauri v2 IPC commands and WebView2 popup/settings host
+crates/chibipop-windows/ui/          Svelte 5 + Vite UI (Settings, Popup Studio, Search, Card Editor)
+docs/                                GUIDE, PLUGINS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
 ```
 
 `ARCHITECTURE.md` contains the control flow and the rules. `CONTEXT.md`
@@ -117,7 +133,9 @@ reviewer reads the diff, the tests, and the gate output, not an agent's prose.
 
 **Always**
 
-- Read the governing section of `ARCHITECTURE.md` before you change behavior.
+- Read `AGENTS.md`, `ARCHITECTURE.md`, `CONTEXT.md`, and relevant `docs/` files
+  before you make any change.
+- Update `AGENTS.md` and affected `docs/` files after you make any change.
 - Keep the core library free of OS calls, and keep it in physical pixels. Convert
   pixels at the bin seam.
 - Pin every dependency in `[workspace.dependencies]`. One pin serves the tree.
