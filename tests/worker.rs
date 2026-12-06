@@ -236,7 +236,7 @@ fn parts(
     WorkerParts {
         capture,
         ocr,
-        dict,
+        dict: Some(dict),
         reopen_dict,
         serve,
         engine: LookupEngine::new(Deconjugator::new(Vec::new())),
@@ -759,12 +759,21 @@ fn a_second_freeze_mid_hold_copies_again() {
 /// The popup then uses the identities from the reopened file.
 #[test]
 fn a_reload_reopens_the_dictionary_the_worker_reads() {
+    verify_dictionary_reload(false);
+}
+
+#[test]
+fn the_first_import_supplies_the_running_worker_with_a_dictionary() {
+    verify_dictionary_reload(true);
+}
+
+fn verify_dictionary_reload(first_install: bool) {
     let (log_tx, _log_rx) = mpsc::channel::<String>();
     let capture_log = log_tx.clone();
     let (worker, dicts) = Worker::spawn(
         settings(),
         move || {
-            Ok(parts(
+            let mut worker_parts = parts(
                 Box::new(FakeCapture {
                     log: capture_log,
                     gate: None,
@@ -777,14 +786,22 @@ fn a_reload_reopens_the_dictionary_the_worker_reads() {
                 }),
                 Box::new(dict_named("BeforeTheRebuild")),
                 // This is the file state after the settings process renames the database.
-                Some(Box::new(|| Ok(Box::new(dict_named("AfterTheRebuild"))))),
+                Some(Box::new(|| Ok(Some(Box::new(dict_named("AfterTheRebuild")))))),
                 None,
-            ))
+            );
+            if first_install {
+                worker_parts.dict = None;
+            }
+            Ok(worker_parts)
         },
         || {},
     )
     .expect("the worker must start");
-    assert_eq!("BeforeTheRebuild", dicts[0].name);
+    if first_install {
+        assert!(dicts.is_empty());
+    } else {
+        assert_eq!("BeforeTheRebuild", dicts[0].name);
+    }
 
     // The bin can send only the identities that it had before the rebuild.
     let mut reloaded = settings();

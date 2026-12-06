@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AnkiChoice from "../components/AnkiChoice.svelte";
   import {
     BIND_ACTIONS,
     DEFAULT_FIELD_SOURCES,
@@ -45,7 +46,6 @@
     onInstallMeikiocr: () => void;
     onTogglePlugin: (name: string, enabled: boolean) => void;
     onAnkiTest: () => void;
-    onAnkiModelChange: (model: string) => void;
   }
 
   let {
@@ -76,7 +76,6 @@
     onInstallMeikiocr,
     onTogglePlugin,
     onAnkiTest,
-    onAnkiModelChange,
   }: Props = $props();
 
   let capturingId = $state<string | null>(null);
@@ -148,6 +147,12 @@
     }
   }
 
+  function move(items: DictionaryItemDto[], i: number, delta: number) {
+    const [item] = items.splice(i, 1);
+    items.splice(i + delta, 0, item);
+    onDirty();
+  }
+
   function addFieldRow() {
     fieldMap.push({ anki_field: '', source: 'expression' });
     onDirty();
@@ -158,13 +163,6 @@
     onDirty();
   }
 </script>
-
-<!-- First-time setup notice -->
-<div class="banner info" style="margin-bottom:14px;">
-  <span>
-    <strong>First-time setup:</strong> After saving your settings, you may need to restart chibipop so everything initializes cleanly.
-  </span>
-</div>
 
 <!-- 1. Dictionaries -->
 <section class="section-card">
@@ -195,7 +193,7 @@
         <th style="width:52px;">On</th>
         <th>Dictionary</th>
         <th style="width:96px;">Type</th>
-        <th style="width:90px;"></th>
+        <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
     <tbody>
@@ -210,80 +208,22 @@
           </td>
         </tr>
       {:else}
-        {#each terms as item (item.name)}
-          <tr>
-            <td>
-              <label class="toggle-switch">
-                <input
-                  type="checkbox"
-                  bind:checked={item.enabled}
-                  onchange={onDirty}
-                />
+        {#each [{ items: terms, type: 'Definitions' }, { items: frequency, type: 'Frequency' }, { items: pitch, type: 'Pitch' }] as group (group.type)}
+          {#each group.items as item, i (item.name)}
+            <tr>
+              <td><label class="toggle-switch">
+                <input type="checkbox" aria-label={`Enable ${item.name}`} bind:checked={item.enabled} onchange={onDirty} />
                 <span class="toggle-slider"></span>
-              </label>
-            </td>
-            <td>{item.name}</td>
-            <td><span class="dict-kind-pill">Definitions</span></td>
-            <td style="text-align:right;">
-              <button
-                type="button"
-                class="danger compact-btn"
-                onclick={() => onRemoveDictionary(item.name)}
-              >
-                Remove
-              </button>
-            </td>
-          </tr>
-        {/each}
-        {#each frequency as item (item.name)}
-          <tr>
-            <td>
-              <label class="toggle-switch">
-                <input
-                  type="checkbox"
-                  bind:checked={item.enabled}
-                  onchange={onDirty}
-                />
-                <span class="toggle-slider"></span>
-              </label>
-            </td>
-            <td>{item.name}</td>
-            <td><span class="dict-kind-pill">Frequency</span></td>
-            <td style="text-align:right;">
-              <button
-                type="button"
-                class="danger compact-btn"
-                onclick={() => onRemoveDictionary(item.name)}
-              >
-                Remove
-              </button>
-            </td>
-          </tr>
-        {/each}
-        {#each pitch as item (item.name)}
-          <tr>
-            <td>
-              <label class="toggle-switch">
-                <input
-                  type="checkbox"
-                  bind:checked={item.enabled}
-                  onchange={onDirty}
-                />
-                <span class="toggle-slider"></span>
-              </label>
-            </td>
-            <td>{item.name}</td>
-            <td><span class="dict-kind-pill">Pitch</span></td>
-            <td style="text-align:right;">
-              <button
-                type="button"
-                class="danger compact-btn"
-                onclick={() => onRemoveDictionary(item.name)}
-              >
-                Remove
-              </button>
-            </td>
-          </tr>
+              </label></td>
+              <td>{item.name}</td>
+              <td><span class="dict-kind-pill">{group.type}</span></td>
+              <td><div class="dictionary-actions">
+                <button type="button" aria-label={`Move ${item.name} up`} disabled={i === 0} onclick={() => move(group.items, i, -1)}>↑</button>
+                <button type="button" aria-label={`Move ${item.name} down`} disabled={i + 1 === group.items.length} onclick={() => move(group.items, i, 1)}>↓</button>
+                <button type="button" class="danger" onclick={() => onRemoveDictionary(item.name)}>Remove</button>
+              </div></td>
+            </tr>
+          {/each}
         {/each}
       {/if}
     </tbody>
@@ -689,17 +629,8 @@
         <div class="field-help">New cards are added here.</div>
       </div>
       <div class="field-control">
-        <input
-          type="text"
-          list="simple-anki-decks-list"
-          bind:value={cfg.anki.deck}
-          oninput={onDirty}
-        />
-        <datalist id="simple-anki-decks-list">
-          {#each ankiDecks as deck}
-            <option value={deck}></option>
-          {/each}
-        </datalist>
+        <AnkiChoice label="deck" value={cfg.anki.deck} options={ankiDecks}
+          onchange={v => { cfg.anki.deck = v; onDirty(); }} />
       </div>
     </div>
 
@@ -709,18 +640,8 @@
         <div class="field-help">Controls which card fields Chibipop fills.</div>
       </div>
       <div class="field-control">
-        <input
-          type="text"
-          list="simple-anki-models-list"
-          bind:value={cfg.anki.model}
-          oninput={onDirty}
-          onchange={() => onAnkiModelChange(cfg.anki.model)}
-        />
-        <datalist id="simple-anki-models-list">
-          {#each ankiModels as model}
-            <option value={model}></option>
-          {/each}
-        </datalist>
+        <AnkiChoice label="note type" value={cfg.anki.model} options={ankiModels}
+          onchange={v => { cfg.anki.model = v; onDirty(); }} />
       </div>
     </div>
   </div>
@@ -747,13 +668,7 @@
         {#each fieldMap as row, i}
           <tr>
             <td>
-              <input
-                type="text"
-                list="simple-anki-fields-list"
-                bind:value={row.anki_field}
-                oninput={onDirty}
-                style="width:100%;"
-              />
+              <AnkiChoice label="Anki field" value={row.anki_field} options={ankiFields} onchange={v => { row.anki_field = v; onDirty(); }} />
             </td>
             <td>
               <input
@@ -780,11 +695,6 @@
     </tbody>
   </table>
 
-  <datalist id="simple-anki-fields-list">
-    {#each ankiFields as field}
-      <option value={field}></option>
-    {/each}
-  </datalist>
   <datalist id="simple-anki-sources-list">
     {#each availableSources as src}
       <option value={src}></option>
@@ -799,15 +709,7 @@
     padding: 12px;
   }
 
-  .dict-kind-pill {
-    display: inline-block;
-    padding: 2px 7px;
-    border-radius: 999px;
-    font-size: 11px;
-    color: var(--text-secondary);
-    background: var(--bg-surface-alt);
-    border: 1px solid var(--border-subtle);
-  }
+
 
   .shortcuts-table {
     table-layout: fixed;

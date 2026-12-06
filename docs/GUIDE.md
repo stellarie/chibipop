@@ -95,6 +95,11 @@ On a new install, chibipop opens settings because no dictionary database
 exists. The first build can take a few minutes. chibipop starts lookup
 after the build completes.
 
+In Windows Quick Setup, use the arrows beside a dictionary to change its order within
+its type. Both dictionary views show the type. In Anki Integration, open the arrow
+beside a deck, note type, or field to see the choices from AnkiConnect. You can also
+type a name. Use the sun or moon next to Profile to change the Settings appearance.
+
 ### Linux
 
 The commands below assume that `chibipop` is on your `PATH`. For the

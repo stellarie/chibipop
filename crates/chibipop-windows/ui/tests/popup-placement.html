@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<div id="popup-app"></div>
+<output id="result">running</output>
+<script type="module">
+  import { mockIPC } from '@tauri-apps/api/mocks';
+  import { emit } from '@tauri-apps/api/event';
+  import { mount, unmount, tick } from 'svelte';
+  import PopupApp from '../src/PopupApp.svelte';
+
+  const target = document.getElementById('popup-app');
+  const result = document.getElementById('result');
+  const assets = { css: '', html: '', js: '' };
+  const show = {
+    placement_id: 1, presentation: { surface: '猫', top: null, collapsed: [] },
+    anchor: { x: 100, y: 100, w: 20, h: 20 }, monitor: { x: 0, y: 0, w: 800, h: 600 },
+    max_width_pct: 50, max_height_pct: 50, scroll: 0, opacity: 1, theme_name: 'dark',
+    anki_enabled: true, anki_status: 'ready', actions_enabled: true,
+  };
+  window.requestAnimationFrame = () => 0;
+  window.ResizeObserver = class { observe() {} disconnect() {} };
+
+  function assert(condition, message) { if (!condition) throw new Error(message); }
+
+  async function run(race) {
+    const placements = [];
+    const snapshot = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    mockIPC((command, args) => {
+      if (command === 'get_popup_initial_state') {
+        requested.resolve();
+        return snapshot.promise;
+      }
+      if (command === 'popup_placed') placements.push(args.payload);
+    }, { shouldMockEvents: true });
+    const popup = mount(PopupApp, { target });
+    try {
+      await requested.promise;
+      if (race) {
+        await emit('popup://show', { ...show, placement_id: 2 });
+        await emit('popup://hide');
+      }
+      snapshot.resolve({ show, assets });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (race) {
+        assert(!target.querySelector('.popup'), 'snapshot reopened a dismissed popup');
+        assert(placements.every(p => p.placement_id !== 1), 'snapshot placed a stale lookup');
+        await emit('popup://show', { ...show, placement_id: 3 });
+        await tick();
+      }
+      const id = race ? 3 : 1;
+      const current = placements.filter(p => p.placement_id === id);
+      assert(current.length === 1 && current[0].w > 1 && current[0].view_h > 1, 'missing DOM measurement');
+      assert(target.innerText.includes('Edit & Add'), 'Anki action bar failed to render');
+    } finally {
+      await unmount(popup);
+    }
+  }
+
+  try {
+    await run(false);
+    await run(true);
+    result.textContent = 'passed';
+  } catch (error) {
+    result.textContent = String(error);
+  }
+  await fetch('/result', { method: 'POST', body: result.textContent });
+</script>

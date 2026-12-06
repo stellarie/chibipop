@@ -20,7 +20,6 @@ import type {
 } from './types';
 import type {
   OpenSentenceSearchEvent,
-  PhysRectDto,
   PopupActionKind,
   PopupAssetsDto,
   PopupAssetsUpdatedEvent,
@@ -216,19 +215,13 @@ export function getPopupInitialState(): Promise<PopupInitialStateDto> {
   return invoke<PopupInitialStateDto>('get_popup_initial_state');
 }
 
-export function popupReady(): Promise<PopupShowPayload | null> {
-  return invoke<PopupShowPayload | null>('popup_ready');
-}
-
 export function popupPlaced(args: {
-  anchor: PhysRectDto;
-  monitor: PhysRectDto;
-  avoid_anchor: boolean;
+  placement_id: number;
   w: number;
   view_h: number;
   content_h: number;
-}): Promise<PhysRectDto> {
-  return invoke<PhysRectDto>('popup_placed', { payload: args });
+}): Promise<void> {
+  return invoke('popup_placed', { payload: args });
 }
 
 export function popupAction(

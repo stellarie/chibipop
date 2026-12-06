@@ -57,6 +57,7 @@ export interface PopupSelectionDto {
 }
 
 export interface PopupShowPayload {
+  placement_id: number;
   presentation: PopupPresentationDto;
   anchor: PhysRectDto;
   monitor: PhysRectDto;
@@ -79,6 +80,7 @@ export interface PopupShowPayload {
 }
 
 export interface PopupUpdatePayload {
+  placement_id: number;
   scroll: number;
   show_back: boolean;
   anki_enabled: boolean;

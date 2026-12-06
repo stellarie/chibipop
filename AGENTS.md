@@ -141,6 +141,8 @@ reviewer reads the diff, the tests, and the gate output, not an agent's prose.
 - Pin every dependency in `[workspace.dependencies]`. One pin serves the tree.
 - Run the gate of the changed platform. Run the OCR gate when the OCR engine
   changes.
+- Run `pnpm --dir crates/chibipop-windows/ui test:popup` after building the Windows release for a popup change.
+  Measure the bound DOM before the first frame. Match each placement reply to its show.
 - Do not bloat the test count. Add a test only for a real user flow or a
   reproduced bug. A ceiling gates the Linux count.
 

@@ -10,7 +10,6 @@
     popupAction,
     popupHoverChanged,
     popupPlaced,
-    popupReady,
     popupScrolled,
     popupSelectionToggled,
   } from './lib/api';
@@ -20,6 +19,7 @@
     PopupCardDto,
     PopupCollapsedDto,
     PopupShowPayload,
+    PopupUpdatePayload,
   } from './lib/popup-types';
 
   declare global {
@@ -41,6 +41,7 @@
   let lastHoverQuery: string | null = null;
   let hoverOver = false;
   let measureToken = 0;
+  let measured: { id: number; w: number; view_h: number; content_h: number } | null = null;
 
   function isKanji(ch: string): boolean {
     const code = ch.codePointAt(0) ?? 0;
@@ -264,22 +265,20 @@
     if (Math.abs(scrollBodyEl.scrollTop - target) <= 1) return;
     applyingRemoteScroll = true;
     scrollBodyEl.scrollTop = target;
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       applyingRemoteScroll = false;
-    }, 0);
+    });
   }
 
-  async function measureAndPlace() {
-    const payload = show;
-    if (!visible || !payload) return;
-    const token = ++measureToken;
+  async function measureAndPlace(applyAssets = false) {
+    const token = measureToken;
     await tick();
     if (token !== measureToken || !visible || !show || !popupRootEl) return;
-    runUserJs();
-    if (token !== measureToken || !visible || !show || !popupRootEl) return;
+    if (applyAssets) {
+      runUserJs();
+      syncRemoteScroll(show.scroll);
+    }
 
-    // Force synchronous layout so hidden WebView2 never waits on rAF.
-    void popupRootEl.offsetHeight;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const rect = popupRootEl.getBoundingClientRect();
     const w = Math.max(1, Math.ceil(rect.width * dpr));
@@ -289,16 +288,18 @@
       const extra = Math.max(0, scrollBodyEl.scrollHeight - scrollBodyEl.clientHeight);
       content_h = Math.max(view_h, Math.ceil((rect.height + extra) * dpr));
     }
+    const id = show.placement_id;
+    if (measured?.id === id && measured.w === w && measured.view_h === view_h && measured.content_h === content_h) return;
+    measured = { id, w, view_h, content_h };
     try {
       await popupPlaced({
-        anchor: show.anchor,
-        monitor: show.monitor,
-        avoid_anchor: show.avoid_anchor,
+        placement_id: id,
         w,
         view_h,
         content_h,
       });
     } catch (err) {
+      if (token === measureToken) measured = null;
       console.error('[chibipop popup_placed]', err);
     }
   }
@@ -423,95 +424,93 @@
     };
 
     const unlisteners: (() => void)[] = [];
-    let ro: ResizeObserver | null = null;
+    const ro = new ResizeObserver(() => void measureAndPlace());
     let disposed = false;
+    let cssRevision = 0;
+    let assetsRevision = 0;
+    let lastUpdate: PopupUpdatePayload | null = null;
 
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        if (visible && show) {
-          measureAndPlace();
-        }
-      });
+    function display(payload: PopupShowPayload | null) {
+      ++measureToken;
+      measured = null;
+      ro.disconnect();
+      if (scrollTimer) clearTimeout(scrollTimer);
+      applyingRemoteScroll = false;
+      hoverOver = false;
+      lastHoverQuery = null;
+      show = payload;
+      visible = !!payload;
+      injectUserCss(customCss, show);
+      if (payload) {
+        void measureAndPlace(true);
+        void tick().then(() => {
+          if (!disposed && show?.placement_id === payload.placement_id && popupRootEl) ro.observe(popupRootEl);
+        });
+      }
     }
 
-    const handleShow = (payload: PopupShowPayload) => {
-      show = payload;
-      visible = true;
-      injectUserCss(customCss, payload);
-      measureAndPlace();
-      tick().then(() => {
-        syncRemoteScroll(payload.scroll);
-        if (ro && popupRootEl) {
-          ro.disconnect();
-          ro.observe(popupRootEl);
-        }
-      });
-    };
+    async function register(listener: Promise<() => void>) {
+      const unlisten = await listener;
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    }
 
-    Promise.all([
-      onPopupShow(handleShow),
-      onPopupUpdate((upd) => {
-        if (!show) return;
-        show = {
-          ...show,
-          scroll: upd.scroll,
-          show_back: upd.show_back,
-          anki_enabled: upd.anki_enabled,
-          anki_status: upd.anki_status,
-          selection: upd.selection,
-        };
-        syncRemoteScroll(upd.scroll);
-      }),
-      onPopupHide(() => {
-        visible = false;
-        hoverOver = false;
-        lastHoverQuery = null;
-      }),
-      onPopupCssUpdated((css) => {
-        customCss = css;
-        injectUserCss(customCss, show);
-        if (visible && show) measureAndPlace();
-      }),
-      onPopupAssetsUpdated((assets) => {
-        customCss = assets.css;
-        customHtml = assets.html;
-        customJs = assets.js;
-        injectUserCss(customCss, show);
-        if (visible && show) measureAndPlace();
-      }),
-    ]).then((fns) => {
-      if (disposed) {
-        for (const fn of fns) fn();
-        return;
-      }
-      unlisteners.push(...fns);
-
-      getPopupInitialState()
-        .then((init) => {
+    async function initialize() {
+      await Promise.all([
+        register(onPopupShow(payload => { if (!disposed) display(payload); })),
+        register(onPopupHide(() => { if (!disposed) display(null); })),
+        register(onPopupUpdate(upd => {
           if (disposed) return;
-          customCss = init.assets.css;
-          customHtml = init.assets.html;
-          customJs = init.assets.js;
-          if (init.show && !show) {
-            handleShow(init.show);
-          } else {
-            injectUserCss(customCss, show);
+          lastUpdate = upd;
+          if (show?.placement_id === upd.placement_id) {
+            show = { ...show, ...upd };
+            syncRemoteScroll(upd.scroll);
           }
-        })
-        .catch(() => {});
-
-      popupReady()
-        .then((payload) => {
-          if (!disposed && payload) {
-            handleShow(payload);
-          }
-        })
-        .catch(() => {});
+        })),
+        register(onPopupCssUpdated(css => {
+          if (disposed) return;
+          ++cssRevision;
+          customCss = css;
+          injectUserCss(css, show);
+          void measureAndPlace();
+        })),
+        register(onPopupAssetsUpdated(assets => {
+          if (disposed) return;
+          ++cssRevision;
+          ++assetsRevision;
+          customCss = assets.css;
+          customHtml = assets.html;
+          customJs = assets.js;
+          injectUserCss(customCss, show);
+          void measureAndPlace(true);
+        })),
+      ]);
+      if (disposed) return;
+      const revision = measureToken, css = cssRevision, assets = assetsRevision;
+      lastUpdate = null;
+      const init = await getPopupInitialState();
+      if (disposed) return;
+      if (css === cssRevision) customCss = init.assets.css;
+      if (assets === assetsRevision) {
+        customHtml = init.assets.html;
+        customJs = init.assets.js;
+      }
+      if (revision === measureToken) {
+        const update = lastUpdate as PopupUpdatePayload | null;
+        display(init.show && update?.placement_id === init.show.placement_id ? { ...init.show, ...update } : init.show);
+      } else {
+        injectUserCss(customCss, show);
+        void measureAndPlace(true);
+      }
+    }
+    void initialize().catch(err => {
+      console.error('[chibipop popup initialization]', err);
     });
 
     return () => {
       disposed = true;
-      ro?.disconnect();
+      ++measureToken;
+      ro.disconnect();
       if (scrollTimer) clearTimeout(scrollTimer);
       for (const fn of unlisteners) fn();
     };

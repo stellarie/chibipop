@@ -235,10 +235,10 @@ for existing ones. Without it a single delete is quadratic: **443.8 s** for the
 The schema version is deliberately **not** bumped for it, since that would tell
 every existing user to do the full rebuild this release exists to abolish.
 
-`chibipop settings` — the standalone window, and the path `run` falls into when
-there is no database at all — is untouched by this and still rebuilds: there is
-no worker, no hooks and no open database there, and a first run needs a full
-build anyway.
+`chibipop settings` opens a standalone window. On Windows, `chibipop run`
+opens live Settings even when the database is missing. The Worker starts
+without a dictionary handle. Apply builds the first database and reloads it
+in the running Worker.
 
 ### When a full rebuild is still needed
 

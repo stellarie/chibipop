@@ -236,11 +236,11 @@ pub fn spawn(
             Ok(WorkerParts {
                 capture,
                 ocr: Box::new(ocr),
-                dict,
+                dict: Some(dict),
                 // The rebuild renames a new database over this path.
                 // A second open therefore serves the new dictionary.
                 // This daemon outlives its rebuilds and never restarts.
-                reopen_dict: Some(Box::new(move || open_dict(&reopen_db))),
+                reopen_dict: Some(Box::new(move || open_dict(&reopen_db).map(Some))),
                 engine: LookupEngine::new(deconjugator()?),
                 serve: Some(serve_jobs(jobs)),
             })

@@ -132,7 +132,8 @@ pub struct WorkerResult {
 /// A rebuild creates a new file beside the database and renames it over the old
 /// file. The Worker handle still reads the old inode. This callback opens the
 /// new file so the Worker can use it.
-pub type ReopenDict = Box<dyn Fn() -> Result<Box<dyn Dictionary>>>;
+/// An absent file is expected before the first dictionary import.
+pub type ReopenDict = Box<dyn Fn() -> Result<Option<Box<dyn Dictionary>>>>;
 
 pub type ServeHook = Box<dyn FnMut(&TextSource, Option<&ProfileSession>)>;
 /// The bin creates these parts on the Worker thread.
@@ -143,7 +144,7 @@ pub type ServeHook = Box<dyn FnMut(&TextSource, Option<&ProfileSession>)>;
 pub struct WorkerParts {
     pub capture: Box<dyn RegionCapture>,
     pub ocr: Box<dyn OcrEngine>,
-    pub dict: Box<dyn Dictionary>,
+    pub dict: Option<Box<dyn Dictionary>>,
     /// The bin calls this callback after each reload when it supplies one.
     ///
     /// `None` applies when a rebuild replaces the whole process.
@@ -442,11 +443,12 @@ fn take_reload(
     state.scan_display = s.scan_display;
     let Some(reopen) = reopen else { return };
     match reopen().and_then(|fresh| {
-        let identities = fresh.dicts().context("reading dictionary identities")?;
+        let identities = fresh.as_ref().map(|d| d.dicts()).transpose()
+            .context("reading dictionary identities")?.unwrap_or_default();
         Ok((fresh, identities))
     }) {
         Ok((fresh, identities)) => {
-            *dict = Some(fresh);
+            *dict = fresh;
             state.dicts = identities;
         }
         // Keep the current handle. It still answers. A dropped handle answers nothing.
@@ -475,8 +477,8 @@ fn worker_main(
         }
     };
 
-    let dicts: Vec<DictInfo> = match dict.dicts().context("reading dictionary identities") {
-        Ok(d) => d,
+    let dicts: Vec<DictInfo> = match dict.as_ref().map(|d| d.dicts()).transpose().context("reading dictionary identities") {
+        Ok(d) => d.unwrap_or_default(),
         Err(e) => {
             let elapsed_ms = startup_started.elapsed().as_secs_f64() * 1000.0;
             eprintln!("chibipop: worker startup=complete outcome=dict_failed elapsed_ms={elapsed_ms:.3}");
@@ -485,7 +487,7 @@ fn worker_main(
         }
     };
 
-    let mut dict = Some(dict);
+    let mut dict = dict;
     let mut source = TextSource::new(capture, ocr, settings.snapshot());
     source.set_show_lookup_log(settings.show_lookup_log);
     let mut state = LookupState {
@@ -558,6 +560,7 @@ fn worker_main(
                         .ok_or_else(|| anyhow::anyhow!("dictionary reopen is unavailable"))
                         .and_then(|reopen| {
                             reopen().and_then(|fresh| {
+                                let fresh = fresh.context("no dictionary installed")?;
                                 let identities = fresh
                                     .dicts()
                                     .context("reading dictionary identities")?;
@@ -1105,7 +1108,7 @@ mod tests {
                 Ok(WorkerParts {
                     capture: Box::new(SentenceCapture { reads: capture_reads }),
                     ocr: Box::new(PanickingOcr { calls: AtomicUsize::new(0) }),
-                    dict: Box::new(eating_dict()),
+                    dict: Some(Box::new(eating_dict())),
                     reopen_dict: None,
                     engine: engine(),
                     serve: None,
@@ -1232,8 +1235,8 @@ mod tests {
                 Ok(WorkerParts {
                     capture: Box::new(ReuseCapture),
                     ocr: Box::new(ReuseOcr { calls }),
-                    dict: one_dict("Before"),
-                    reopen_dict: Some(Box::new(|| Ok(one_dict("After")))),
+                    dict: Some(one_dict("Before")),
+                    reopen_dict: Some(Box::new(|| Ok(Some(one_dict("After"))))),
                     engine: engine(),
                     serve: None,
                 })
