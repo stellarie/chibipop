@@ -15,7 +15,8 @@ in the same change.
 ## Commands
 
 Linux is the development platform. CI verifies Windows. CI temporarily disables
-the Linux gate (`if: false`) until Linux UI parity is complete.
+both `tier0` and `linux` jobs (`if: false`) for the `0.10.0` (`v0.10.00`)
+Windows-only pre-release.
 
 Every link command must exclude one bin crate. Both bin crates produce a binary
 named `chibipop`. Cargo puts every binary into one target directory. Therefore,

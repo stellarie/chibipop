@@ -182,9 +182,17 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - `TextMeasure` has exactly three methods: `measure`, `caret_boxes`, and `hit_offset`.
   `hit_offset` maps a run-relative point to a UTF-16 caret offset.
 - Windows renders the live popup in a pre-warmed, non-focus-stealing WebView2 window
-  (`popup.html`) with real CSS3, custom HTML/JS templates, and a Contextual Action Bar
-  (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Shot`, `Back`, `×`). DirectWrite `TextMeasure`
-  and geometry goldens remain in `crates/chibipop-windows/src/ui/render/`.
+  (`popup.html`) with real CSS3, custom HTML/JS templates, thin theme-aware custom
+  scrollbars, and a Contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`,
+  `Shot`, `Back`, `×`). DirectWrite `TextMeasure` and geometry goldens remain in
+  `crates/chibipop-windows/src/ui/render/`.
+- Ten built-in CSS preset themes in `themes/` (`midnight-purple`, `ocean-breeze`,
+  `sakura-light`, `warm-paper`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`,
+  `nord`, `matcha-green`, `gruvbox-dark`) are embedded via `include_str!` alongside
+  `dark`, `light`, and `custom`.
+- Windows popup placement removes the hidden-WebView2 `requestAnimationFrame` wait
+  before `popup_placed`, replays pending `PopupShowPayload` on mount via `popup_ready`,
+  and uses a 150ms Rust placement fallback timer.
 - `PopupScene` is the measured popup in one uniform, unit-agnostic pixel space. Core
   never receives a scale factor.
 - The platform bin measures and places the popup. The bin hit-tests painted popup text
@@ -363,11 +371,15 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   (`crates/chibipop-windows/src/settings_ui/` and `crates/chibipop-windows/ui/`).
   In live mode, the daemon spawns `chibipop.exe settings-ui` and communicates over
   a Windows Named Pipe using JSON-lines messages.
-- Windows Settings offers two modes:
-  - **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries, Lookup & Shortcuts
-    (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
+- Windows Settings offers two modes and an always-visible **Quit** button in `FooterBar.svelte`:
+  - **Simple Mode** (`Quick Setup`): one-page dashboard with a first-time setup restart
+    disclaimer at the top, Dictionaries (including Frequency and Pitch Accent), Lookup &
+    Shortcuts (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click
+    MeikiOCR, and Anki.
   - **Advanced Mode**: `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and
     System Diagnostics for CPU, RAM, GPU, and Processes), and bottom-pinned `Search`.
+- Enabling a Screen lookup bind (`BindAction::Lookup`) disables `live_lookup`
+  (`TriggerMode::Press`) so lookups run only on the designated key.
 - **Popup Studio** (Windows) provides a 3-tab (`CSS | HTML | JS`) editor with live preview,
   a `? Hints` overlay, a default HTML layout reference, custom HTML templates, and an
   Available Tags + Custom Tags & Preview modal.
@@ -379,7 +391,8 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   with sticky window or crop override).
 - **MeikiOCR 1-click install** (Windows) is opt-in inside the MeikiOCR Extensions row. It
   uses 64-bit Python 3.10–3.13 or `uv`, creates a local `.venv`, pre-warms the Hugging Face
-  cache, and syncs `ocr.engine`.
+  cache under `hf-cache/hub` (matching `plugins/meikiocr/adapter.py` with backward-compatible
+  fallback), and syncs `ocr.engine`.
 - Runtime status comes from the concrete OCR backend. Save sequences reject stale results.
   General > Window behavior controls background-on-close and defaults off. When enabled,
   live Settings X hides its window and keeps the daemon running. Tray Settings shows the
@@ -442,6 +455,11 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   No TOML field stores this state.
 - A dictionary rebuild writes beside the old database and atomically renames the new file
   over the old file.
+- Windows dictionary management supports 1-click **Repair & Sync**, automatic drift
+  self-healing on Apply (without showing terminal commands), an empty library when all
+  dictionaries are removed, and **Hard Reset Dictionaries** with a confirmation modal.
+- `ClientToDaemon::ReleaseDictionary` drops the live daemon's SQLite handle before
+  replacing or removing `chibipop.sqlite` (`-wal`/`-shm`) on Windows.
 
 ## Dictionary and lookup
 
@@ -550,11 +568,14 @@ Comments in `crates/chibipop-windows/tests/geometry_goldens.rs` and
 - On Linux, self-update is check-only and button-only. It never writes files and never
   connects to the network at startup.
 - Only Windows uses the multi-file self-updater (`.new`/`.old` swap preserving user files
-  and offering `Restart now`).
-- Windows CI runs the Tier 0 gate: `pnpm install --frozen-lockfile`, `pnpm check`,
+  and offering `Restart now`). The update checker sets `User-Agent` and
+  `X-GitHub-Api-Version`, handles HTTP `403`/`429` rate limits, and supports
+  `-prerelease` versions.
+- Windows CI defines the Tier 0 gate: `pnpm install --frozen-lockfile`, `pnpm check`,
   `pnpm build`, verification of `dist/index.html` and `dist/popup.html`,
   `cargo test --workspace --exclude chibipop-linux`, and Clippy Pass 1 and Pass 2.
-- The Linux CI gate is temporarily disabled (`if: false`) until Linux UI parity is updated.
+- Both `tier0` and `linux` jobs in `.github/workflows/ci.yml` are temporarily disabled
+  (`if: false`) for the `0.10.0` (`v0.10.00`) Windows-only pre-release.
 - Each platform build excludes the other platform bin crate.
 - The CI runner image is pinned to `ubuntu-24.04`. This is the oldest image that can link
   the statically linked `ort` prebuilt binary.

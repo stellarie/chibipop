@@ -3,6 +3,11 @@
 Style the popup with a CSS file. Share the file to share a theme.
 
 Windows popups and both search modes read `popup.css` beside `chibipop.exe`.
+Ten built-in CSS preset themes in `themes/` (`midnight-purple`, `ocean-breeze`,
+`sakura-light`, `warm-paper`, `catppuccin-mocha`, `catppuccin-latte`,
+`tokyo-night`, `nord`, `matcha-green`, `gruvbox-dark`) are embedded alongside
+`dark`, `light`, and `custom`. Windows popups use thin theme-aware custom
+scrollbars.
 Linux dictionary and sentence search read `popup.css` beside the active configuration file.
 The Linux OCR popup does not read CSS; issue #53 tracks that separate gap.
 

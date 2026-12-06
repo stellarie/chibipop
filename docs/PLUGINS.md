@@ -35,7 +35,7 @@ The bundled [`plugins/meikiocr/`](../plugins/meikiocr/) plugin needs Python and 
 1. Open Settings and go to **Extensions** (or **Quick Setup > OCR**).
 2. Click **Install meikiocr** inside the meikiocr row.
 
-The opt-in installer uses 64-bit Python 3.10–3.13 or `uv`. It creates a local `.venv`, pre-warms the Hugging Face model cache, and sets `ocr.engine` to `meikiocr` automatically.
+The opt-in installer uses 64-bit Python 3.10–3.13 or `uv`. It creates a local `.venv`, pre-warms the Hugging Face model cache under `plugins/meikiocr/hf-cache/hub`, and sets `ocr.engine` to `meikiocr` automatically.
 
 ### Manual setup
 
@@ -60,7 +60,7 @@ python -c "from meikiocr import MeikiOCR; MeikiOCR()"
 
 The first line sends the download to the plugin's own cache folder. The second line downloads the models.
 
-The plugin runs offline. Therefore, the models must be in the cache before you enable the plugin. By default, the plugin reads `plugins/meikiocr/hf-cache/`. An `HF_HOME` variable in your system settings takes priority over that default.
+The plugin runs offline. Therefore, the models must be in the cache before you enable the plugin. By default, the plugin reads `plugins/meikiocr/hf-cache/hub` (with backward-compatible fallback to `plugins/meikiocr/hf-cache`). An `HF_HOME` variable in your system settings takes priority over that default.
 
 ### 3. Turn it on
 

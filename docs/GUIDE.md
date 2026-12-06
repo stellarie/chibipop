@@ -156,14 +156,19 @@ Use the settings window to change your preferences. Click **Apply** to
 save. While chibipop runs, most changes take effect at once, including
 switching the Windows OCR engine.
 
-On Windows, Settings offers two modes:
+On Windows, Settings offers two modes and an always-visible **Quit** button in
+the footer bar:
 
-- **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries,
-  Lookup & Shortcuts (`+ Add Screen lookup key` and release-to-hide toggle),
-  Popup, OCR + 1-click MeikiOCR, and Anki.
+- **Simple Mode** (`Quick Setup`): one-page dashboard with a first-time setup
+  restart disclaimer at the top, Dictionaries (including Frequency and Pitch
+  Accent), Lookup & Shortcuts (`+ Add Screen lookup key` and release-to-hide
+  toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
 - **Advanced Mode**: **Reading**, **Dictionaries & Anki**, **System**
   (including **Live Logs** and **System Diagnostics** for CPU, RAM, GPU, and
   Processes), and bottom-pinned **Search**.
+
+Enabling a Screen lookup key disables live pointer lookup so lookups run only
+on the designated key.
 
 On Windows, `.\chibipop.exe settings` opens standalone settings. **Apply** saves
 preferences for the next start. Use settings in the running application for
@@ -303,9 +308,12 @@ Other explicit profile lists receive the imported Dictionary disabled.
 An explicit empty role list stays empty.
 
 **Windows.** Change the dictionary list on the **Dictionaries** tab.
-Click **Apply** to update the database in place. You can continue to use
-the popup during the update. A frequency dictionary change also updates
-the ranking.
+Click **Apply** to update the database in place. Apply automatically heals
+library drift without requiring terminal commands. You can also use 1-click
+**Repair & Sync**, remove all dictionaries to leave an empty library, or use
+**Hard Reset Dictionaries** (with a confirmation modal) to reset the database.
+You can continue to use the popup during an update. A frequency dictionary
+change also updates the ranking.
 
 **Linux.** Change the dictionary list on the **Dictionaries** tab.
 Click **Rebuild** to import the listed archives. The rebuild reads every
@@ -579,9 +587,11 @@ Windows, the popup and the search windows read `popup.css` beside
 `popup.css` beside the settings file. The Linux OCR popup does not read CSS
 yet.
 
-The repository has four ready-made themes in the [`themes/`](../themes/)
-folder: **midnight-purple**, **ocean-breeze**, **sakura-light**, and
-**warm-paper**. The download does not include them.
+Ten built-in CSS preset themes in [`themes/`](../themes/) are embedded in the
+binary alongside **dark**, **light**, and **custom**: **midnight-purple**,
+**ocean-breeze**, **sakura-light**, **warm-paper**, **catppuccin-mocha**,
+**catppuccin-latte**, **tokyo-night**, **nord**, **matcha-green**, and
+**gruvbox-dark**. Windows popups also use thin theme-aware custom scrollbars.
 
 On Windows, the live popup renders real WebView2 CSS3 and custom HTML/JS
 templates. Customize it in **Popup Studio**:

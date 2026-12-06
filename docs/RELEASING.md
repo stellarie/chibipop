@@ -328,11 +328,16 @@ Windows-only release.
 
 `News.asset` is optional, so this is a valid report and not an error. The "package manager" hint is false for this release, because the AUR stays on the earlier version. The release notes must say so.
 
+**Update checker note.** As of `0.10.0`, the update checker sets `User-Agent`
+and `X-GitHub-Api-Version`, handles HTTP `403`/`429` rate limits cleanly, and
+supports `-prerelease` versions.
+
 ## What CI enforces
 
-`.github/workflows/ci.yml` runs the [`REGRESSION.md`](REGRESSION.md) automated gate on
-every push to `main` and every pull request. The Linux CI gate is temporarily disabled
-(`if: false`) until Linux UI parity is updated. Both bins are named `chibipop`, so
+`.github/workflows/ci.yml` defines the [`REGRESSION.md`](REGRESSION.md) automated gate on
+every push to `main` and every pull request. Both `tier0` and `linux` jobs are
+temporarily disabled (`if: false`) for the `0.10.0` (`v0.10.00`) Windows-only
+pre-release. Both bins are named `chibipop`, so
 link-producing steps exclude the foreign bin crate (see the workspace `Cargo.toml`):
 
 - Frontend checks in `crates/chibipop-windows/ui/`: `pnpm install --frozen-lockfile`,
