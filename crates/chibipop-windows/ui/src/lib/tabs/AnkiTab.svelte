@@ -1,6 +1,6 @@
 <script lang="ts">
+  import AnkiChoice from "../components/AnkiChoice.svelte";
   import { tick } from 'svelte';
-  import { ankiFetchFields, ankiTestAndRefresh } from '../api';
   import { DEFAULT_FIELD_SOURCES } from '../layout';
   import type { FieldMapping, ResolvedConfig } from '../types';
 
@@ -13,7 +13,9 @@
     onDirty: () => void;
     onFieldMapChange: (next: FieldMapping[]) => void;
     onResetScreenshotTargets: () => void;
-    onStatus: (text: string, isError?: boolean) => void;
+    ankiDecks: string[]; ankiModels: string[]; ankiFields: string[];
+    ankiTesting: boolean; ankiStatus: string; connectionOk: boolean | null;
+    onAnkiTest: () => void;
   }
 
   let {
@@ -25,7 +27,7 @@
     onDirty,
     onFieldMapChange,
     onResetScreenshotTargets,
-    onStatus,
+    ankiDecks, ankiModels, ankiFields, ankiTesting, ankiStatus, connectionOk, onAnkiTest,
   }: Props = $props();
 
   const SAMPLE_CARD: Record<string, string> = {
@@ -45,12 +47,6 @@
     audio: '[sound:neko.mp3]',
   };
 
-  let decks = $state<string[]>([]);
-  let models = $state<string[]>([]);
-  let modelFields = $state<string[]>([]);
-  let testing = $state(false);
-  let connectionNote = $state('');
-  let connectionOk = $state<boolean | null>(null);
   let activeRow = $state<number | null>(null);
   let expandedRows = $state<Record<number, boolean>>({});
   let inputRefs: (HTMLInputElement | null)[] = [];
@@ -101,40 +97,6 @@
       ...expandedRows,
       [index]: !expandedRows[index],
     };
-  }
-
-  async function handleTestAndRefresh() {
-    testing = true;
-    connectionNote = 'Connecting to AnkiConnect...';
-    connectionOk = null;
-    try {
-      const res = await ankiTestAndRefresh(cfg.anki.url, cfg.anki.model);
-      decks = res.decks;
-      models = res.models;
-      modelFields = res.fields;
-      connectionNote = res.message;
-      connectionOk = res.reachable;
-      onStatus(res.message, !res.reachable);
-    } catch (err) {
-      connectionNote = String(err);
-      connectionOk = false;
-      onStatus(String(err), true);
-    } finally {
-      testing = false;
-    }
-  }
-
-  async function handleModelChange() {
-    onDirty();
-    if (!cfg.anki.model.trim()) return;
-    try {
-      const fields = await ankiFetchFields(cfg.anki.url, cfg.anki.model);
-      if (fields.length > 0) {
-        modelFields = fields;
-      }
-    } catch {
-      // AnkiConnect may not be running; ignore silently on manual edits.
-    }
   }
 
   function updateRow(index: number, patch: Partial<FieldMapping>) {
@@ -218,8 +180,8 @@
           {connectionOk ? 'Connected' : 'Unreachable'}
         </span>
       {/if}
-      <button type="button" disabled={testing} onclick={handleTestAndRefresh}>
-        {testing ? 'Testing...' : 'Test & Reload'}
+      <button type="button" disabled={ankiTesting} onclick={onAnkiTest}>
+        {ankiTesting ? 'Testing...' : 'Test & Reload'}
       </button>
     </div>
   </div>
@@ -228,8 +190,8 @@
     <div class="field-label">
       <div class="field-label-main"><span>Enable Anki</span></div>
       <div class="field-help">Turns on the Anki Add button and Anki shortcut actions.</div>
-      {#if connectionNote}
-        <div class="field-help" style="color:var(--text-secondary);">{connectionNote}</div>
+      {#if ankiStatus}
+        <div class="field-help" style="color:var(--text-secondary);">{ankiStatus}</div>
       {/if}
     </div>
     <div class="field-control">
@@ -247,17 +209,8 @@
         <div class="field-help">New cards are added here.</div>
       </div>
       <div class="field-control">
-        <input
-          type="text"
-          list="anki-decks-list"
-          bind:value={cfg.anki.deck}
-          oninput={onDirty}
-        />
-        <datalist id="anki-decks-list">
-          {#each decks as d}
-            <option value={d}></option>
-          {/each}
-        </datalist>
+        <AnkiChoice label="deck" value={cfg.anki.deck} options={ankiDecks}
+          onchange={v => { cfg.anki.deck = v; onDirty(); }} />
       </div>
     </div>
 
@@ -267,18 +220,8 @@
         <div class="field-help">Controls which card fields Chibipop fills.</div>
       </div>
       <div class="field-control">
-        <input
-          type="text"
-          list="anki-models-list"
-          bind:value={cfg.anki.model}
-          onchange={handleModelChange}
-          oninput={onDirty}
-        />
-        <datalist id="anki-models-list">
-          {#each models as m}
-            <option value={m}></option>
-          {/each}
-        </datalist>
+        <AnkiChoice label="note type" value={cfg.anki.model} options={ankiModels}
+          onchange={v => { cfg.anki.model = v; onDirty(); }} />
       </div>
     </div>
   </div>
@@ -356,13 +299,7 @@
           {@const showTokens = activeRow === i || !!expandedRows[i]}
           <tr class:row-active={showTokens}>
             <td class="cell-top">
-              <input
-                type="text"
-                list="anki-model-fields-list"
-                value={row.anki_field}
-                oninput={(e) => updateRow(i, { anki_field: (e.currentTarget as HTMLInputElement).value })}
-                style="width:160px;"
-              />
+              <AnkiChoice label="Anki field" value={row.anki_field} options={ankiFields} onchange={v => updateRow(i, { anki_field: v })} />
             </td>
             <td class="cell-top">
               <div class="template-cell">
@@ -438,11 +375,6 @@
     </tbody>
   </table>
 
-  <datalist id="anki-model-fields-list">
-    {#each modelFields as f}
-      <option value={f}></option>
-    {/each}
-  </datalist>
   <datalist id="anki-field-sources-list">
     {#each availableSources as src}
       <option value={src}></option>

@@ -190,6 +190,11 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - The platform bin measures and places the popup. The bin hit-tests painted popup text
   before normal screen shortcut handling.
 - The Controller learns the result as `Event::PopupPlaced { rect }`.
+- On Windows the host checks the placement ID on its window thread before showing the popup.
+  The daemon accepts one initial acknowledgement per show. Later measurements update its geometry.
+  Dismissal retires the ID. A missing acknowledgement expires after ten seconds.
+- A Windows Worker can start before its first dictionary exists. First Apply opens the
+  built database through the same Worker reload path as a later dictionary change.
 - Comments in `crates/chibipop-linux/src/popup/surface.rs` and `popup/text.rs` describe
   the Wayland surface protocol rules.
 - A click catcher exists in every mode but Live, for selected-text popups, and with `popup.hide_on_cursor_exit = false`

@@ -84,6 +84,7 @@ impl IpcClient {
             WriteFile(guard.0, Some(&line), Some(&mut written), None)
                 .context("writing to IPC pipe")?;
         }
+        anyhow::ensure!(written as usize == line.len(), "incomplete settings IPC write");
         Ok(())
     }
 

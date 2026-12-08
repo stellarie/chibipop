@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -120,6 +120,7 @@ pub struct PopupSelectionDto {
 /// Full payload for showing the Tauri popup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopupShowPayload {
+    pub placement_id: u32,
     pub presentation: PopupPresentationDto,
     pub anchor: PhysRectDto,
     pub monitor: PhysRectDto,
@@ -144,11 +145,22 @@ pub struct PopupShowPayload {
 /// Incremental update payload for the Tauri popup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopupUpdatePayload {
+    pub placement_id: u32,
     pub scroll: i32,
     pub show_back: bool,
     pub anki_enabled: bool,
     pub anki_status: String,
     pub selection: Option<PopupSelectionDto>,
+}
+
+impl PopupUpdatePayload {
+    pub fn apply(&self, show: &mut PopupShowPayload) {
+        show.scroll = self.scroll;
+        show.show_back = self.show_back;
+        show.anki_enabled = self.anki_enabled;
+        show.anki_status.clone_from(&self.anki_status);
+        show.selection.clone_from(&self.selection);
+    }
 }
 
 /// Editable popup CSS, HTML, and JS assets.
@@ -186,6 +198,7 @@ pub enum ClientToDaemon {
     RestartApp,
     QuitApp,
     PopupPlaced {
+        placement_id: u32,
         x: i32,
         y: i32,
         w: i32,
@@ -193,6 +206,7 @@ pub enum ClientToDaemon {
         content_h: i32,
         view_h: i32,
     },
+    PopupPlaceFailed { placement_id: u32, reason: String },
     PopupAction {
         action: String,
         #[serde(default)]
@@ -519,6 +533,7 @@ pub fn build_popup_show_payload(
         chibipop::config::LayoutMode::Roomy => "roomy",
     };
     PopupShowPayload {
+        placement_id: 0,
         presentation: build_popup_presentation_dto(presentation, selections, render),
         anchor: opts.anchor.into(),
         monitor: opts.monitor.into(),
@@ -543,6 +558,7 @@ pub fn build_popup_show_payload(
 
 /// Builds a `PopupUpdatePayload` from daemon state.
 pub fn build_popup_update_payload(
+    placement_id: u32,
     presentation: &Presentation,
     anki: &AnkiPopupState,
     selections: Option<&Selections>,
@@ -552,6 +568,7 @@ pub fn build_popup_update_payload(
 ) -> PopupUpdatePayload {
     let expr = top_expr(presentation);
     PopupUpdatePayload {
+        placement_id,
         scroll,
         show_back,
         anki_enabled: anki.enabled,
@@ -637,19 +654,22 @@ impl SettingsIpcServer {
 
     /// Sends one JSON-line message if connected.
     pub fn send(&self, msg: &DaemonToClient) -> bool {
-        let Ok(mut line) = serde_json::to_vec(msg) else {
-            return false;
-        };
+        self.try_send(msg).unwrap_or(false)
+    }
+
+    pub fn try_send(&self, msg: &DaemonToClient) -> Result<bool> {
+        let mut line = serde_json::to_vec(msg).context("encoding settings IPC")?;
         line.push(b'\n');
-        let Ok(guard) = self.active.lock() else {
-            return false;
-        };
+        let guard = self.active.lock().map_err(|_| anyhow::anyhow!("settings IPC lock poisoned"))?;
         let Some(pipe) = guard.as_ref() else {
-            return false;
+            return Ok(false);
         };
         let mut written = 0u32;
         // SAFETY: Pipe handle is valid and `line` stays alive during WriteFile.
-        unsafe { WriteFile(pipe.0, Some(&line), Some(&mut written), None) }.is_ok()
+        unsafe { WriteFile(pipe.0, Some(&line), Some(&mut written), None) }
+            .context("writing settings IPC")?;
+        anyhow::ensure!(written as usize == line.len(), "incomplete settings IPC write");
+        Ok(true)
     }
 
     /// Sends shutdown and stops the server thread.
@@ -800,21 +820,6 @@ fn to_wide(s: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
-}
-
-/// Runs the embedded settings UI in standalone mode.
-pub fn run_standalone(config_path: &Path, dict_path: &Path) -> Result<ExitStatus> {
-    let exe = std::env::current_exe().context("locating current executable")?;
-    Command::new(&exe)
-        .arg("settings-ui")
-        .arg("--mode")
-        .arg("standalone")
-        .arg("--config")
-        .arg(config_path)
-        .arg("--dict")
-        .arg(dict_path)
-        .status()
-        .with_context(|| format!("launching {}", exe.display()))
 }
 
 /// Tracks the live settings child process.

@@ -26,7 +26,7 @@ use crate::present::{DictInfo, PresentConfig};
 use crate::settings::{self, SettingsForm};
 use crate::settings_ipc::{
     build_popup_show_payload, build_popup_update_payload, ClientToDaemon, DaemonToClient,
-    PopupShowOptions, PopupShowPayload, SettingsChild, SettingsIpcServer,
+    PopupShowOptions, SettingsChild, SettingsIpcServer,
 };
 use crate::text::capture::{CaptureGuard, CaptureGuardMsg, WinCapture, WM_APP_CAPTURE_GUARD};
 use crate::text::layout::CaptureSize;
@@ -61,6 +61,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostThreadMessageW, SetTimer, ShowWindow, TranslateMessage, MSG, SW_HIDE, SW_SHOWNOACTIVATE,
     WM_APP, WM_TIMER,
 };
+
+mod popup_placement;
+use popup_placement::PopupPlacement;
 
 /// The Worker posts this message after it pushes a result.
 const WM_APP_RESULT: u32 = WM_APP + 1;
@@ -284,12 +287,6 @@ fn update_meikiocr_config_toml(existing: &str, site_packages: &Path) -> String {
     let mut out = lines.join("\n");
     out.push('\n');
     out
-}
-
-/// Runs the settings window in standalone mode.
-pub fn settings_only(config_path: &Path, dict_path: &Path) -> Result<()> {
-    let _ = crate::settings_ipc::run_standalone(config_path, dict_path)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -840,12 +837,15 @@ fn worker_open(
         };
         // Contract 3 needs DPI before GDI.
         let capture = WinCapture::new(Some(guard)).context("preparing screen capture")?;
-        let dict = SqliteDictionary::open(&dict_path).with_context(|| {
-            format!(
-                "opening {} - add dictionaries in the settings window",
-                dict_path.display()
-            )
-        })?;
+        let open_dict = move || {
+            if !dict_path.try_exists()? {
+                return Ok(None);
+            }
+            SqliteDictionary::open(&dict_path)
+                .map(|dict| Some(Box::new(dict) as Box<dyn Dictionary>))
+                .with_context(|| format!("opening {}", dict_path.display()))
+        };
+        let dict = open_dict()?;
         let rules = load_rules(rules_path.as_deref())?;
         let engine = LookupEngine::new(Deconjugator::new(rules));
         if ocr_available {
@@ -854,14 +854,8 @@ fn worker_open(
         Ok(WorkerParts {
             capture: Box::new(capture),
             ocr,
-            dict: Box::new(dict),
-            reopen_dict: Some(Box::new({
-                let dict_path = dict_path.clone();
-                move || {
-                    SqliteDictionary::open(&dict_path)
-                        .map(|dict| Box::new(dict) as Box<dyn Dictionary>)
-                }
-            })),
+            dict,
+            reopen_dict: Some(Box::new(open_dict)),
             engine,
             serve: Some(worker_serve(ui, active_selection)),
         })
@@ -869,15 +863,6 @@ fn worker_open(
 }
 /// Runs the Windows message loop until the user quits.
 pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_path: &Path) -> Result<()> {
-    // The Dictionary does not exist yet.
-    if !dict_path.exists() {
-        settings_only(config_path, dict_path)?;
-        if !dict_path.exists() {
-            return Ok(());
-        }
-        cfg = crate::config::load_or_create(config_path)?;
-    }
-
     let db_path = dict_path.to_path_buf();
     let rules_path = rules_path.map(Path::to_path_buf);
     // One-off OCR pixels for OCR-to-clipboard. Lookup requests use core channels.
@@ -1026,9 +1011,8 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
     let mut force_edit_next_add = false;
     let mut want_settings = false;
     // Live Tauri popup state.
-    let popup_visible = std::cell::Cell::new(false);
+    let placement = std::cell::RefCell::new(PopupPlacement::default());
     let tauri_over_popup = std::cell::Cell::new(false);
-    let pending_popup_show = std::cell::RefCell::new(None::<PopupShowPayload>);
     // Visibility of the static overlay.
     let sr_prev_visible = std::cell::Cell::new(false);
     let sr_hwnd = static_overlay.as_ref().map(StaticRegionOverlay::hwnd);
@@ -1068,10 +1052,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
             match req {
                 CaptureGuardMsg::Hide { ack } => {
                     cancel_hidden_hover.set(true);
-                    let was_visible = popup_visible.get();
+                    let was_visible = placement.borrow().active();
                     capture_guard_prev_visible.set(was_visible);
                     if was_visible {
-                        settings_ipc.send(&DaemonToClient::PopupHide);
+                        placement.borrow_mut().suspend(&settings_ipc);
                     }
                     if let Some(hwnd) = overlay_hwnd {
                         // SAFETY: `hwnd` is `Overlay::hwnd()`'s own handle.
@@ -1094,11 +1078,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 }
                 CaptureGuardMsg::Restore => {
                     if capture_guard_prev_visible.get() {
-                        if let Some(payload) = pending_popup_show.borrow().clone() {
-                            settings_ipc.send(&DaemonToClient::PopupShow {
-                                payload: Box::new(payload),
-                            });
-                        }
+                        placement.borrow_mut().resume(&settings_ipc);
                     }
                     if let Some(hwnd) = overlay_hwnd {
                         if overlay_prev_visible.get() {
@@ -1135,9 +1115,8 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     settings_child: &mut settings_child,
                     config_path,
                     db_path: &db_path,
-                    popup_visible: &popup_visible,
+                    placement: &placement,
                     tauri_over_popup: &tauri_over_popup,
-                    pending_popup_show: &pending_popup_show,
                     capture_guard_active: &capture_guard_active,
                     cancel_hidden_hover: &cancel_hidden_hover,
                     capture_restore: [&capture_guard_prev_visible, &overlay_prev_visible],
@@ -1259,6 +1238,10 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         sync_runtime_status(&settings_ipc, &ocr_monitor, live.anki_enabled, &mut shown_runtime);
 
         if msg.message == WM_TIMER && msg.wParam.0 == timer_id {
+            let failure = placement.borrow_mut().take_failure(std::time::Instant::now());
+            if let Some(event) = failure {
+                drive!(event);
+            }
             sync_logs(&settings_ipc, &mut last_log_rev, &mut last_log_text);
             if let Some(result) = poll_cache_bust(
                 &mut cache_bust,
@@ -1414,7 +1397,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         let had_popup = controller.popup().is_some();
                         drive!(Event::PopupLookupCancelled);
                         if had_popup {
-                            settings_ipc.send(&DaemonToClient::PopupHide);
+                            placement.borrow_mut().suspend(&settings_ipc);
                         }
                         if let Some(overlay) = &overlay {
                             overlay.hide();
@@ -1463,11 +1446,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             drive!(event);
                         }
                         if had_popup && controller.popup().is_some() {
-                            if let Some(payload) = pending_popup_show.borrow().clone() {
-                                settings_ipc.send(&DaemonToClient::PopupShow {
-                                    payload: Box::new(payload),
-                                });
-                            }
+                            placement.borrow_mut().resume(&settings_ipc);
                         }
                     }
                     crate::config::BindAction::OcrClipboard => {
@@ -1475,7 +1454,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         let had_popup = controller.popup().is_some();
                         drive!(Event::PopupLookupCancelled);
                         if had_popup {
-                            settings_ipc.send(&DaemonToClient::PopupHide);
+                            placement.borrow_mut().suspend(&settings_ipc);
                         }
                         if let Some(overlay) = &overlay {
                             overlay.hide();
@@ -1532,11 +1511,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                             drive!(event);
                         }
                         if had_popup && controller.popup().is_some() {
-                            if let Some(payload) = pending_popup_show.borrow().clone() {
-                                settings_ipc.send(&DaemonToClient::PopupShow {
-                                    payload: Box::new(payload),
-                                });
-                            }
+                            placement.borrow_mut().resume(&settings_ipc);
                         }
                     }
                 }
@@ -1667,13 +1642,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                         last_log_text.clear();
                         sync_logs(&settings_ipc, &mut last_log_rev, &mut last_log_text);
                         broadcast_popup_assets(&settings_ipc, &live.popup.theme);
-                        if popup_visible.get() {
-                            if let Some(payload) = pending_popup_show.borrow().clone() {
-                                settings_ipc.send(&DaemonToClient::PopupShow {
-                                    payload: Box::new(payload),
-                                });
-                            }
-                        }
+                        placement.borrow_mut().connected(&settings_ipc);
                     }
                     ClientToDaemon::ReloadConfig => {
                         let previous = cfg.clone();
@@ -1811,12 +1780,19 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                     ClientToDaemon::QuitApp => {
                         drive!(Event::Quit);
                     }
-                    ClientToDaemon::PopupPlaced { x, y, w, h, content_h, view_h } => {
-                        drive!(Event::PopupPlaced {
-                            rect: PhysRect { x, y, w, h },
-                            content_h,
-                            view_h,
-                        });
+                    ClientToDaemon::PopupPlaced { placement_id, x, y, w, h, content_h, view_h } => {
+                        let rect = PhysRect { x, y, w, h };
+                        let event = placement.borrow_mut().acknowledge(placement_id, rect, content_h, view_h);
+                        if let Some(event) = event {
+                            drive!(event);
+                        }
+                    }
+                    ClientToDaemon::PopupPlaceFailed { placement_id, reason } => {
+                        placement.borrow_mut().fail(placement_id, &reason);
+                        let failure = placement.borrow_mut().take_failure(std::time::Instant::now());
+                        if let Some(event) = failure {
+                            drive!(event);
+                        }
                     }
                     ClientToDaemon::PopupHoverChanged { over_popup, local_x, local_y, query } => {
                         tauri_over_popup.set(over_popup);
@@ -1989,7 +1965,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                                 });
                                 if let Some((session, expr, fields, anki_connected)) = shot_ctx {
                                     drive!(Event::PopupLookupCancelled);
-                                    settings_ipc.send(&DaemonToClient::PopupHide);
+                                    placement.borrow_mut().suspend(&settings_ipc);
                                     disarm_for_selection();
                                     let screenshot = session.config().actions.screenshot.clone();
                                     let selected = match crate::action::screenshot::select_target(
@@ -2018,11 +1994,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                                         drive!(event);
                                     }
                                     if controller.popup().is_some() {
-                                        if let Some(payload) = pending_popup_show.borrow().clone() {
-                                            settings_ipc.send(&DaemonToClient::PopupShow {
-                                                payload: Box::new(payload),
-                                            });
-                                        }
+                                        placement.borrow_mut().resume(&settings_ipc);
                                     }
                                     if let Some(cap) = selected {
                                         let resolved = session.config();
@@ -2220,7 +2192,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
         // Handle the OS half of screenshot-on-add outside every Command batch.
         while let Some(pending) = pending_shots.pop_front() {
             drive!(Event::PopupLookupCancelled);
-            settings_ipc.send(&DaemonToClient::PopupHide);
+            placement.borrow_mut().suspend(&settings_ipc);
             disarm_for_selection();
             let screenshot = pending.session.config().actions.screenshot.clone();
             let auto_target = if !crate::action::screenshot::has_pinned_target(&screenshot) {
@@ -2279,11 +2251,7 @@ pub fn run(mut cfg: Config, dict_path: &Path, rules_path: Option<&Path>, config_
                 drive!(event);
             }
             if screenshot_restore_view(&controller).is_some() {
-                if let Some(payload) = pending_popup_show.borrow().clone() {
-                    settings_ipc.send(&DaemonToClient::PopupShow {
-                        payload: Box::new(payload),
-                    });
-                }
+                placement.borrow_mut().resume(&settings_ipc);
             }
             if pending.edit_before_add {
                 let anki = anki_snapshot(&pending.session);
@@ -2816,9 +2784,8 @@ struct Exec<'a> {
     settings_child: &'a mut SettingsChild,
     config_path: &'a Path,
     db_path: &'a Path,
-    popup_visible: &'a std::cell::Cell<bool>,
+    placement: &'a std::cell::RefCell<PopupPlacement>,
     tauri_over_popup: &'a std::cell::Cell<bool>,
-    pending_popup_show: &'a std::cell::RefCell<Option<PopupShowPayload>>,
     capture_guard_active: &'a AtomicBool,
     cancel_hidden_hover: &'a std::cell::Cell<bool>,
     capture_restore: [&'a std::cell::Cell<bool>; 2],
@@ -2840,10 +2807,7 @@ struct Exec<'a> {
     analysis: &'a chibipop::analysis::Service,
 }
 
-/// Drives one Event until the state machine has no more work.
-///
-/// The function handles `ShowPopup` immediately, so `PopupPlaced` or
-/// `PopupPlaceFailed` enters the queue at once.
+/// Drives one event and its immediate feedback.
 fn drive(controller: &mut Controller, event: Event, x: &mut Exec<'_>) {
     if let Event::LookupBindUp { bind_id } = &event {
         if controller.active_bind_id() == Some(bind_id.as_str())
@@ -2858,7 +2822,14 @@ fn drive(controller: &mut Controller, event: Event, x: &mut Exec<'_>) {
     }
     queue.push_back(event);
     while let Some(ev) = queue.pop_front() {
-        for cmd in controller.handle(ev) {
+        let failed = ev == Event::PopupPlaceFailed;
+        let mut commands = controller.handle(ev);
+        if failed && controller.popup().is_some()
+            && !commands.iter().any(|c| matches!(c, Command::RestorePopup { .. } | Command::ShowPopup { .. }))
+        {
+            commands.insert(0, Command::RestorePopup { depth: controller.popup_depth() });
+        }
+        for cmd in commands {
             if let Some(feedback) = execute(controller, cmd, x) {
                 queue.push_back(feedback);
             }
@@ -2895,11 +2866,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                         show_back: view.show_back,
                     },
                 );
-                *x.pending_popup_show.borrow_mut() = Some(payload.clone());
-                x.popup_visible.set(true);
-                x.settings_ipc.send(&DaemonToClient::PopupShow {
-                    payload: Box::new(payload),
-                });
+                x.placement.borrow_mut().present(x.settings_ipc, payload, false);
                 sync_popup_capture_guard(x, live.exclude_from_capture);
             } else {
                 sync_popup_capture_guard(x, x.live.exclude_from_capture);
@@ -2976,6 +2943,8 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                 None,
             ) {
                 eprintln!("chibipop: ensuring settings host for popup failed: {e:#}");
+                x.placement.borrow_mut().dismiss(x.settings_ipc);
+                return Some(Event::PopupPlaceFailed);
             }
             let theme = theme_from_config(&live.popup);
             let selection = if live.anki_enabled { controller.selection() } else { None };
@@ -2997,11 +2966,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                     show_back,
                 },
             );
-            *x.pending_popup_show.borrow_mut() = Some(payload.clone());
-            x.popup_visible.set(true);
-            x.settings_ipc.send(&DaemonToClient::PopupShow {
-                payload: Box::new(payload),
-            });
+            x.placement.borrow_mut().present(x.settings_ipc, payload, true);
             sync_popup_capture_guard(x, live.exclude_from_capture);
             None
         }
@@ -3011,6 +2976,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                     let live = derive_session(view.session);
                     let selection = if live.anki_enabled { controller.selection() } else { None };
                     let payload = build_popup_update_payload(
+                        x.placement.borrow().id(),
                         view.presentation,
                         view.anki,
                         selection,
@@ -3018,18 +2984,16 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                         scroll,
                         show_back,
                     );
-                    x.settings_ipc.send(&DaemonToClient::PopupUpdate { payload });
+                    x.placement.borrow_mut().update(x.settings_ipc, payload);
                 }
             }
             None
         }
         Command::HidePopup => {
             for visible in x.capture_restore { visible.set(false); }
-            x.popup_visible.set(false);
             x.tauri_over_popup.set(false);
-            *x.pending_popup_show.borrow_mut() = None;
             sync_popup_capture_guard(x, x.live.exclude_from_capture);
-            x.settings_ipc.send(&DaemonToClient::PopupHide);
+            x.placement.borrow_mut().dismiss(x.settings_ipc);
             if let Some(ov) = x.overlay {
                 ov.hide();
             }
@@ -3053,6 +3017,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                     let live = derive_session(view.session);
                     let selection = if live.anki_enabled { controller.selection() } else { None };
                     let payload = build_popup_update_payload(
+                        x.placement.borrow().id(),
                         view.presentation,
                         view.anki,
                         selection,
@@ -3060,7 +3025,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
                         view.scroll,
                         view.show_back,
                     );
-                    x.settings_ipc.send(&DaemonToClient::PopupUpdate { payload });
+                    x.placement.borrow_mut().update(x.settings_ipc, payload);
                     sync_popup_capture_guard(x, live.exclude_from_capture);
                 }
             }

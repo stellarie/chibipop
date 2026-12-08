@@ -2,7 +2,7 @@
 
 use super::dictionary;
 use super::ipc::{
-    ClientToDaemon, IpcClient, PhysRectDto, PopupAssetsDto, PopupShowPayload,
+    ClientToDaemon, IpcClient, PopupAssetsDto, PopupShowPayload,
 };
 use super::meikiocr;
 use super::popup;
@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use windows::Globalization::Language;
 use windows::Media::Ocr::OcrEngine;
@@ -109,7 +109,6 @@ pub struct AppState {
     pub initial_tab: Option<String>,
     pub ipc: Option<IpcClient>,
     pub ack_waiter: Mutex<Option<mpsc::Sender<(bool, String)>>>,
-    pub popup_sync: Mutex<popup::PopupSyncState>,
     pub inner: Mutex<InnerState>,
 }
 
@@ -1072,9 +1071,7 @@ pub struct PopupInitialStateDto {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PopupPlacedRequest {
-    pub anchor: PhysRectDto,
-    pub monitor: PhysRectDto,
-    pub avoid_anchor: bool,
+    pub placement_id: u32,
     pub w: i32,
     pub view_h: i32,
     pub content_h: i32,
@@ -1250,50 +1247,17 @@ pub fn get_popup_initial_state(state: State<'_, AppState>) -> Result<PopupInitia
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn popup_ready(state: State<'_, AppState>) -> Result<Option<PopupShowPayload>, String> {
-    let sync = state.popup_sync.lock().map_err(|_| "popup sync lock poisoned".to_string())?;
-    if sync.placed {
-        Ok(None)
-    } else {
-        Ok(sync.pending.clone())
-    }
-}
-
-#[tauri::command(rename_all = "snake_case")]
 pub fn popup_placed(
     app: AppHandle,
-    state: State<'_, AppState>,
     payload: PopupPlacedRequest,
-) -> Result<PhysRectDto, String> {
-    let win = app
-        .get_webview_window("popup")
-        .ok_or_else(|| "popup window not available".to_string())?;
-    let placed = popup::place_and_show_popup(
-        &win,
-        payload.anchor,
-        payload.monitor,
-        payload.avoid_anchor,
-        payload.w,
-        payload.view_h,
-    )?;
-    if let Ok(mut sync) = state.popup_sync.lock() {
-        sync.placed = true;
-        sync.pending = None;
-    }
-    if let Ok(mut inner) = state.inner.lock() {
-        inner.popup_visible = true;
-    }
-    if let Some(ipc) = &state.ipc {
-        let _ = ipc.send(&ClientToDaemon::PopupPlaced {
-            x: placed.x,
-            y: placed.y,
-            w: placed.w,
-            h: placed.h,
-            content_h: payload.content_h,
-            view_h: placed.h,
-        });
-    }
-    Ok(placed)
+) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let id = payload.placement_id;
+        if let Err(e) = popup::place(&handle, payload) {
+            popup::failed(&handle, id, e);
+        }
+    }).map_err(|e| format!("scheduling popup placement: {e}"))
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -5703,7 +5703,7 @@ mod tests {
                 Ok(WorkerParts {
                     capture: Box::new(FakeCapture { log: capture_log, gate, entered }),
                     ocr: Box::new(FakeOcr { log: ocr_log }),
-                    dict: Box::new(dict),
+                    dict: Some(Box::new(dict)),
                     reopen_dict: None,
                     engine: LookupEngine::new(Deconjugator::new(Vec::new())),
                     // Use the shipped hook, not a local stand-in.

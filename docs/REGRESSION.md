@@ -128,6 +128,10 @@ pnpm --dir crates/chibipop-windows/ui build
 test -f crates/chibipop-windows/ui/dist/index.html && test -f crates/chibipop-windows/ui/dist/popup.html
 ```
 
+After the Windows release build, run `pnpm --dir crates/chibipop-windows/ui test:popup`.
+The test copies the release executable into a temporary folder and opens the component
+fixture in its WebView2 runtime with an isolated profile.
+
 **The first two lines are local setup and are not in `ci.yml`** — checked, not assumed. That
 distinction matters for the stray-killing line, because CI has no chibipop installed and this
 machine has two.
@@ -1002,6 +1006,15 @@ The observable in each case is that the new setting works **and the PID has not 
 Before this branch Apply restarted the process, so these appeared to work while the thing making
 them work was the restart. Remove the restart and they silently stop — which is why a pass here is
 meaningless without the PID beside it.
+
+#### Windows first lookup and placement recovery
+
+- Start an isolated copy with an empty library. Add a term dictionary and click Apply.
+  Look up a word with the same daemon PID. Repeat with an existing profile.
+- Enable Anki. Check the first hidden popup, Edit & Add, a nested lookup, Back, and a second show after dismissal.
+- Repeat with Hold and Toggle. Keep the source window focused. Test custom CSS, HTML, and JS.
+- Enable capture exclusion. Check a capture for popup pixels. Dismiss while a lookup is pending.
+  A late measurement must leave the popup hidden.
 
 ### 1.12 The scan overlay can be switched on live
 

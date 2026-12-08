@@ -79,12 +79,9 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
     }
 
     let prefs = WindowPrefs::load(&window_prefs_path);
-    let ipc = args
-        .ipc_pipe
-        .as_deref()
-        .and_then(|pipe| IpcClient::connect(pipe).ok());
+    let ipc = args.ipc_pipe.as_deref().map(IpcClient::connect).transpose()?;
     if let Some(client) = &ipc {
-        let _ = client.send(&ClientToDaemon::Hello);
+        client.send(&ClientToDaemon::Hello)?;
     }
 
     let installed_fonts = commands::enumerate_fonts();
@@ -96,7 +93,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         fallback_notice: None,
     };
 
-    let exclude_from_capture = form.cfg.popup.exclude_from_capture;
     let is_live = args.mode == "live";
     let show_main_on_start = true;
 
@@ -110,7 +106,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         initial_tab: args.tab,
         ipc: ipc.clone(),
         ack_waiter: Mutex::new(None),
-        popup_sync: Mutex::new(popup::PopupSyncState::default()),
         inner: Mutex::new(InnerState {
             form,
             dicts,
@@ -156,7 +151,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                 .focused(false)
                 .visible(false)
                 .build()?;
-                let _ = popup::configure_popup_hwnd(&popup_win, exclude_from_capture);
+                popup::configure_popup_hwnd(&popup_win).map_err(std::io::Error::other)?;
             }
             if let Some(client) = ipc {
                 let handle = app.handle().clone();
@@ -239,109 +234,35 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                         }
                     }
                     DaemonToClient::PopupShow { payload } => {
-                        let st = handle.state::<AppState>();
-                        let was_visible = {
-                            let mut guard = st.inner.lock().ok();
-                            if let Some(inner) = guard.as_deref_mut() {
-                                inner.popup_show = Some((*payload).clone());
-                                inner.popup_visible
-                            } else {
-                                false
+                        let app = handle.clone();
+                        let id = payload.placement_id;
+                        if let Err(e) = handle.run_on_main_thread(move || {
+                            if let Err(e) = popup::show(&app, *payload) {
+                                popup::failed(&app, id, e);
                             }
-                        };
-                        let gen = {
-                            let mut guard = st.popup_sync.lock().ok();
-                            if let Some(sync) = guard.as_deref_mut() {
-                                sync.pending = Some((*payload).clone());
-                                sync.generation = sync.generation.wrapping_add(1);
-                                sync.placed = false;
-                                sync.generation
-                            } else {
-                                0
-                            }
-                        };
-                        if let Some(win) = handle.get_webview_window("popup") {
-                            let _ = popup::set_popup_capture_affinity(
-                                &win,
-                                payload.exclude_from_capture,
-                            );
-                            if !was_visible {
-                                let _ = popup::move_hidden_to_monitor(&win, payload.monitor);
-                            }
+                        }) {
+                            eprintln!("chibipop: scheduling popup show {id}: {e}");
                         }
-                        let fallback_payload = (*payload).clone();
-                        let _ = handle.emit("popup://show", *payload);
-                        let fallback_handle = handle.clone();
-                        let _ = std::thread::Builder::new()
-                            .name("popup-place-fallback".to_string())
-                            .spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(150));
-                                let should_fallback = {
-                                    let st = fallback_handle.state::<AppState>();
-                                    st.popup_sync
-                                        .lock()
-                                        .map(|sync| sync.generation == gen && !sync.placed)
-                                        .unwrap_or(false)
-                                };
-                                if !should_fallback {
-                                    return;
-                                }
-                                if let Some(win) = fallback_handle.get_webview_window("popup") {
-                                    let (w, h) = popup::fallback_popup_size(&fallback_payload);
-                                    if let Ok(placed) = popup::place_and_show_popup(
-                                        &win,
-                                        fallback_payload.anchor,
-                                        fallback_payload.monitor,
-                                        fallback_payload.avoid_anchor,
-                                        w,
-                                        h,
-                                    ) {
-                                        let st = fallback_handle.state::<AppState>();
-                                        if let Ok(mut inner) = st.inner.lock() {
-                                            inner.popup_visible = true;
-                                        }
-                                        if let Some(ipc) = &st.ipc {
-                                            let _ = ipc.send(&ClientToDaemon::PopupPlaced {
-                                                x: placed.x,
-                                                y: placed.y,
-                                                w: placed.w,
-                                                h: placed.h,
-                                                content_h: placed.h,
-                                                view_h: placed.h,
-                                            });
-                                        }
-                                    }
-                                }
-                            });
                     }
                     DaemonToClient::PopupUpdate { payload } => {
-                        let st = handle.state::<AppState>();
-                        if let Ok(mut inner) = st.inner.lock() {
-                            if let Some(show) = inner.popup_show.as_mut() {
-                                show.scroll = payload.scroll;
-                                show.show_back = payload.show_back;
-                                show.anki_enabled = payload.anki_enabled;
-                                show.anki_status = payload.anki_status.clone();
-                                show.selection = payload.selection.clone();
+                        let app = handle.clone();
+                        if let Err(e) = handle.run_on_main_thread(move || {
+                            if let Err(e) = popup::update(&app, payload) {
+                                eprintln!("chibipop: updating popup: {e}");
                             }
+                        }) {
+                            eprintln!("chibipop: scheduling popup update: {e}");
                         }
-                        let _ = handle.emit("popup://update", payload);
                     }
                     DaemonToClient::PopupHide => {
-                        let st = handle.state::<AppState>();
-                        if let Ok(mut inner) = st.inner.lock() {
-                            inner.popup_visible = false;
-                            inner.popup_show = None;
+                        let app = handle.clone();
+                        if let Err(e) = handle.run_on_main_thread(move || {
+                            if let Err(e) = popup::hide(&app) {
+                                eprintln!("chibipop: hiding popup: {e}");
+                            }
+                        }) {
+                            eprintln!("chibipop: scheduling popup hide: {e}");
                         }
-                        if let Ok(mut sync) = st.popup_sync.lock() {
-                            sync.pending = None;
-                            sync.generation = sync.generation.wrapping_add(1);
-                            sync.placed = false;
-                        }
-                        if let Some(win) = handle.get_webview_window("popup") {
-                            let _ = popup::hide_popup_hwnd(&win);
-                        }
-                        let _ = handle.emit("popup://hide", ());
                     }
                     DaemonToClient::PopupCssUpdated { css } => {
                         let _ = handle.emit("popup://css-updated", css);
@@ -388,16 +309,15 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                 let st = window.state::<AppState>();
                 if window.label() == "popup" {
                     api.prevent_close();
-                    if let Ok(mut inner) = st.inner.lock() {
-                        inner.popup_visible = false;
+                    if let Err(e) = popup::hide(window.app_handle()) {
+                        eprintln!("chibipop: closing popup: {e}");
                     }
-                    if let Ok(mut sync) = st.popup_sync.lock() {
-                        sync.pending = None;
-                        sync.generation = sync.generation.wrapping_add(1);
-                        sync.placed = false;
-                    }
-                    if let Some(win) = window.app_handle().get_webview_window("popup") {
-                        let _ = popup::hide_popup_hwnd(&win);
+                    if let Some(ipc) = &st.ipc {
+                        if let Err(e) = ipc.send(&ClientToDaemon::PopupAction {
+                            action: "dismiss".into(), payload: None, index: None,
+                        }) {
+                            eprintln!("chibipop: reporting popup close: {e:#}");
+                        }
                     }
                     return;
                 }
@@ -436,7 +356,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::save_popup_assets,
             commands::reset_popup_assets,
             commands::get_popup_initial_state,
-            commands::popup_ready,
             commands::popup_placed,
             commands::popup_action,
             commands::popup_hover_changed,

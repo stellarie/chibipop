@@ -1,53 +1,44 @@
 //! Win32 non-focus-stealing host helpers for the Tauri popup window.
 
-use super::ipc::{PhysRectDto, PopupShowPayload};
+use super::commands::{AppState, PopupPlacedRequest};
+use super::ipc::{ClientToDaemon, PhysRectDto, PopupShowPayload};
+use crate::settings_ipc::PopupUpdatePayload;
 use chibipop::geom::{place_popup, popup_height_outside, PhysRect};
-use tauri::WebviewWindow;
-use windows::Win32::Foundation::HWND;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const POPUP_ANCHOR_GAP: i32 = 40;
-const FALLBACK_POPUP_W: i32 = 420;
-const FALLBACK_POPUP_H: i32 = 260;
-
-/// Tracks pending popup show payload and placement state.
-#[derive(Default)]
-pub struct PopupSyncState {
-    pub pending: Option<PopupShowPayload>,
-    pub generation: u64,
-    pub placed: bool,
-}
-
-/// Computes a fallback popup size clamped to monitor limits.
-pub fn fallback_popup_size(payload: &PopupShowPayload) -> (i32, i32) {
-    let max_w = (payload.monitor.w * i32::from(payload.max_width_pct.clamp(10, 100)) / 100).max(1);
-    let max_h =
-        (payload.monitor.h * i32::from(payload.max_height_pct.clamp(10, 100)) / 100).max(1);
-    (FALLBACK_POPUP_W.min(max_w).max(1), FALLBACK_POPUP_H.min(max_h).max(1))
-}
 
 fn popup_hwnd(win: &WebviewWindow) -> Result<HWND, String> {
     let raw = win.hwnd().map_err(|e| format!("reading popup HWND: {e}"))?.0;
     Ok(HWND(raw))
 }
 
-/// Applies non-focus-stealing extended styles and capture affinity.
-pub fn configure_popup_hwnd(win: &WebviewWindow, exclude_from_capture: bool) -> Result<(), String> {
+/// Applies non-focus-stealing extended styles.
+pub fn configure_popup_hwnd(win: &WebviewWindow) -> Result<(), String> {
     let hwnd = popup_hwnd(win)?;
     // SAFETY: `hwnd` is a live Win32 window owned by Tauri on this process.
     unsafe {
+        SetLastError(ERROR_SUCCESS);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ex == 0 {
+            GetLastError().ok().map_err(|e| format!("reading popup styles: {e}"))?;
+        }
         let patched = ex
             | (WS_EX_NOACTIVATE.0 as isize)
             | (WS_EX_TOOLWINDOW.0 as isize)
             | (WS_EX_TOPMOST.0 as isize);
-        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, patched);
-        let _ = SetWindowPos(
+        SetLastError(ERROR_SUCCESS);
+        if SetWindowLongPtrW(hwnd, GWL_EXSTYLE, patched) == 0 {
+            GetLastError().ok().map_err(|e| format!("setting popup styles: {e}"))?;
+        }
+        SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
             0,
@@ -55,9 +46,8 @@ pub fn configure_popup_hwnd(win: &WebviewWindow, exclude_from_capture: bool) -> 
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        ).map_err(|e| format!("configuring popup window: {e}"))?;
     }
-    let _ = set_popup_capture_affinity(win, exclude_from_capture);
     Ok(())
 }
 
@@ -66,7 +56,7 @@ pub fn move_hidden_to_monitor(win: &WebviewWindow, monitor: PhysRectDto) -> Resu
     let hwnd = popup_hwnd(win)?;
     // SAFETY: `hwnd` is a live Win32 window; flags keep it hidden and inactive.
     unsafe {
-        let _ = SetWindowPos(
+        SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
             monitor.x,
@@ -74,7 +64,7 @@ pub fn move_hidden_to_monitor(win: &WebviewWindow, monitor: PhysRectDto) -> Resu
             0,
             0,
             SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW,
-        );
+        ).map_err(|e| format!("moving hidden popup: {e}"))?;
     }
     Ok(())
 }
@@ -120,7 +110,9 @@ pub fn hide_popup_hwnd(win: &WebviewWindow) -> Result<(), String> {
     let hwnd = popup_hwnd(win)?;
     // SAFETY: `hwnd` is a live Win32 window owned by Tauri.
     unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
+        SetWindowPos(hwnd, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW)
+            .map_err(|e| format!("hiding popup: {e}"))?;
     }
     Ok(())
 }
@@ -134,5 +126,84 @@ pub fn set_popup_capture_affinity(win: &WebviewWindow, exclude: bool) -> Result<
         SetWindowDisplayAffinity(hwnd, affinity)
             .map_err(|e| format!("SetWindowDisplayAffinity for popup: {e}"))?;
     }
+    Ok(())
+}
+
+fn window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    app.get_webview_window("popup").ok_or_else(|| "popup window unavailable".into())
+}
+
+pub fn show(app: &AppHandle, payload: PopupShowPayload) -> Result<(), String> {
+    let win = window(app)?;
+    let state = app.state::<AppState>();
+    let visible = {
+        let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
+        if inner.popup_show.as_ref().is_some_and(|show| show.placement_id == payload.placement_id) {
+            return Ok(());
+        }
+        inner.popup_show = Some(payload.clone());
+        inner.popup_visible
+    };
+    set_popup_capture_affinity(&win, payload.exclude_from_capture)?;
+    if !visible {
+        move_hidden_to_monitor(&win, payload.monitor)?;
+    }
+    win.emit_to("popup", "popup://show", payload).map_err(|e| e.to_string())
+}
+
+pub fn update(app: &AppHandle, payload: PopupUpdatePayload) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
+        let Some(show) = inner.popup_show.as_mut().filter(|s| s.placement_id == payload.placement_id)
+            else { return Ok(()) };
+        payload.apply(show);
+    }
+    app.emit_to("popup", "popup://update", payload).map_err(|e| e.to_string())
+}
+
+pub fn hide(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
+        inner.popup_visible = false;
+        inner.popup_show = None;
+    }
+    hide_popup_hwnd(&window(app)?)?;
+    app.emit_to("popup", "popup://hide", ()).map_err(|e| e.to_string())
+}
+
+pub fn failed(app: &AppHandle, id: u32, reason: String) {
+    eprintln!("chibipop: popup placement {id} failed: {reason}");
+    if let Err(e) = hide(app) {
+        eprintln!("chibipop: hiding failed placement {id}: {e}");
+    }
+    let state = app.state::<AppState>();
+    if let Some(ipc) = &state.ipc {
+        if let Err(e) = ipc.send(&ClientToDaemon::PopupPlaceFailed { placement_id: id, reason }) {
+            eprintln!("chibipop: reporting failed placement {id}: {e:#}");
+        }
+    }
+}
+
+pub fn place(app: &AppHandle, request: PopupPlacedRequest) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let geometry = {
+        let inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
+        inner.popup_show.as_ref().filter(|s| s.placement_id == request.placement_id)
+            .map(|s| (s.anchor, s.monitor, s.avoid_anchor))
+    };
+    let Some((anchor, monitor, avoid_anchor)) = geometry else { return Ok(()) };
+    let ipc = state.ipc.as_ref().ok_or("popup IPC unavailable")?;
+    if request.w <= 0 || request.view_h <= 0 || request.content_h < request.view_h {
+        return Err("invalid popup measurements".into());
+    }
+    let placed = place_and_show_popup(&window(app)?, anchor, monitor, avoid_anchor, request.w, request.view_h)?;
+    ipc.send(&ClientToDaemon::PopupPlaced {
+        placement_id: request.placement_id,
+        x: placed.x, y: placed.y, w: placed.w, h: placed.h,
+        content_h: request.content_h, view_h: placed.h,
+    }).map_err(|e| format!("acknowledging placement: {e:#}"))?;
+    state.inner.lock().map_err(|_| "popup state lock poisoned")?.popup_visible = true;
     Ok(())
 }

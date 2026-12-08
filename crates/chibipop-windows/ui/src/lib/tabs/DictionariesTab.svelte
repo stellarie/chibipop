@@ -151,13 +151,14 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Dictionary</th>
+        <th style="width:96px;">Type</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
     <tbody>
       {#if terms.length === 0}
         <tr>
-          <td colspan="3" style="color:var(--text-muted);text-align:center;padding:12px;">
+          <td colspan="4" style="color:var(--text-muted);text-align:center;padding:12px;">
             No definition dictionaries installed.
           </td>
         </tr>
@@ -175,6 +176,7 @@
               </label>
             </td>
             <td>{item.name}</td>
+            <td><span class="dict-kind-pill">Definitions</span></td>
             <td>
               <div style="display:flex;gap:4px;">
                 <button type="button" disabled={i === 0} onclick={() => moveItem(terms, i, -1, onTermsChange)}>↑</button>
@@ -216,13 +218,14 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Frequency list</th>
+        <th style="width:96px;">Type</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
     <tbody>
       {#if frequency.length === 0}
         <tr>
-          <td colspan="3" style="color:var(--text-muted);text-align:center;padding:10px;">
+          <td colspan="4" style="color:var(--text-muted);text-align:center;padding:10px;">
             No frequency lists installed.
           </td>
         </tr>
@@ -240,6 +243,7 @@
               </label>
             </td>
             <td>{item.name}</td>
+            <td><span class="dict-kind-pill">Frequency</span></td>
             <td>
               <div style="display:flex;gap:4px;">
                 <button type="button" disabled={i === 0} onclick={() => moveItem(frequency, i, -1, onFrequencyChange)}>↑</button>
@@ -267,13 +271,14 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Pitch accent dictionary</th>
+        <th style="width:96px;">Type</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
     <tbody>
       {#if pitch.length === 0}
         <tr>
-          <td colspan="3" style="color:var(--text-muted);text-align:center;padding:10px;">
+          <td colspan="4" style="color:var(--text-muted);text-align:center;padding:10px;">
             No pitch accent dictionaries installed.
           </td>
         </tr>
@@ -291,6 +296,7 @@
               </label>
             </td>
             <td>{item.name}</td>
+            <td><span class="dict-kind-pill">Pitch</span></td>
             <td>
               <div style="display:flex;gap:4px;">
                 <button type="button" disabled={i === 0} onclick={() => moveItem(pitch, i, -1, onPitchChange)}>↑</button>

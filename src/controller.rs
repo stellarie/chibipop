@@ -173,6 +173,8 @@ pub enum Event {
     LookupResult { id: RequestId, outcome: LookupOutcome },
     /// The platform bin placed the `ShowPopup` request.
     PopupPlaced { rect: PhysRect, content_h: i32, view_h: i32 },
+    /// The current placed surface changed size.
+    PopupResized { rect: PhysRect, content_h: i32, view_h: i32 },
     /// The platform bin could not place the `ShowPopup` request.
     PopupPlaceFailed,
     /// The result of one duplicate check. `None` means AnkiConnect refused
@@ -1227,6 +1229,13 @@ impl Controller {
                 self.popup_placed(rect, content_h, view_h)
             }
             Event::PopupPlaceFailed => self.place_failed(),
+            Event::PopupResized { rect, content_h, view_h } => {
+                if let Some(s) = self.surface.as_mut().filter(|s| s.placed.is_some()) {
+                    s.placed = Some(Placed { popup: rect, content_h, view_h });
+                    s.scroll = s.scroll.min((content_h - view_h).max(0));
+                }
+                Vec::new()
+            }
             Event::DupesChecked { generation, session, dupes } => self.dupes_checked(generation, &session, dupes),
             Event::AnalysisReady { generation, words } => self.analysis_ready(generation, words),
             Event::NoteAdded { id, expr, session, failed } => self.note_added(id, expr, &session, failed),
