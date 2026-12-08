@@ -6,7 +6,7 @@ English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
 `chibipop` for Windows and Linux (≧∀≦)
 
-**Windows**: `v0.10.00`
+**Windows**: `v0.10.01`
 **Linux**: `v0.9.14`
 </div>
 
