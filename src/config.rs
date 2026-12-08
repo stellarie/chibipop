@@ -15,6 +15,12 @@ pub use profiles::*;
 pub const MAX_WIDTH_RANGE: (u8, u8) = (10, 90);
 /// The allowed popup height as a percent of the monitor.
 pub const MAX_HEIGHT_RANGE: (u8, u8) = (10, 90);
+/// The allowed nested popup depth.
+pub const MAX_POPUP_DEPTH_RANGE: (usize, usize) = (0, 8);
+/// The default nested popup depth.
+pub fn default_max_popup_depth() -> usize {
+    3
+}
 /// The maximum summary length in characters.
 pub const SUMMARY_RANGE: (usize, usize) = (10, 200);
 /// The number of OCR captures for each hover.
@@ -243,15 +249,21 @@ pub struct PopupConfig {
     pub hide_on_cursor_exit: bool,
     /// Keeps popup on Hold release when hovered.
     pub keep_on_hold_release: bool,
+    /// Caps nested popup depth. Zero disables nesting.
+    #[serde(default = "default_max_popup_depth")]
+    pub max_popup_depth: usize,
+    /// Shows definitions beside collapsed rows.
+    #[serde(default)]
+    pub side_panel_definitions: bool,
 }
 
 impl Default for PopupConfig {
     fn default() -> Self {
         Self {
-            sub_popups: true,
+            sub_popups: false,
             theme: "dark".to_string(),
             exclude_from_capture: false,
-            max_width_percent: 25,
+            max_width_percent: 35,
             max_height_percent: 45,
             summary_chars: 40,
             font: Platform::current().default_font().to_string(),
@@ -269,6 +281,8 @@ impl Default for PopupConfig {
             show_inflections: true,
             hide_on_cursor_exit: true,
             keep_on_hold_release: false,
+            max_popup_depth: default_max_popup_depth(),
+            side_panel_definitions: false,
         }
     }
 }
@@ -993,6 +1007,13 @@ impl ResolvedConfig {
             self.popup.summary_chars,
             SUMMARY_RANGE.0,
             SUMMARY_RANGE.1,
+        );
+        self.popup.max_popup_depth = clamped(
+            report,
+            "max_popup_depth",
+            self.popup.max_popup_depth,
+            MAX_POPUP_DEPTH_RANGE.0,
+            MAX_POPUP_DEPTH_RANGE.1,
         );
         self.ocr.max_ocr_passes = clamped(
             report,

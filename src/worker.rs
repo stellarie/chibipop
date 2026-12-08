@@ -467,7 +467,7 @@ fn worker_main(
 ) {
     let startup_started = Instant::now();
     eprintln!("chibipop: worker startup=start");
-    let WorkerParts { capture, ocr, dict, reopen_dict, engine, mut serve } = match open() {
+    let WorkerParts { capture, ocr, mut dict, reopen_dict, engine, mut serve } = match open() {
         Ok(p) => p,
         Err(e) => {
             let elapsed_ms = startup_started.elapsed().as_secs_f64() * 1000.0;
@@ -487,7 +487,6 @@ fn worker_main(
         }
     };
 
-    let mut dict = dict;
     let mut source = TextSource::new(capture, ocr, settings.snapshot());
     source.set_show_lookup_log(settings.show_lookup_log);
     let mut state = LookupState {
@@ -560,10 +559,12 @@ fn worker_main(
                         .ok_or_else(|| anyhow::anyhow!("dictionary reopen is unavailable"))
                         .and_then(|reopen| {
                             reopen().and_then(|fresh| {
-                                let fresh = fresh.context("no dictionary installed")?;
                                 let identities = fresh
-                                    .dicts()
-                                    .context("reading dictionary identities")?;
+                                    .as_ref()
+                                    .map(|d| d.dicts())
+                                    .transpose()
+                                    .context("reading dictionary identities")?
+                                    .unwrap_or_default();
                                 Ok((fresh, identities))
                             })
                         })
@@ -571,7 +572,7 @@ fn worker_main(
                     match result {
                         Ok((fresh, identities)) => {
                             source.clear_lookup_cache();
-                            dict = Some(fresh);
+                            dict = fresh;
                             state.dicts = identities.clone();
                             state.profiles.clear();
                             let _ = reply.send(Ok(identities));

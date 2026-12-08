@@ -155,7 +155,7 @@ catcher consumes the dismissing click. Sentence search does not need word bounds
 Chibipop never falls back to the regular clipboard. Reads have a two-second
 deadline and a limit of 65,536 UTF-8 bytes.
 
-`popup.sub_popups` defaults to `true`. **Hover over popup text to open sub-popups**
+`popup.sub_popups` defaults to `false`. **Hover over popup text to open sub-popups**
 controls hover child popups in **Settings > Popup**. Turning it off does not affect
 lookup shortcuts over popup text. Hover links and clicked dictionary links use `nested_profile`.
 
@@ -163,8 +163,17 @@ Hold or Toggle activation over painted popup text performs one dictionary
 lookup without capture or OCR. The lookup uses the shortcut's assigned profile, not
 `nested_profile`. It works even when `popup.sub_popups` is off. Blank popup space
 and a missed popup lookup do not dismiss the chain. Parent popups remain visible.
-Nesting has no fixed depth cap, but resources remain finite. Returning to a parent
-retires descendants. Dismissing the root closes the chain.
+`popup.max_popup_depth` caps nesting depth (`0..=8`, default `3`). Setting `0`
+falls back to in-place drill-down with `Back`. Returning to a parent retires
+descendants. Dismissing the root closes the chain.
+
+`popup.side_panel` defaults to `false`. On Windows WebView2 popups, turning it off hides
+collapsed other matching entries instead of showing them below or beside the popup.
+`popup.side_panel_definitions` defaults to `false` for a compact side-panel list.
+`popup.max_width_percent` defaults to `35`. Saving or applying settings refreshes
+open popups live without closing them. **Keep popup open on Hold release while
+hovered** (`popup.keep_on_hold_release`) appears only when a Hold lookup Bind is
+configured.
 
 The child stays open when the cursor crosses parent text between the source word and the child.
 
@@ -236,9 +245,9 @@ The schema version is deliberately **not** bumped for it, since that would tell
 every existing user to do the full rebuild this release exists to abolish.
 
 `chibipop settings` opens a standalone window. On Windows, `chibipop run`
-opens live Settings even when the database is missing. The Worker starts
-without a dictionary handle. Apply builds the first database and reloads it
-in the running Worker.
+opens live Settings even when no database exists. The Worker starts without a
+dictionary handle (`dict: Option<Box<dyn Dictionary>>`). First Apply builds the
+database and reloads it live in the running Worker without a restart.
 
 ### When a full rebuild is still needed
 
@@ -300,8 +309,15 @@ The same embedded UI provides:
   (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
 - **Advanced Mode**: `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and
   System Diagnostics for CPU, RAM, GPU, and Processes), and bottom-pinned `Search`.
-- **Live Popup (`popup.html`)**: pre-warmed, non-focus-stealing WebView2 window with real CSS3,
-  Contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Shot`, `Back`, `×`),
+- **Live Popup (`popup.html`)**: pre-warmed, non-focus-stealing WebView2 windows
+  (`popup`, `popup-1`..`popup-8`) placed on Tauri's main window thread through
+  `(depth, placement_id)` acknowledgement (`Event::PopupPlaced` on initial show,
+  `Event::PopupResized` on later measurements, retired on dismissal, and expired after
+  ten seconds if missing), with real CSS3,
+  Contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Snip`, `Snip & Lookup`,
+  `Back`, `×`; one disabled `Checking...` button replaces `+ Add` and `Edit & Add` while
+  checking Anki duplicates, and `Snip & Lookup` snips a region, runs OCR, copies text to the
+  clipboard, and opens Sentence Search),
   and 3-tab (`CSS | HTML | JS`) Popup Studio with live preview, `? Hints` overlay, default HTML
   layout reference, custom HTML templates, and Available Tags + Custom Tags & Preview modal.
 - **Search & Anki Editor**: Dictionary Search, Sentence Search (plain clickable sentence, no
@@ -346,6 +362,10 @@ that file and reports an error when it is missing or invalid.
 `--config` deliberately has no fallback — it resolves **beside the executable**
 only. It is created when absent, so a fallback would write a first run's
 settings to whichever directory happened to launch it.
+
+On Windows, the daemon enforces a single instance with the `Local\chibipop-daemon`
+mutex. Launching a second instance activates the existing Settings window. The
+mutex drops cleanly on restart or exit.
 
 On Linux the config is discovered in a fixed order, **first match wins, never
 dual-read**: the `--config` flag → **portable mode** (a `chibipop.toml` beside

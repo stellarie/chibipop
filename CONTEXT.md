@@ -365,8 +365,9 @@ mode or the other mode, which the configuration file alone determines.
 _Avoid_: beside-exe fallback
 
 **Instance lock**:
-The per-display guard that permits only one daemon for each compositor session.
-_Avoid_: mutex, pidfile
+The guard that permits only one daemon per session: `Local\chibipop-daemon` on Windows
+(activating the existing Settings window on second launch) and a per-display lock on Linux.
+_Avoid_: pidfile
 
 **Lookup log**:
 The opt-in record of looked-up words that contains screen content. The software never

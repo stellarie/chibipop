@@ -120,6 +120,9 @@ pub struct PopupSelectionDto {
 /// Full payload for showing the Tauri popup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopupShowPayload {
+    #[serde(default)]
+    pub depth: usize,
+    #[serde(default)]
     pub placement_id: u32,
     pub presentation: PopupPresentationDto,
     pub anchor: PhysRectDto,
@@ -130,6 +133,8 @@ pub struct PopupShowPayload {
     pub scroll: i32,
     pub show_back: bool,
     pub side_panel: bool,
+    #[serde(default)]
+    pub side_panel_definitions: bool,
     pub layout_mode: String,
     pub opacity: f32,
     pub exclude_from_capture: bool,
@@ -145,6 +150,9 @@ pub struct PopupShowPayload {
 /// Incremental update payload for the Tauri popup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopupUpdatePayload {
+    #[serde(default)]
+    pub depth: usize,
+    #[serde(default)]
     pub placement_id: u32,
     pub scroll: i32,
     pub show_back: bool,
@@ -154,6 +162,7 @@ pub struct PopupUpdatePayload {
 }
 
 impl PopupUpdatePayload {
+    /// Applies this incremental update onto a stored show payload.
     pub fn apply(&self, show: &mut PopupShowPayload) {
         show.scroll = self.scroll;
         show.show_back = self.show_back;
@@ -178,6 +187,7 @@ pub struct PopupAssetsDto {
 /// Options for building a `PopupShowPayload`.
 #[derive(Debug, Clone, Copy)]
 pub struct PopupShowOptions {
+    pub depth: usize,
     pub anchor: PhysRect,
     pub monitor: PhysRect,
     pub avoid_anchor: bool,
@@ -198,6 +208,9 @@ pub enum ClientToDaemon {
     RestartApp,
     QuitApp,
     PopupPlaced {
+        #[serde(default)]
+        depth: usize,
+        #[serde(default)]
         placement_id: u32,
         x: i32,
         y: i32,
@@ -206,15 +219,29 @@ pub enum ClientToDaemon {
         content_h: i32,
         view_h: i32,
     },
-    PopupPlaceFailed { placement_id: u32, reason: String },
+    PopupPlaceFailed {
+        #[serde(default)]
+        depth: usize,
+        #[serde(default)]
+        placement_id: u32,
+        reason: String,
+    },
     PopupAction {
+        #[serde(default)]
+        depth: usize,
         action: String,
         #[serde(default)]
         payload: Option<String>,
         #[serde(default)]
         index: Option<usize>,
+        #[serde(default)]
+        local_x: Option<i32>,
+        #[serde(default)]
+        local_y: Option<i32>,
     },
     PopupHoverChanged {
+        #[serde(default)]
+        depth: usize,
         over_popup: bool,
         #[serde(default)]
         local_x: Option<i32>,
@@ -224,9 +251,13 @@ pub enum ClientToDaemon {
         query: Option<String>,
     },
     PopupScrolled {
+        #[serde(default)]
+        depth: usize,
         scroll: i32,
     },
     PopupSelectionToggled {
+        #[serde(default)]
+        depth: usize,
         card_index: usize,
         entry_index: usize,
     },
@@ -266,12 +297,19 @@ pub enum DaemonToClient {
         sentence: Option<String>,
     },
     PopupShow {
+        #[serde(default)]
+        depth: usize,
         payload: Box<PopupShowPayload>,
     },
     PopupUpdate {
+        #[serde(default)]
+        depth: usize,
         payload: PopupUpdatePayload,
     },
     PopupHide,
+    PopupHideFrom {
+        min_depth: usize,
+    },
     PopupCssUpdated {
         css: String,
     },
@@ -533,6 +571,7 @@ pub fn build_popup_show_payload(
         chibipop::config::LayoutMode::Roomy => "roomy",
     };
     PopupShowPayload {
+        depth: opts.depth,
         placement_id: 0,
         presentation: build_popup_presentation_dto(presentation, selections, render),
         anchor: opts.anchor.into(),
@@ -543,6 +582,7 @@ pub fn build_popup_show_payload(
         scroll: opts.scroll,
         show_back: opts.show_back,
         side_panel: cfg.popup.side_panel,
+        side_panel_definitions: cfg.popup.side_panel_definitions,
         layout_mode: layout_mode.to_string(),
         opacity: theme.opacity,
         exclude_from_capture: cfg.popup.exclude_from_capture,
@@ -558,7 +598,7 @@ pub fn build_popup_show_payload(
 
 /// Builds a `PopupUpdatePayload` from daemon state.
 pub fn build_popup_update_payload(
-    placement_id: u32,
+    depth: usize,
     presentation: &Presentation,
     anki: &AnkiPopupState,
     selections: Option<&Selections>,
@@ -568,7 +608,8 @@ pub fn build_popup_update_payload(
 ) -> PopupUpdatePayload {
     let expr = top_expr(presentation);
     PopupUpdatePayload {
-        placement_id,
+        depth,
+        placement_id: 0,
         scroll,
         show_back,
         anki_enabled: anki.enabled,
@@ -657,10 +698,14 @@ impl SettingsIpcServer {
         self.try_send(msg).unwrap_or(false)
     }
 
+    /// Sends one JSON-line message, reporting write errors.
     pub fn try_send(&self, msg: &DaemonToClient) -> Result<bool> {
         let mut line = serde_json::to_vec(msg).context("encoding settings IPC")?;
         line.push(b'\n');
-        let guard = self.active.lock().map_err(|_| anyhow::anyhow!("settings IPC lock poisoned"))?;
+        let guard = self
+            .active
+            .lock()
+            .map_err(|_| anyhow::anyhow!("settings IPC lock poisoned"))?;
         let Some(pipe) = guard.as_ref() else {
             return Ok(false);
         };

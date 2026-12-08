@@ -161,13 +161,13 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Diagnostics omit selection text. The normal opt-in lookup log can record the resolved headword.
 
 - Hovering painted Japanese text opens a child popup through dictionary lookup, without capture or OCR.
-- `popup.sub_popups` enables hover child popups and defaults to `true`. It does not control lookup shortcuts.
+- `popup.sub_popups` enables hover child popups and defaults to `false`. It does not control lookup shortcuts.
 - Query assembly skips the invisible ruby word joiner and preserves visible word boundaries.
 - Lookup Bind activation over painted popup text uses popup hit testing and direct dictionary lookup. It does not capture or OCR.
 - A Hold or Toggle activation over popup text performs one dictionary lookup. It uses the Bind's assigned Profile, not `nested_profile`.
 - Blank popup space and a missed popup lookup do not dismiss the chain. The root Bind keeps ownership.
 - Parent popups remain visible. The Controller retains each parent's scroll, selections, and click history.
-- Popup nesting has no fixed depth cap, but resources remain finite.
+- `popup.max_popup_depth` caps nested popup depth (default `3`, range `0..=8`). Setting `0` falls back to in-place drill-down with `Back`.
 - Parent hover preserves a child while the cursor crosses its source-word-to-popup sticky region.
 - Returning to a parent retires its descendants. Root dismissal hides the complete popup chain.
 - Popup-entry events control parent navigation. Screen cursor samples do not retire descendants.
@@ -181,20 +181,34 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Both platform bins adapt to any measurer-contract change in the same commit.
 - `TextMeasure` has exactly three methods: `measure`, `caret_boxes`, and `hit_offset`.
   `hit_offset` maps a run-relative point to a UTF-16 caret offset.
-- Windows renders the live popup in a pre-warmed, non-focus-stealing WebView2 window
-  (`popup.html`) with real CSS3, custom HTML/JS templates, and a Contextual Action Bar
-  (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Shot`, `Back`, `×`). DirectWrite `TextMeasure`
-  and geometry goldens remain in `crates/chibipop-windows/src/ui/render/`.
+- Windows renders live popups in a pre-warmed, non-focus-stealing WebView2 pool
+  (`popup`, `popup-1`..`popup-8`, loading `popup.html`) with real CSS3, custom HTML/JS
+  templates, and a Contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`,
+  `Snip`, `Snip & Lookup`, `Back`, `×`). While `anki_status == "checking"`, one disabled
+  `Checking...` button replaces both `+ Add` and `Edit & Add`. `Snip` captures a mining
+  screenshot; `Snip & Lookup` snips a region, runs OCR, copies text to the clipboard, and
+  opens Sentence Search. Child popups open right and below the hovered or clicked word
+  (`place_child_popup`). Hover auto-lookup skips headwords and kanji buttons, and
+  single-kanji self-links are disabled. `popup.side_panel` defaults to `false` and hides
+  collapsed other matching entries on Windows WebView2 popups; `popup.side_panel_definitions`
+  defaults to `false` for a compact side-panel list, and `popup.max_width_percent` defaults
+  to `35`.
+  Apply/Save refreshes open popups live via `Controller::refresh_visible_popup_sessions`
+  and re-emits `PopupShow` for all visible depths. DirectWrite `TextMeasure` and geometry
+  goldens remain in `crates/chibipop-windows/src/ui/render/`.
 - `PopupScene` is the measured popup in one uniform, unit-agnostic pixel space. Core
   never receives a scale factor.
 - The platform bin measures and places the popup. The bin hit-tests painted popup text
   before normal screen shortcut handling.
 - The Controller learns the result as `Event::PopupPlaced { rect }`.
-- On Windows the host checks the placement ID on its window thread before showing the popup.
-  The daemon accepts one initial acknowledgement per show. Later measurements update its geometry.
-  Dismissal retires the ID. A missing acknowledgement expires after ten seconds.
-- A Windows Worker can start before its first dictionary exists. First Apply opens the
-  built database through the same Worker reload path as a later dictionary change.
+- On Windows, the host checks `(depth, placement_id)` on Tauri's main window thread before
+  showing each popup window (`popup`, `popup-1`..`popup-8`). The daemon accepts one initial
+  acknowledgement (`Event::PopupPlaced`) per show. Later measurements emit
+  `Event::PopupResized`. Dismissal retires the ID. A missing initial acknowledgement expires
+  after ten seconds.
+- A Windows Worker can start before its first dictionary exists
+  (`dict: Option<Box<dyn Dictionary>>`). First Apply opens the built database live through the
+  existing Worker reload path without a restart.
 - Comments in `crates/chibipop-linux/src/popup/surface.rs` and `popup/text.rs` describe
   the Wayland surface protocol rules.
 - A click catcher exists in every mode but Live, for selected-text popups, and with `popup.hide_on_cursor_exit = false`
@@ -428,7 +442,7 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Imports enable detected Dictionary roles in the edited profile. Other explicit profile lists receive the Dictionary as disabled.
 - Deletion rejects profiles that the default, a Bind, nested routing, or a Derived parent still references.
 - `ProfileCatalog` retains the saved catalog. A `ProfileSession` retains one resolved profile and uses it until its surface closes.
-- Existing popup chains and Search windows keep their Profile session. New sessions use later saved settings.
+- Apply/Save refreshes visible popup sessions live (`Controller::refresh_visible_popup_sessions`) and re-emits `PopupShow` for open depths. Search windows keep their Profile session until close.
 - Nested routing selects the Profile for hover links and clicked dictionary links. It is separate from inheritance.
 - Explicit lookup shortcuts use the Bind's assigned Profile. Back restores profile, content, scroll, and selections. Same-headword suppression includes Profile ID.
 - Lookup Binds support Hold and Toggle. Other Bind actions activate once.
@@ -535,6 +549,7 @@ Comments in `crates/chibipop-windows/tests/geometry_goldens.rs` and
 |`CREATE_NO_WINDOW`, show/hide console|No analogue: stderr plus a truncated logfile|
 |Opt-in lookup log|The same gate, `debug.show_lookup_log`|
 
+- Windows enforces a single daemon instance with the `Local\chibipop-daemon` mutex. A second launch activates the existing Settings window, and the mutex drops cleanly on restart or exit.
 - Tray failure is never fatal on Linux. The app can operate completely without a tray.
 - The instance lock and the control socket must use the same key.
 - Library archives and the built database live under `$XDG_DATA_HOME`, not under cache.

@@ -28,6 +28,11 @@
     }
   }
 
+  const popupDepth = Math.max(
+    0,
+    Math.trunc(Number(new URLSearchParams(window.location.search).get('depth') ?? '0') || 0),
+  );
+
   let show = $state<PopupShowPayload | null>(null);
   let visible = $state(false);
   let customCss = $state('');
@@ -61,9 +66,11 @@
       .replace(/'/g, '&#39;');
   }
 
-  function ankiButtonInfo(status: string): { label: string; disabled: boolean; cls: string } {
+  function ankiButtonInfo(status: string): { label: string; disabled: boolean; cls: string; checking?: boolean } {
     const s = status.trim().toLowerCase();
     switch (s) {
+      case 'checking':
+        return { label: 'Checking...', disabled: true, cls: 'anki-busy', checking: true };
       case 'ready':
       case 'idle':
       case '':
@@ -140,12 +147,18 @@
       );
     }
     if (payload.anki_enabled) {
-      btns.push(
-        `<button type="button" class="action-btn ${anki.cls}" data-chibipop-action="anki_add"${anki.disabled ? ' disabled' : ''}>${escapeHtml(anki.label)}</button>`,
-      );
-      btns.push(
-        `<button type="button" class="action-btn" data-chibipop-action="anki_edit_add"${anki.disabled ? ' disabled' : ''} title="Edit & Add">Edit &amp; Add</button>`,
-      );
+      if (anki.checking) {
+        btns.push(
+          `<button type="button" class="action-btn anki-busy" title="Checking Anki for duplicates" disabled>Checking...</button>`,
+        );
+      } else {
+        btns.push(
+          `<button type="button" class="action-btn ${anki.cls}" data-chibipop-action="anki_add"${anki.disabled ? ' disabled' : ''}>${escapeHtml(anki.label)}</button>`,
+        );
+        btns.push(
+          `<button type="button" class="action-btn" data-chibipop-action="anki_edit_add"${anki.disabled ? ' disabled' : ''} title="Edit & Add">Edit &amp; Add</button>`,
+        );
+      }
     }
     if (payload.actions_enabled) {
       btns.push(
@@ -155,7 +168,10 @@
         `<button type="button" class="action-btn" data-chibipop-action="sentence_search" title="Sentence search">Sentence</button>`,
       );
       btns.push(
-        `<button type="button" class="action-btn" data-chibipop-action="pick_screenshot" title="Pick screenshot">Shot</button>`,
+        `<button type="button" class="action-btn" data-chibipop-action="pick_screenshot" title="Capture mining screenshot (save image / attach to Anki)">Snip</button>`,
+      );
+      btns.push(
+        `<button type="button" class="action-btn" data-chibipop-action="snip_lookup" title="Snip a screen region, run OCR, copy text, and open Sentence Search">Snip &amp; Lookup</button>`,
       );
     }
     btns.push(
@@ -231,7 +247,7 @@
     const sentence = payload.presentation.sentence ?? '';
     const pitchHtml = top ? renderPitchHtml(top) : '';
     const defsHtml = top ? renderDefinitionsHtml(top) : '';
-    const collapsedHtml = renderCollapsedHtml(payload.presentation.collapsed);
+    const collapsedHtml = renderCollapsedHtml(payload.side_panel ? payload.presentation.collapsed : []);
     const actionBarHtml = renderActionBarHtml(payload);
 
     return expandCustomTags(template)
@@ -265,9 +281,9 @@
     if (Math.abs(scrollBodyEl.scrollTop - target) <= 1) return;
     applyingRemoteScroll = true;
     scrollBodyEl.scrollTop = target;
-    requestAnimationFrame(() => {
+    setTimeout(() => {
       applyingRemoteScroll = false;
-    });
+    }, 0);
   }
 
   async function measureAndPlace(applyAssets = false) {
@@ -278,21 +294,28 @@
       runUserJs();
       syncRemoteScroll(show.scroll);
     }
+    if (token !== measureToken || !visible || !show || !popupRootEl) return;
 
+    // Force synchronous layout so hidden WebView2 never waits on rAF.
+    void popupRootEl.offsetHeight;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const rect = popupRootEl.getBoundingClientRect();
-    const w = Math.max(1, Math.ceil(rect.width * dpr));
-    const view_h = Math.max(1, Math.ceil(rect.height * dpr));
-    let content_h = view_h;
-    if (scrollBodyEl) {
-      const extra = Math.max(0, scrollBodyEl.scrollHeight - scrollBodyEl.clientHeight);
-      content_h = Math.max(view_h, Math.ceil((rect.height + extra) * dpr));
-    }
+    const w = Math.ceil(rect.width * dpr);
+    const view_h = Math.ceil(rect.height * dpr);
+    const content_h = Math.max(view_h, Math.ceil((scrollBodyEl?.scrollHeight ?? rect.height) * dpr));
     const id = show.placement_id;
-    if (measured?.id === id && measured.w === w && measured.view_h === view_h && measured.content_h === content_h) return;
+    if (
+      measured?.id === id &&
+      measured.w === w &&
+      measured.view_h === view_h &&
+      measured.content_h === content_h
+    ) {
+      return;
+    }
     measured = { id, w, view_h, content_h };
     try {
       await popupPlaced({
+        depth: popupDepth,
         placement_id: id,
         w,
         view_h,
@@ -310,11 +333,15 @@
     const phys = Math.round(scrollBodyEl.scrollTop * dpr);
     if (scrollTimer) clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
-      popupScrolled(phys).catch(() => {});
+      popupScrolled(phys, popupDepth).catch(() => {});
     }, 16);
   }
 
   function extractQueryAtPoint(x: number, y: number): string | null {
+    const elAtPoint = document.elementFromPoint(x, y);
+    if (elAtPoint?.closest('.kanji-btn, .headword, .popup-action-bar, button')) {
+      return null;
+    }
     const doc = document as Document & {
       caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
       caretRangeFromPoint?: (x: number, y: number) => Range | null;
@@ -335,6 +362,9 @@
       }
     }
     if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+    if (node.parentElement?.closest('.kanji-btn, .headword, .popup-action-bar, button')) {
+      return null;
+    }
     const text = node.textContent ?? '';
     const slice = text.slice(offset, offset + 24).trim();
     if (!slice) return null;
@@ -349,9 +379,13 @@
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const query = extractQueryAtPoint(e.clientX, e.clientY);
     lastHoverQuery = query;
-    popupHoverChanged(true, Math.round(e.clientX * dpr), Math.round(e.clientY * dpr), query).catch(
-      () => {},
-    );
+    popupHoverChanged(
+      true,
+      Math.round(e.clientX * dpr),
+      Math.round(e.clientY * dpr),
+      query,
+      popupDepth,
+    ).catch(() => {});
   }
 
   function handlePointerMove(e: PointerEvent) {
@@ -360,20 +394,27 @@
     if (query === lastHoverQuery) return;
     lastHoverQuery = query;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
-    popupHoverChanged(true, Math.round(e.clientX * dpr), Math.round(e.clientY * dpr), query).catch(
-      () => {},
-    );
+    popupHoverChanged(
+      true,
+      Math.round(e.clientX * dpr),
+      Math.round(e.clientY * dpr),
+      query,
+      popupDepth,
+    ).catch(() => {});
   }
 
   function handlePointerLeave() {
     hoverOver = false;
     lastHoverQuery = null;
-    popupHoverChanged(false, null, null, null).catch(() => {});
+    popupHoverChanged(false, null, null, null, popupDepth).catch(() => {});
   }
 
   function handleRootClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
     if (!target) return;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const localX = Math.round(e.clientX * dpr);
+    const localY = Math.round(e.clientY * dpr);
 
     const actionEl = target.closest<HTMLElement>('[data-chibipop-action]');
     if (actionEl) {
@@ -383,7 +424,20 @@
       const idxRaw = actionEl.dataset.chibipopIndex;
       const index = idxRaw !== undefined && idxRaw !== '' ? Number(idxRaw) : null;
       if (action) {
-        popupAction(action, payload, Number.isFinite(index) ? index : null).catch(() => {});
+        if (action === 'drill_down') {
+          popupAction(
+            action,
+            payload,
+            Number.isFinite(index) ? index : null,
+            popupDepth,
+            localX,
+            localY,
+          ).catch(() => {});
+        } else {
+          popupAction(action, payload, Number.isFinite(index) ? index : null, popupDepth).catch(
+            () => {},
+          );
+        }
       }
       return;
     }
@@ -394,9 +448,11 @@
       const href = link.getAttribute('href') ?? '';
       if (href.startsWith('?query=')) {
         const query = decodeURIComponent(href.slice('?query='.length));
-        if (query) popupAction('drill_down', query).catch(() => {});
+        if (query) {
+          popupAction('drill_down', query, null, popupDepth, localX, localY).catch(() => {});
+        }
       } else if (/^https?:\/\//i.test(href)) {
-        popupAction('open_url', href).catch(() => {});
+        popupAction('open_url', href, null, popupDepth).catch(() => {});
       }
     }
   }
@@ -412,19 +468,28 @@
   onMount(() => {
     window.chibipop = {
       getState: () => show,
-      action: (action, payload, index) => popupAction(action, payload, index),
-      addNote: () => popupAction('anki_add'),
-      editAndAdd: () => popupAction('anki_edit_add'),
-      copyTerm: () => popupAction('copy_term'),
-      sentenceSearch: () => popupAction('sentence_search'),
-      pickScreenshot: () => popupAction('pick_screenshot'),
-      back: () => popupAction('back'),
-      dismiss: () => popupAction('dismiss'),
-      toggleSelection: (cardIndex, entryIndex) => popupSelectionToggled(cardIndex, entryIndex),
+      action: (action, payload, index) => popupAction(action, payload, index, popupDepth),
+      addNote: () => popupAction('anki_add', null, null, popupDepth),
+      editAndAdd: () => popupAction('anki_edit_add', null, null, popupDepth),
+      copyTerm: () => popupAction('copy_term', null, null, popupDepth),
+      sentenceSearch: () => popupAction('sentence_search', null, null, popupDepth),
+      pickScreenshot: () => popupAction('pick_screenshot', null, null, popupDepth),
+      snipLookup: () => popupAction('snip_lookup', null, null, popupDepth),
+      back: () => popupAction('back', null, null, popupDepth),
+      dismiss: () => popupAction('dismiss', null, null, popupDepth),
+      toggleSelection: (cardIndex, entryIndex) =>
+        popupSelectionToggled(cardIndex, entryIndex, popupDepth),
     };
 
     const unlisteners: (() => void)[] = [];
-    const ro = new ResizeObserver(() => void measureAndPlace());
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (visible && show) {
+              void measureAndPlace();
+            }
+          })
+        : null;
     let disposed = false;
     let cssRevision = 0;
     let assetsRevision = 0;
@@ -433,7 +498,7 @@
     function display(payload: PopupShowPayload | null) {
       ++measureToken;
       measured = null;
-      ro.disconnect();
+      ro?.disconnect();
       if (scrollTimer) clearTimeout(scrollTimer);
       applyingRemoteScroll = false;
       hoverOver = false;
@@ -444,7 +509,9 @@
       if (payload) {
         void measureAndPlace(true);
         void tick().then(() => {
-          if (!disposed && show?.placement_id === payload.placement_id && popupRootEl) ro.observe(popupRootEl);
+          if (!disposed && show?.placement_id === payload.placement_id && popupRootEl) {
+            ro?.observe(popupRootEl);
+          }
         });
       }
     }
@@ -457,60 +524,118 @@
 
     async function initialize() {
       await Promise.all([
-        register(onPopupShow(payload => { if (!disposed) display(payload); })),
-        register(onPopupHide(() => { if (!disposed) display(null); })),
-        register(onPopupUpdate(upd => {
-          if (disposed) return;
-          lastUpdate = upd;
-          if (show?.placement_id === upd.placement_id) {
-            show = { ...show, ...upd };
+        register(
+          onPopupShow((payload) => {
+            if (disposed || (payload.depth ?? 0) !== popupDepth) return;
+            display(payload);
+          }),
+        ),
+        register(
+          onPopupHide((payload) => {
+            if (disposed) return;
+            if (payload?.depth != null && payload.depth !== popupDepth) return;
+            if (payload?.min_depth != null && popupDepth < payload.min_depth) return;
+            display(null);
+          }),
+        ),
+        register(
+          onPopupUpdate((upd) => {
+            if (disposed || (upd.depth ?? 0) !== popupDepth) return;
+            lastUpdate = upd;
+            if (!show) return;
+            if (upd.placement_id !== 0 && upd.placement_id !== show.placement_id) return;
+            show = {
+              ...show,
+              scroll: upd.scroll,
+              show_back: upd.show_back,
+              anki_enabled: upd.anki_enabled,
+              anki_status: upd.anki_status,
+              selection: upd.selection,
+            };
             syncRemoteScroll(upd.scroll);
-          }
-        })),
-        register(onPopupCssUpdated(css => {
-          if (disposed) return;
-          ++cssRevision;
-          customCss = css;
-          injectUserCss(css, show);
-          void measureAndPlace();
-        })),
-        register(onPopupAssetsUpdated(assets => {
-          if (disposed) return;
-          ++cssRevision;
-          ++assetsRevision;
-          customCss = assets.css;
-          customHtml = assets.html;
-          customJs = assets.js;
-          injectUserCss(customCss, show);
-          void measureAndPlace(true);
-        })),
+          }),
+        ),
+        register(
+          onPopupCssUpdated((css) => {
+            if (disposed) return;
+            ++cssRevision;
+            customCss = css;
+            injectUserCss(css, show);
+            if (visible && show) void measureAndPlace();
+          }),
+        ),
+        register(
+          onPopupAssetsUpdated((assets) => {
+            if (disposed) return;
+            ++cssRevision;
+            ++assetsRevision;
+            customCss = assets.css;
+            customHtml = assets.html;
+            customJs = assets.js;
+            injectUserCss(customCss, show);
+            if (visible && show) void measureAndPlace(true);
+          }),
+        ),
       ]);
       if (disposed) return;
-      const revision = measureToken, css = cssRevision, assets = assetsRevision;
+      const revision = measureToken;
+      const css = cssRevision;
+      const assets = assetsRevision;
       lastUpdate = null;
-      const init = await getPopupInitialState();
+      const init = await getPopupInitialState(popupDepth);
       if (disposed) return;
-      if (css === cssRevision) customCss = init.assets.css;
-      if (assets === assetsRevision) {
-        customHtml = init.assets.html;
-        customJs = init.assets.js;
-      }
       if (revision === measureToken) {
+        if (css === cssRevision) customCss = init.assets.css;
+        if (assets === assetsRevision) {
+          customHtml = init.assets.html;
+          customJs = init.assets.js;
+        }
         const update = lastUpdate as PopupUpdatePayload | null;
-        display(init.show && update?.placement_id === init.show.placement_id ? { ...init.show, ...update } : init.show);
+        const initialShow = init.show && (init.show.depth ?? 0) === popupDepth ? init.show : null;
+        const matchingUpdate =
+          initialShow &&
+          update &&
+          (update.placement_id === 0 || update.placement_id === initialShow.placement_id)
+            ? update
+            : null;
+        display(
+          initialShow && matchingUpdate
+            ? {
+                ...initialShow,
+                scroll: matchingUpdate.scroll,
+                show_back: matchingUpdate.show_back,
+                anki_enabled: matchingUpdate.anki_enabled,
+                anki_status: matchingUpdate.anki_status,
+                selection: matchingUpdate.selection,
+              }
+            : initialShow,
+        );
       } else {
-        injectUserCss(customCss, show);
-        void measureAndPlace(true);
+        const hasInitAssets = Boolean(init.assets.css || init.assets.html || init.assets.js);
+        if (assetsRevision === 0 && hasInitAssets) {
+          if (css === cssRevision) customCss = init.assets.css;
+          customHtml = init.assets.html;
+          customJs = init.assets.js;
+          injectUserCss(customCss, show);
+          if (visible && show) {
+            void measureAndPlace(false).then(() => {
+              if (!disposed && visible && show && init.assets.js.trim().length > 0) {
+                runUserJs();
+              }
+            });
+          }
+        }
       }
     }
-    void initialize().catch(err => {
+
+    void initialize().catch((err) => {
       console.error('[chibipop popup initialization]', err);
     });
 
     return () => {
       disposed = true;
       ++measureToken;
-      ro.disconnect();
+      ro?.disconnect();
       if (scrollTimer) clearTimeout(scrollTimer);
       for (const fn of unlisteners) fn();
     };
@@ -524,6 +649,7 @@
   let ankiBtn = $derived(ankiButtonInfo(show?.anki_status ?? ''));
   let metaItems = $derived(topCard ? [...topCard.pos, ...topCard.inflections] : []);
   let headwordChars = $derived(topCard ? [...topCard.expression] : []);
+  let canDrillKanji = $derived(headwordChars.length > 1);
   let isCompact = $derived((show?.layout_mode ?? 'roomy') === 'compact');
   let isLightTheme = $derived(LIGHT_THEMES.has(show?.theme_name ?? ''));
 </script>
@@ -537,6 +663,7 @@
     class:compact={isCompact}
     class:light-theme={isLightTheme}
     class:has-side-panel={show.side_panel && collapsedCards.length > 0}
+    class:side-panel-compact={show.side_panel && !show.side_panel_definitions}
     data-theme={show.theme_name}
     style={buildRootStyle(show)}
     onpointerenter={handlePointerEnter}
@@ -557,36 +684,47 @@
                 type="button"
                 class="action-btn action-back"
                 title="Back"
-                onclick={() => popupAction('back')}
+                onclick={() => popupAction('back', null, null, popupDepth)}
               >
                 ←
               </button>
             {/if}
             {#if show.anki_enabled}
-              <button
-                type="button"
-                class={`action-btn ${ankiBtn.cls}`}
-                disabled={ankiBtn.disabled}
-                onclick={() => popupAction('anki_add')}
-              >
-                {ankiBtn.label}
-              </button>
-              <button
-                type="button"
-                class="action-btn"
-                title="Edit & Add"
-                disabled={ankiBtn.disabled}
-                onclick={() => popupAction('anki_edit_add')}
-              >
-                Edit &amp; Add
-              </button>
+              {#if ankiBtn.checking}
+                <button
+                  type="button"
+                  class="action-btn anki-busy"
+                  title="Checking Anki for duplicates"
+                  disabled
+                >
+                  Checking...
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class={`action-btn ${ankiBtn.cls}`}
+                  disabled={ankiBtn.disabled}
+                  onclick={() => popupAction('anki_add', null, null, popupDepth)}
+                >
+                  {ankiBtn.label}
+                </button>
+                <button
+                  type="button"
+                  class="action-btn"
+                  title="Edit & Add"
+                  disabled={ankiBtn.disabled}
+                  onclick={() => popupAction('anki_edit_add', null, null, popupDepth)}
+                >
+                  Edit &amp; Add
+                </button>
+              {/if}
             {/if}
             {#if show.actions_enabled}
               <button
                 type="button"
                 class="action-btn"
                 title="Copy term"
-                onclick={() => popupAction('copy_term')}
+                onclick={() => popupAction('copy_term', null, null, popupDepth)}
               >
                 Copy
               </button>
@@ -594,17 +732,25 @@
                 type="button"
                 class="action-btn"
                 title="Sentence search"
-                onclick={() => popupAction('sentence_search')}
+                onclick={() => popupAction('sentence_search', null, null, popupDepth)}
               >
                 Sentence
               </button>
               <button
                 type="button"
                 class="action-btn"
-                title="Pick screenshot"
-                onclick={() => popupAction('pick_screenshot')}
+                title="Capture mining screenshot (save image / attach to Anki)"
+                onclick={() => popupAction('pick_screenshot', null, null, popupDepth)}
               >
-                Shot
+                Snip
+              </button>
+              <button
+                type="button"
+                class="action-btn"
+                title="Snip a screen region, run OCR, copy text, and open Sentence Search"
+                onclick={() => popupAction('snip_lookup', null, null, popupDepth)}
+              >
+                Snip &amp; Lookup
               </button>
             {/if}
             <button
@@ -612,7 +758,7 @@
               class="action-btn action-dismiss"
               title="Dismiss"
               aria-label="Dismiss"
-              onclick={() => popupAction('dismiss')}
+              onclick={() => popupAction('dismiss', null, null, popupDepth)}
             >
               ×
             </button>
@@ -623,11 +769,21 @@
               <header class="popup-header-row">
                 <div class="headword">
                   {#each headwordChars as ch, i (i)}
-                    {#if isKanji(ch)}
+                    {#if canDrillKanji && isKanji(ch)}
                       <button
                         type="button"
                         class="kanji-btn"
-                        onclick={() => popupAction('drill_down', ch)}
+                        onclick={(e) => {
+                          const dpr = Math.max(1, window.devicePixelRatio || 1);
+                          popupAction(
+                            'drill_down',
+                            ch,
+                            null,
+                            popupDepth,
+                            Math.round(e.clientX * dpr),
+                            Math.round(e.clientY * dpr),
+                          ).catch(() => {});
+                        }}
                       >
                         {ch}
                       </button>
@@ -676,7 +832,7 @@
                           class:checked={check === 'checked'}
                           class:partial={check === 'partial'}
                           aria-label="Toggle entry selection"
-                          onclick={() => popupSelectionToggled(0, entry.entry_index)}
+                          onclick={() => popupSelectionToggled(0, entry.entry_index, popupDepth)}
                         >
                           {#if check === 'checked'}✓{:else if check === 'partial'}–{/if}
                         </button>
@@ -699,26 +855,6 @@
                 </section>
               {/each}
             {/if}
-
-            {#if !show.side_panel && collapsedCards.length > 0}
-              <div class="separator"></div>
-              <div class="collapsed-list">
-                {#each collapsedCards as c (c.card_index)}
-                  <button
-                    type="button"
-                    class="collapsed collapsed-row"
-                    onclick={() => popupAction('expand_card', null, c.card_index)}
-                  >
-                    <span class="collapsed-head">
-                      {c.written ?? c.reading ?? ''}{#if c.written && c.reading && c.reading !== c.written}【{c.reading}】{/if}
-                    </span>
-                    {#if c.summary}
-                      <span class="collapsed-summary"> — {c.summary}</span>
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-            {/if}
           </div>
         </div>
 
@@ -728,12 +864,12 @@
               <button
                 type="button"
                 class="collapsed collapsed-row"
-                onclick={() => popupAction('expand_card', null, c.card_index)}
+                onclick={() => popupAction('expand_card', null, c.card_index, popupDepth)}
               >
                 <div class="collapsed-head">
                   {c.written ?? c.reading ?? ''}{#if c.written && c.reading && c.reading !== c.written}【{c.reading}】{/if}
                 </div>
-                {#if c.summary}
+                {#if show.side_panel_definitions && c.summary}
                   <div class="collapsed-summary">{c.summary}</div>
                 {/if}
               </button>
@@ -1024,12 +1160,6 @@
     cursor: pointer;
   }
 
-  :global(:where(.popup .collapsed-list)) {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
   :global(:where(.popup .collapsed)) {
     color: var(--popup-collapsed, rgb(150, 152, 160));
     font-size: var(--popup-collapsed-size, 13px);
@@ -1055,7 +1185,8 @@
   }
 
   :global(:where(.popup .popup-side-panel)) {
-    width: 170px;
+    width: 155px;
+    max-width: 38%;
     flex-shrink: 0;
     border-left: 1px solid var(--popup-separator, rgb(50, 50, 56));
     padding-left: 8px;
@@ -1063,6 +1194,11 @@
     flex-direction: column;
     gap: 4px;
     overflow-y: auto;
+  }
+
+  :global(:where(.popup.side-panel-compact .popup-side-panel)) {
+    width: 120px;
+    max-width: 32%;
   }
 
   :global(:where(.popup .popup-side-panel .collapsed-row)) {

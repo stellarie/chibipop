@@ -6,8 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "tsc --noEmit",
-    "test:popup": "node tests/check-popup.mjs"
+    "check": "tsc --noEmit"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

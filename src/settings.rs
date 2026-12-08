@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 /// This module re-exports these names for config.rs.
 pub use crate::config::{
-    CAPTURE_H_RANGE, CAPTURE_W_RANGE, MAX_HEIGHT_RANGE, MAX_WIDTH_RANGE, PASSES_RANGE,
-    SUMMARY_RANGE,
+    CAPTURE_H_RANGE, CAPTURE_W_RANGE, MAX_HEIGHT_RANGE, MAX_POPUP_DEPTH_RANGE, MAX_WIDTH_RANGE,
+    PASSES_RANGE, SUMMARY_RANGE,
 };
 
 /// The fields that the settings window edits.

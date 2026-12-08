@@ -204,6 +204,25 @@ fn profile_load_clamps_explicit_values_without_overriding_inherited_values() {
     assert_eq!(CAPTURE_H_RANGE.1, resolved.ocr.capture_height);
     let ProfileData::Derived { overrides, .. } = &loaded.profiles[1].data else { unreachable!() };
     assert_eq!(vec!["ocr.capture_height"], overrides.keys().map(String::as_str).collect::<Vec<_>>());
+
+    let defaults = PopupConfig::default();
+    assert!(!defaults.sub_popups);
+    assert!(!defaults.side_panel);
+    assert_eq!(defaults.max_width_percent, 35);
+    assert_eq!(defaults.max_popup_depth, 3);
+    assert!(!defaults.side_panel_definitions);
+
+    let parsed: PopupConfig = toml::from_str("").unwrap();
+    assert!(!parsed.sub_popups);
+    assert!(!parsed.side_panel);
+    assert_eq!(parsed.max_width_percent, 35);
+    assert_eq!(parsed.max_popup_depth, 3);
+    assert!(!parsed.side_panel_definitions);
+
+    let mut depth_resolved = ResolvedConfig::default();
+    depth_resolved.popup.max_popup_depth = 99;
+    depth_resolved.clamp_ranges(None);
+    assert_eq!(depth_resolved.popup.max_popup_depth, MAX_POPUP_DEPTH_RANGE.1);
 }
     // Tests for the plugin engine.
 

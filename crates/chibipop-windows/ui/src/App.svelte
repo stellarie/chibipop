@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ankiFetchFields,
     ankiTestAndRefresh,
     applySettings,
     clearLookupCache,
@@ -183,6 +184,7 @@
     if (next.pending_sentence && next.pending_sentence.trim().length > 0) {
       pendingSentence = next.pending_sentence;
       activeTab = 'sentence-search';
+      takePendingSentence().catch(() => {});
     } else if (!preserveTab) {
       if (next.initial_tab) {
         const match = ALL_TABS.find((t) => t.id === next.initial_tab);
@@ -253,6 +255,7 @@
         if (sentence && sentence.trim().length > 0) {
           pendingSentence = sentence;
           activeTab = 'sentence-search';
+          takePendingSentence().catch(() => {});
         }
       }),
       onOpenAnkiEditor((payload) => {
@@ -378,48 +381,100 @@
   }
 
   let connectionOk = $state<boolean | null>(null);
-  let request = 0;
-  async function handleAnkiTest() {
+  let ankiRequest = 0;
+  let ankiFieldsRequest = 0;
+  let lastAutoProbeKey = '';
+
+  async function handleAnkiTest(showFooterStatus = false) {
     if (!state) return;
-    const id = ++request;
+    const id = ++ankiRequest;
     ankiTesting = true;
+    if (showFooterStatus) {
+      ankiStatus = 'Connecting to AnkiConnect...';
+    }
     try {
       const result = await ankiTestAndRefresh(state.cfg.anki.url, state.cfg.anki.model);
-      if (id !== request) return;
+      if (id !== ankiRequest) return;
       ankiDecks = result.decks;
       ankiModels = result.models;
       ankiFields = result.fields;
       ankiStatus = result.message;
       connectionOk = result.reachable;
+      if (showFooterStatus) {
+        setStatus(result.message, !result.reachable);
+      }
     } catch (err) {
-      if (id !== request) return;
+      if (id !== ankiRequest) return;
       ankiStatus = String(err);
       connectionOk = false;
-      ankiDecks = []; ankiModels = []; ankiFields = [];
+      ankiDecks = [];
+      ankiModels = [];
+      ankiFields = [];
+      if (showFooterStatus) {
+        setStatus(String(err), true);
+      }
     } finally {
-      if (id === request) ankiTesting = false;
+      if (id === ankiRequest) ankiTesting = false;
+    }
+  }
+
+  async function handleAnkiModelChange(model: string) {
+    if (!state) return;
+    state.cfg.anki.model = model;
+    dirty = true;
+    const reqId = ++ankiFieldsRequest;
+    if (!model.trim()) {
+      ankiFields = [];
+      return;
+    }
+    try {
+      const fields = await ankiFetchFields(state.cfg.anki.url, model);
+      if (reqId !== ankiFieldsRequest) return;
+      ankiFields = fields;
+    } catch {
+      if (reqId !== ankiFieldsRequest) return;
+      ankiFields = [];
     }
   }
 
   $effect(() => {
     const anki = state?.cfg.anki;
-    const enabled = anki?.enabled && anki.url.trim();
-    const model = anki?.model;
-    const tab = activeTab;
-    ++request;
-    ankiTesting = false;
-    ankiDecks = []; ankiModels = []; ankiFields = []; ankiStatus = ''; connectionOk = null;
-    if (enabled && model !== undefined && (tab === 'anki' || tab === 'quick-setup')) {
-      const timer = setTimeout(handleAnkiTest, 300);
-      return () => clearTimeout(timer);
+    const enabled = Boolean(anki?.enabled);
+    const url = anki?.url.trim() ?? '';
+    if (!enabled || !url) {
+      lastAutoProbeKey = '';
+      return;
     }
+    const probeKey = `${enabled}:${url}`;
+    if (probeKey === lastAutoProbeKey) return;
+    const timer = setTimeout(() => {
+      lastAutoProbeKey = probeKey;
+      handleAnkiTest(false);
+    }, 300);
+    return () => clearTimeout(timer);
   });
 
-  let light = $state(localStorage.getItem('chibipop.settings.theme') === 'light');
-  $effect(() => { document.documentElement.dataset.theme = light ? 'light' : 'dark'; });
+  function readThemePref(): boolean {
+    try {
+      return localStorage.getItem('chibipop.settings.theme') === 'light';
+    } catch {
+      return false;
+    }
+  }
+
+  let light = $state(readThemePref());
+
+  $effect(() => {
+    document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  });
+
   function toggleTheme() {
     light = !light;
-    localStorage.setItem('chibipop.settings.theme', light ? 'light' : 'dark');
+    try {
+      localStorage.setItem('chibipop.settings.theme', light ? 'light' : 'dark');
+    } catch {
+      // Ignore storage errors in restricted webviews.
+    }
   }
 
   async function handleProfileAction(action: ProfileActionDto) {
@@ -642,8 +697,14 @@
       </div>
 
       <div class="profile-switcher">
-        <button type="button" class="theme-toggle" aria-label="Light mode" aria-pressed={light}
-          title={light ? 'Switch to dark mode' : 'Switch to light mode'} onclick={toggleTheme}>
+        <button
+          type="button"
+          class="theme-toggle"
+          aria-label="Light mode"
+          aria-pressed={light}
+          title={light ? 'Switch to dark mode' : 'Switch to light mode'}
+          onclick={toggleTheme}
+        >
           <span aria-hidden="true">{light ? '☾' : '☀'}</span>
         </button>
         <label for="header-profile-select">Profile:</label>
@@ -771,12 +832,31 @@
                 {ankiStatus}
                 {ankiTesting}
                 onDirty={markDirty}
+                onTermsChange={(next: DictionaryItemDto[]) => {
+                  if (state) {
+                    state.terms = next;
+                    dirty = true;
+                  }
+                }}
+                onFrequencyChange={(next: DictionaryItemDto[]) => {
+                  if (state) {
+                    state.frequency = next;
+                    dirty = true;
+                  }
+                }}
+                onPitchChange={(next: DictionaryItemDto[]) => {
+                  if (state) {
+                    state.pitch = next;
+                    dirty = true;
+                  }
+                }}
                 onAddDictionaries={handleAddDictionaries}
                 onRemoveDictionary={handleRemoveDictionary}
                 onOpenCssEditor={() => (cssModalOpen = true)}
                 onInstallMeikiocr={handleInstallMeikiocr}
                 onTogglePlugin={handleTogglePlugin}
-                onAnkiTest={handleAnkiTest}
+                onAnkiTest={() => handleAnkiTest(true)}
+                onAnkiModelChange={handleAnkiModelChange}
               />
             {:else if activeTab === 'dictionary-search'}
               <SearchTab
@@ -799,6 +879,7 @@
             {:else if activeTab === 'popup'}
               <PopupTab
                 cfg={state.cfg}
+                binds={state.binds}
                 profiles={state.profiles}
                 installedFonts={state.installed_fonts}
                 overriddenFields={activeProfile?.overridden_fields ?? []}
@@ -892,12 +973,17 @@
               />
             {:else if activeTab === 'anki'}
               <AnkiTab
-                {ankiDecks} {ankiModels} {ankiFields} {ankiStatus} {ankiTesting} {connectionOk} onAnkiTest={handleAnkiTest}
                 cfg={state.cfg}
                 fieldMap={state.field_map}
                 fieldSources={state.field_sources}
                 showAdvanced={state.show_advanced}
                 {screenshotResetTargets}
+                {ankiDecks}
+                {ankiModels}
+                {ankiFields}
+                {ankiStatus}
+                {ankiTesting}
+                {connectionOk}
                 onDirty={markDirty}
                 onFieldMapChange={(next: FieldMapping[]) => {
                   if (state) state.field_map = next;
@@ -906,6 +992,8 @@
                   screenshotResetTargets = true;
                   dirty = true;
                 }}
+                onAnkiTest={() => handleAnkiTest(true)}
+                onAnkiModelChange={handleAnkiModelChange}
               />
             {:else if activeTab === 'extensions'}
               <ExtensionsTab

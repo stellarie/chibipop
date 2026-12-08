@@ -23,6 +23,7 @@ import type {
   PopupActionKind,
   PopupAssetsDto,
   PopupAssetsUpdatedEvent,
+  PopupHidePayload,
   PopupInitialStateDto,
   PopupShowPayload,
   PopupUpdatePayload,
@@ -211,28 +212,35 @@ export function takePendingSentence(): Promise<string | null> {
   return invoke<string | null>('take_pending_sentence');
 }
 
-export function getPopupInitialState(): Promise<PopupInitialStateDto> {
-  return invoke<PopupInitialStateDto>('get_popup_initial_state');
+export function getPopupInitialState(depth = 0): Promise<PopupInitialStateDto> {
+  return invoke<PopupInitialStateDto>('get_popup_initial_state', { depth });
 }
 
-export function popupPlaced(args: {
+export async function popupPlaced(payload: {
+  depth: number;
   placement_id: number;
   w: number;
   view_h: number;
   content_h: number;
 }): Promise<void> {
-  return invoke('popup_placed', { payload: args });
+  return invoke<void>('popup_placed', { payload });
 }
 
 export function popupAction(
   action: PopupActionKind,
   payload?: string | null,
   index?: number | null,
+  depth = 0,
+  local_x?: number | null,
+  local_y?: number | null,
 ): Promise<void> {
   return invoke<void>('popup_action', {
     action,
     payload: payload ?? null,
     index: index ?? null,
+    depth,
+    local_x: local_x ?? null,
+    local_y: local_y ?? null,
   });
 }
 
@@ -241,21 +249,27 @@ export function popupHoverChanged(
   local_x?: number | null,
   local_y?: number | null,
   query?: string | null,
+  depth = 0,
 ): Promise<void> {
   return invoke<void>('popup_hover_changed', {
     over_popup,
     local_x: local_x ?? null,
     local_y: local_y ?? null,
     query: query ?? null,
+    depth,
   });
 }
 
-export function popupScrolled(scroll: number): Promise<void> {
-  return invoke<void>('popup_scrolled', { scroll });
+export function popupScrolled(scroll: number, depth = 0): Promise<void> {
+  return invoke<void>('popup_scrolled', { scroll, depth });
 }
 
-export function popupSelectionToggled(card_index: number, entry_index: number): Promise<void> {
-  return invoke<void>('popup_selection_toggled', { card_index, entry_index });
+export function popupSelectionToggled(
+  card_index: number,
+  entry_index: number,
+  depth = 0,
+): Promise<void> {
+  return invoke<void>('popup_selection_toggled', { card_index, entry_index, depth });
 }
 
 export function loadPopupAssets(): Promise<PopupAssetsDto> {
@@ -282,8 +296,10 @@ export function onPopupUpdate(cb: (payload: PopupUpdatePayload) => void): Promis
   return listen<PopupUpdatePayload>('popup://update', (e) => cb(e.payload));
 }
 
-export function onPopupHide(cb: () => void): Promise<UnlistenFn> {
-  return listen<unknown>('popup://hide', () => cb());
+export function onPopupHide(
+  cb: (payload: PopupHidePayload | null) => void,
+): Promise<UnlistenFn> {
+  return listen<PopupHidePayload | null>('popup://hide', (e) => cb(e.payload ?? null));
 }
 
 export function onPopupCssUpdated(cb: (css: string) => void): Promise<UnlistenFn> {

@@ -25,8 +25,11 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
     use commands::{AppState, InnerState, RuntimeStatusDto, WindowPrefs};
     use ipc::{ClientToDaemon, DaemonToClient, IpcClient};
     use serde::Serialize;
+    use std::collections::{HashMap, HashSet};
     use std::sync::Mutex;
     use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+    const MAX_POPUP_DEPTH: usize = popup::MAX_POPUP_DEPTH;
 
     #[derive(Clone, Serialize)]
     struct LogUpdateEvent {
@@ -115,8 +118,8 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             installed_fonts,
             ocr_languages,
             pending_sentence: args.sentence,
-            popup_show: None,
-            popup_visible: false,
+            popup_shows: HashMap::new(),
+            popup_visible: HashSet::new(),
         }),
     };
 
@@ -233,22 +236,24 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                             );
                         }
                     }
-                    DaemonToClient::PopupShow { payload } => {
+                    DaemonToClient::PopupShow { depth, .. } if depth > MAX_POPUP_DEPTH => {}
+                    DaemonToClient::PopupShow { depth, payload } => {
                         let app = handle.clone();
                         let id = payload.placement_id;
                         if let Err(e) = handle.run_on_main_thread(move || {
-                            if let Err(e) = popup::show(&app, *payload) {
-                                popup::failed(&app, id, e);
+                            if let Err(e) = popup::show(&app, depth, *payload) {
+                                popup::failed(&app, depth, id, e);
                             }
                         }) {
                             eprintln!("chibipop: scheduling popup show {id}: {e}");
                         }
                     }
-                    DaemonToClient::PopupUpdate { payload } => {
+                    DaemonToClient::PopupUpdate { depth, .. } if depth > MAX_POPUP_DEPTH => {}
+                    DaemonToClient::PopupUpdate { depth, payload } => {
                         let app = handle.clone();
                         if let Err(e) = handle.run_on_main_thread(move || {
-                            if let Err(e) = popup::update(&app, payload) {
-                                eprintln!("chibipop: updating popup: {e}");
+                            if let Err(e) = popup::update(&app, depth, payload) {
+                                eprintln!("chibipop: updating popup depth {depth}: {e}");
                             }
                         }) {
                             eprintln!("chibipop: scheduling popup update: {e}");
@@ -257,22 +262,56 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                     DaemonToClient::PopupHide => {
                         let app = handle.clone();
                         if let Err(e) = handle.run_on_main_thread(move || {
-                            if let Err(e) = popup::hide(&app) {
+                            if let Err(e) = popup::hide_all(&app) {
                                 eprintln!("chibipop: hiding popup: {e}");
                             }
                         }) {
                             eprintln!("chibipop: scheduling popup hide: {e}");
                         }
                     }
+                    DaemonToClient::PopupHideFrom { min_depth } => {
+                        let app = handle.clone();
+                        if let Err(e) = handle.run_on_main_thread(move || {
+                            if let Err(e) = popup::hide_from(&app, min_depth) {
+                                eprintln!("chibipop: hiding popups from {min_depth}: {e}");
+                            }
+                        }) {
+                            eprintln!("chibipop: scheduling popup hide-from: {e}");
+                        }
+                    }
                     DaemonToClient::PopupCssUpdated { css } => {
-                        let _ = handle.emit("popup://css-updated", css);
+                        for d in 0..=MAX_POPUP_DEPTH {
+                            let label = popup::popup_label(d);
+                            if handle.get_webview_window(&label).is_some() {
+                                let _ = handle.emit_to(
+                                    label.as_str(),
+                                    "popup://css-updated",
+                                    css.clone(),
+                                );
+                            }
+                        }
                     }
                     DaemonToClient::PopupAssetsUpdated { css, html, js } => {
-                        let _ = handle.emit("popup://css-updated", css.clone());
-                        let _ = handle.emit(
-                            "popup://assets-updated",
-                            PopupAssetsEvent { css, html, js },
-                        );
+                        let assets_ev = PopupAssetsEvent {
+                            css: css.clone(),
+                            html,
+                            js,
+                        };
+                        for d in 0..=MAX_POPUP_DEPTH {
+                            let label = popup::popup_label(d);
+                            if handle.get_webview_window(&label).is_some() {
+                                let _ = handle.emit_to(
+                                    label.as_str(),
+                                    "popup://css-updated",
+                                    css.clone(),
+                                );
+                                let _ = handle.emit_to(
+                                    label.as_str(),
+                                    "popup://assets-updated",
+                                    assets_ev.clone(),
+                                );
+                            }
+                        }
                     }
                     DaemonToClient::OpenAnkiEditor {
                         request_id,
@@ -307,14 +346,24 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
-                if window.label() == "popup" {
+                let label = window.label();
+                if label == "popup" || label.starts_with("popup-") {
                     api.prevent_close();
-                    if let Err(e) = popup::hide(window.app_handle()) {
-                        eprintln!("chibipop: closing popup: {e}");
+                    let depth = label
+                        .strip_prefix("popup-")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if let Err(e) = popup::hide_from(window.app_handle(), depth) {
+                        eprintln!("chibipop: closing popup depth {depth}: {e}");
                     }
                     if let Some(ipc) = &st.ipc {
                         if let Err(e) = ipc.send(&ClientToDaemon::PopupAction {
-                            action: "dismiss".into(), payload: None, index: None,
+                            depth,
+                            action: "dismiss".into(),
+                            payload: None,
+                            index: None,
+                            local_x: None,
+                            local_y: None,
                         }) {
                             eprintln!("chibipop: reporting popup close: {e:#}");
                         }
