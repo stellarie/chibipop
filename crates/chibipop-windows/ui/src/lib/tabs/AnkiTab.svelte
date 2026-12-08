@@ -1,6 +1,6 @@
 <script lang="ts">
-  import AnkiChoice from "../components/AnkiChoice.svelte";
   import { tick } from 'svelte';
+  import AnkiChoice from '../components/AnkiChoice.svelte';
   import { DEFAULT_FIELD_SOURCES } from '../layout';
   import type { FieldMapping, ResolvedConfig } from '../types';
 
@@ -10,12 +10,17 @@
     fieldSources: string[];
     showAdvanced: boolean;
     screenshotResetTargets: boolean;
+    ankiDecks: string[];
+    ankiModels: string[];
+    ankiFields: string[];
+    ankiTesting: boolean;
+    ankiStatus: string;
+    connectionOk: boolean | null;
     onDirty: () => void;
     onFieldMapChange: (next: FieldMapping[]) => void;
     onResetScreenshotTargets: () => void;
-    ankiDecks: string[]; ankiModels: string[]; ankiFields: string[];
-    ankiTesting: boolean; ankiStatus: string; connectionOk: boolean | null;
     onAnkiTest: () => void;
+    onAnkiModelChange: (model: string) => void;
   }
 
   let {
@@ -24,10 +29,17 @@
     fieldSources,
     showAdvanced,
     screenshotResetTargets,
+    ankiDecks,
+    ankiModels,
+    ankiFields,
+    ankiTesting,
+    ankiStatus,
+    connectionOk,
     onDirty,
     onFieldMapChange,
     onResetScreenshotTargets,
-    ankiDecks, ankiModels, ankiFields, ankiTesting, ankiStatus, connectionOk, onAnkiTest,
+    onAnkiTest,
+    onAnkiModelChange,
   }: Props = $props();
 
   const SAMPLE_CARD: Record<string, string> = {
@@ -209,8 +221,15 @@
         <div class="field-help">New cards are added here.</div>
       </div>
       <div class="field-control">
-        <AnkiChoice label="deck" value={cfg.anki.deck} options={ankiDecks}
-          onchange={v => { cfg.anki.deck = v; onDirty(); }} />
+        <AnkiChoice
+          label="deck"
+          value={cfg.anki.deck}
+          options={ankiDecks}
+          onchange={(v) => {
+            cfg.anki.deck = v;
+            onDirty();
+          }}
+        />
       </div>
     </div>
 
@@ -220,8 +239,12 @@
         <div class="field-help">Controls which card fields Chibipop fills.</div>
       </div>
       <div class="field-control">
-        <AnkiChoice label="note type" value={cfg.anki.model} options={ankiModels}
-          onchange={v => { cfg.anki.model = v; onDirty(); }} />
+        <AnkiChoice
+          label="note type"
+          value={cfg.anki.model}
+          options={ankiModels}
+          onchange={(v) => onAnkiModelChange(v)}
+        />
       </div>
     </div>
   </div>
@@ -299,7 +322,12 @@
           {@const showTokens = activeRow === i || !!expandedRows[i]}
           <tr class:row-active={showTokens}>
             <td class="cell-top">
-              <AnkiChoice label="Anki field" value={row.anki_field} options={ankiFields} onchange={v => updateRow(i, { anki_field: v })} />
+              <AnkiChoice
+                label="Anki field"
+                value={row.anki_field}
+                options={ankiFields}
+                onchange={(v) => updateRow(i, { anki_field: v })}
+              />
             </td>
             <td class="cell-top">
               <div class="template-cell">

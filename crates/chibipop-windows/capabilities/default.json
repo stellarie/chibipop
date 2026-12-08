@@ -4,7 +4,15 @@
   "description": "Default capability for Chibipop Settings",
   "windows": [
     "main",
-    "popup"
+    "popup",
+    "popup-1",
+    "popup-2",
+    "popup-3",
+    "popup-4",
+    "popup-5",
+    "popup-6",
+    "popup-7",
+    "popup-8"
   ],
   "permissions": [
     "core:default",

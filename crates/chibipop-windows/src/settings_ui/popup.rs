@@ -1,19 +1,30 @@
-//! Win32 non-focus-stealing host helpers for the Tauri popup window.
+//! Win32 non-focus-stealing host helpers for the Tauri popup windows.
 
 use super::commands::{AppState, PopupPlacedRequest};
 use super::ipc::{ClientToDaemon, PhysRectDto, PopupShowPayload};
 use crate::settings_ipc::PopupUpdatePayload;
-use chibipop::geom::{place_popup, popup_height_outside, PhysRect};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use chibipop::geom::{place_child_popup, place_popup, popup_height_outside, PhysRect};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
+pub const MAX_POPUP_DEPTH: usize = chibipop::config::MAX_POPUP_DEPTH_RANGE.1;
 const POPUP_ANCHOR_GAP: i32 = 40;
+const CHILD_POPUP_OFFSET: i32 = 14;
+
+/// Returns the Tauri window label for a popup depth.
+pub fn popup_label(depth: usize) -> String {
+    if depth == 0 {
+        "popup".to_string()
+    } else {
+        format!("popup-{depth}")
+    }
+}
 
 fn popup_hwnd(win: &WebviewWindow) -> Result<HWND, String> {
     let raw = win.hwnd().map_err(|e| format!("reading popup HWND: {e}"))?.0;
@@ -28,7 +39,9 @@ pub fn configure_popup_hwnd(win: &WebviewWindow) -> Result<(), String> {
         SetLastError(ERROR_SUCCESS);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if ex == 0 {
-            GetLastError().ok().map_err(|e| format!("reading popup styles: {e}"))?;
+            GetLastError()
+                .ok()
+                .map_err(|e| format!("reading popup styles: {e}"))?;
         }
         let patched = ex
             | (WS_EX_NOACTIVATE.0 as isize)
@@ -36,7 +49,9 @@ pub fn configure_popup_hwnd(win: &WebviewWindow) -> Result<(), String> {
             | (WS_EX_TOPMOST.0 as isize);
         SetLastError(ERROR_SUCCESS);
         if SetWindowLongPtrW(hwnd, GWL_EXSTYLE, patched) == 0 {
-            GetLastError().ok().map_err(|e| format!("setting popup styles: {e}"))?;
+            GetLastError()
+                .ok()
+                .map_err(|e| format!("setting popup styles: {e}"))?;
         }
         SetWindowPos(
             hwnd,
@@ -46,9 +61,40 @@ pub fn configure_popup_hwnd(win: &WebviewWindow) -> Result<(), String> {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        ).map_err(|e| format!("configuring popup window: {e}"))?;
+        )
+        .map_err(|e| format!("configuring popup window: {e}"))?;
     }
     Ok(())
+}
+
+/// Returns or creates the popup window for `depth` on the main thread.
+pub fn ensure_popup_window(app: &AppHandle, depth: usize) -> Result<WebviewWindow, String> {
+    if depth > MAX_POPUP_DEPTH {
+        return Err(format!("popup depth {depth} exceeds max {MAX_POPUP_DEPTH}"));
+    }
+    let label = popup_label(depth);
+    if let Some(win) = app.get_webview_window(&label) {
+        return Ok(win);
+    }
+    let url = if depth == 0 {
+        "popup.html".to_string()
+    } else {
+        format!("popup.html?depth={depth}")
+    };
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title("Chibipop Popup")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("creating popup window {label}: {e}"))?;
+    configure_popup_hwnd(&win)?;
+    Ok(win)
 }
 
 /// Moves the hidden popup onto `monitor` so DPI matches before measurement.
@@ -64,7 +110,8 @@ pub fn move_hidden_to_monitor(win: &WebviewWindow, monitor: PhysRectDto) -> Resu
             0,
             0,
             SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW,
-        ).map_err(|e| format!("moving hidden popup: {e}"))?;
+        )
+        .map_err(|e| format!("moving hidden popup: {e}"))?;
     }
     Ok(())
 }
@@ -77,18 +124,29 @@ pub fn place_and_show_popup(
     avoid_anchor: bool,
     w: i32,
     view_h: i32,
+    depth: usize,
 ) -> Result<PhysRectDto, String> {
     let hwnd = popup_hwnd(win)?;
     let anchor_rect: PhysRect = anchor.into();
     let monitor_rect: PhysRect = monitor.into();
     let mut h = view_h.max(1);
-    if avoid_anchor {
+    if depth == 0 && avoid_anchor {
         let outside_h = popup_height_outside(anchor_rect, monitor_rect, POPUP_ANCHOR_GAP);
         if outside_h > 0 {
             h = h.min(outside_h);
         }
     }
-    let placed = place_popup(anchor_rect, (w.max(1), h), monitor_rect, POPUP_ANCHOR_GAP);
+    let placed = if depth == 0 {
+        place_popup(anchor_rect, (w.max(1), h), monitor_rect, POPUP_ANCHOR_GAP)
+    } else {
+        place_child_popup(
+            anchor_rect,
+            (w.max(1), h),
+            monitor_rect,
+            CHILD_POPUP_OFFSET,
+            CHILD_POPUP_OFFSET,
+        )
+    };
     // SAFETY: `hwnd` is a live Win32 window; SWP_NOACTIVATE prevents focus theft.
     unsafe {
         SetWindowPos(
@@ -110,9 +168,16 @@ pub fn hide_popup_hwnd(win: &WebviewWindow) -> Result<(), String> {
     let hwnd = popup_hwnd(win)?;
     // SAFETY: `hwnd` is a live Win32 window owned by Tauri.
     unsafe {
-        SetWindowPos(hwnd, None, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW)
-            .map_err(|e| format!("hiding popup: {e}"))?;
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        )
+        .map_err(|e| format!("hiding popup: {e}"))?;
     }
     Ok(())
 }
@@ -129,81 +194,194 @@ pub fn set_popup_capture_affinity(win: &WebviewWindow, exclude: bool) -> Result<
     Ok(())
 }
 
-fn window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    app.get_webview_window("popup").ok_or_else(|| "popup window unavailable".into())
+#[derive(Clone, serde::Serialize)]
+struct PopupHideEvent {
+    depth: Option<usize>,
+    min_depth: Option<usize>,
 }
 
-pub fn show(app: &AppHandle, payload: PopupShowPayload) -> Result<(), String> {
-    let win = window(app)?;
+/// Shows or updates a popup window on the main thread.
+pub fn show(app: &AppHandle, depth: usize, payload: PopupShowPayload) -> Result<(), String> {
+    let win = ensure_popup_window(app, depth)?;
+    let label = popup_label(depth);
     let state = app.state::<AppState>();
     let visible = {
         let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
-        if inner.popup_show.as_ref().is_some_and(|show| show.placement_id == payload.placement_id) {
+        if inner
+            .popup_shows
+            .get(&depth)
+            .is_some_and(|s| s.placement_id != 0 && s.placement_id == payload.placement_id)
+        {
             return Ok(());
         }
-        inner.popup_show = Some(payload.clone());
-        inner.popup_visible
+        inner.popup_shows.insert(depth, payload.clone());
+        inner.popup_visible.contains(&depth)
     };
-    set_popup_capture_affinity(&win, payload.exclude_from_capture)?;
+    if let Err(e) = set_popup_capture_affinity(&win, payload.exclude_from_capture) {
+        eprintln!("chibipop: setting popup capture affinity: {e}");
+    }
     if !visible {
         move_hidden_to_monitor(&win, payload.monitor)?;
     }
-    win.emit_to("popup", "popup://show", payload).map_err(|e| e.to_string())
+    app.emit_to(label.as_str(), "popup://show", payload)
+        .map_err(|e| e.to_string())
 }
 
-pub fn update(app: &AppHandle, payload: PopupUpdatePayload) -> Result<(), String> {
+/// Applies an incremental popup update on the main thread.
+pub fn update(app: &AppHandle, depth: usize, payload: PopupUpdatePayload) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
         let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
-        let Some(show) = inner.popup_show.as_mut().filter(|s| s.placement_id == payload.placement_id)
-            else { return Ok(()) };
+        let Some(show) = inner
+            .popup_shows
+            .get_mut(&depth)
+            .filter(|s| payload.placement_id == 0 || s.placement_id == payload.placement_id)
+        else {
+            return Ok(());
+        };
         payload.apply(show);
     }
-    app.emit_to("popup", "popup://update", payload).map_err(|e| e.to_string())
+    let label = popup_label(depth);
+    if app.get_webview_window(&label).is_some() {
+        app.emit_to(label.as_str(), "popup://update", payload)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
-pub fn hide(app: &AppHandle) -> Result<(), String> {
+/// Hides all popup windows on the main thread.
+pub fn hide_all(app: &AppHandle) -> Result<(), String> {
+    hide_from(app, 0)
+}
+
+/// Hides popup windows at `min_depth..=MAX_POPUP_DEPTH` on the main thread.
+pub fn hide_from(app: &AppHandle, min_depth: usize) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
         let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
-        inner.popup_visible = false;
-        inner.popup_show = None;
+        inner.popup_visible.retain(|&d| d < min_depth);
+        inner.popup_shows.retain(|&d, _| d < min_depth);
     }
-    hide_popup_hwnd(&window(app)?)?;
-    app.emit_to("popup", "popup://hide", ()).map_err(|e| e.to_string())
+    for d in min_depth..=MAX_POPUP_DEPTH {
+        let label = popup_label(d);
+        if let Some(win) = app.get_webview_window(&label) {
+            if let Err(e) = hide_popup_hwnd(&win) {
+                eprintln!("chibipop: hiding popup depth {d}: {e}");
+            }
+            let _ = app.emit_to(
+                label.as_str(),
+                "popup://hide",
+                PopupHideEvent {
+                    depth: None,
+                    min_depth: Some(min_depth),
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
-pub fn failed(app: &AppHandle, id: u32, reason: String) {
-    eprintln!("chibipop: popup placement {id} failed: {reason}");
-    if let Err(e) = hide(app) {
-        eprintln!("chibipop: hiding failed placement {id}: {e}");
-    }
+/// Hides one popup depth on the main thread.
+pub fn hide_depth(app: &AppHandle, depth: usize) -> Result<(), String> {
     let state = app.state::<AppState>();
+    {
+        let mut inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
+        inner.popup_visible.remove(&depth);
+        inner.popup_shows.remove(&depth);
+    }
+    let label = popup_label(depth);
+    if let Some(win) = app.get_webview_window(&label) {
+        hide_popup_hwnd(&win)?;
+        let _ = app.emit_to(
+            label.as_str(),
+            "popup://hide",
+            PopupHideEvent {
+                depth: Some(depth),
+                min_depth: None,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Handles a failed placement and reports it to the daemon.
+pub fn failed(app: &AppHandle, depth: usize, id: u32, reason: String) {
+    eprintln!("chibipop: popup placement {id} (depth {depth}) failed: {reason}");
+    let state = app.state::<AppState>();
+    let still_current = state
+        .inner
+        .lock()
+        .map(|inner| {
+            inner
+                .popup_shows
+                .get(&depth)
+                .is_some_and(|s| s.placement_id == id)
+        })
+        .unwrap_or(false);
+    if still_current {
+        if let Err(e) = hide_depth(app, depth) {
+            eprintln!("chibipop: hiding failed placement {id}: {e}");
+        }
+    }
     if let Some(ipc) = &state.ipc {
-        if let Err(e) = ipc.send(&ClientToDaemon::PopupPlaceFailed { placement_id: id, reason }) {
+        if let Err(e) = ipc.send(&ClientToDaemon::PopupPlaceFailed {
+            depth,
+            placement_id: id,
+            reason,
+        }) {
             eprintln!("chibipop: reporting failed placement {id}: {e:#}");
         }
     }
 }
 
+/// Places a measured popup using stored host geometry and notifies the daemon.
 pub fn place(app: &AppHandle, request: PopupPlacedRequest) -> Result<(), String> {
+    let depth = request.depth;
     let state = app.state::<AppState>();
     let geometry = {
         let inner = state.inner.lock().map_err(|_| "popup state lock poisoned")?;
-        inner.popup_show.as_ref().filter(|s| s.placement_id == request.placement_id)
+        inner
+            .popup_shows
+            .get(&depth)
+            .filter(|s| s.placement_id == request.placement_id)
             .map(|s| (s.anchor, s.monitor, s.avoid_anchor))
     };
-    let Some((anchor, monitor, avoid_anchor)) = geometry else { return Ok(()) };
+    let Some((anchor, monitor, avoid_anchor)) = geometry else {
+        return Ok(());
+    };
     let ipc = state.ipc.as_ref().ok_or("popup IPC unavailable")?;
     if request.w <= 0 || request.view_h <= 0 || request.content_h < request.view_h {
         return Err("invalid popup measurements".into());
     }
-    let placed = place_and_show_popup(&window(app)?, anchor, monitor, avoid_anchor, request.w, request.view_h)?;
+    let label = popup_label(depth);
+    let win = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("popup window {label} unavailable"))?;
+    let placed = place_and_show_popup(
+        &win,
+        anchor,
+        monitor,
+        avoid_anchor,
+        request.w,
+        request.view_h,
+        depth,
+    )?;
     ipc.send(&ClientToDaemon::PopupPlaced {
+        depth,
         placement_id: request.placement_id,
-        x: placed.x, y: placed.y, w: placed.w, h: placed.h,
-        content_h: request.content_h, view_h: placed.h,
-    }).map_err(|e| format!("acknowledging placement: {e:#}"))?;
-    state.inner.lock().map_err(|_| "popup state lock poisoned")?.popup_visible = true;
+        x: placed.x,
+        y: placed.y,
+        w: placed.w,
+        h: placed.h,
+        content_h: request.content_h,
+        view_h: placed.h,
+    })
+    .map_err(|e| format!("acknowledging placement: {e:#}"))?;
+    state
+        .inner
+        .lock()
+        .map_err(|_| "popup state lock poisoned")?
+        .popup_visible
+        .insert(depth);
     Ok(())
 }

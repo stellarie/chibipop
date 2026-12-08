@@ -128,9 +128,9 @@ pnpm --dir crates/chibipop-windows/ui build
 test -f crates/chibipop-windows/ui/dist/index.html && test -f crates/chibipop-windows/ui/dist/popup.html
 ```
 
-After the Windows release build, run `pnpm --dir crates/chibipop-windows/ui test:popup`.
-The test copies the release executable into a temporary folder and opens the component
-fixture in its WebView2 runtime with an isolated profile.
+Automated Rust coverage includes pure unit tests in
+`crates/chibipop-windows/src/app/popup_placement.rs` for `(depth, placement_id)`
+placement state and `tests/worker.rs` for empty-library Worker live reload.
 
 **The first two lines are local setup and are not in `ci.yml`** — checked, not assumed. That
 distinction matters for the stray-killing line, because CI has no chibipop installed and this
@@ -1009,7 +1009,7 @@ meaningless without the PID beside it.
 
 #### Windows first lookup and placement recovery
 
-- Start an isolated copy with an empty library. Add a term dictionary and click Apply.
+- Start an isolated copy with an empty library. Add a term Dictionary and click Apply.
   Look up a word with the same daemon PID. Repeat with an existing profile.
 - Enable Anki. Check the first hidden popup, Edit & Add, a nested lookup, Back, and a second show after dismissal.
 - Repeat with Hold and Toggle. Keep the source window focused. Test custom CSS, HTML, and JS.
@@ -1566,9 +1566,10 @@ The comparison is unit-tested against both encoders. The notice reaching a real 
 <a id="120-chibipop-settings-still-rebuilds-and-now-fails-generically"></a>
 ### 1.20 `chibipop settings` still rebuilds, and now fails generically — **added 2026-08-16, not run**
 
-The standalone settings window (`chibipop settings`, and the path `run` falls into when there is no
-database at all) is **deliberately untouched by v0.8.0**: there is no worker, no hooks and no open
-database, and a first run genuinely does need a full build. It keeps its rebuild — but it no longer
+The standalone settings window (`chibipop settings`) is **deliberately untouched by v0.8.0**:
+there is no worker, no hooks and no open database there. (On Windows, `chibipop run` now starts
+live Settings with an empty-library Worker and reloads the first built database live.) Standalone
+settings keeps its rebuild — but it no longer
 stages a `.new`, it builds straight onto the database (with `rebuild::run`'s own `<out>.tmp` →
 rename still in front of it).
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import AnkiChoice from "../components/AnkiChoice.svelte";
+  import AnkiChoice from '../components/AnkiChoice.svelte';
   import {
     BIND_ACTIONS,
     DEFAULT_FIELD_SOURCES,
@@ -40,12 +40,16 @@
     ankiStatus: string;
     ankiTesting: boolean;
     onDirty: () => void;
+    onTermsChange: (next: DictionaryItemDto[]) => void;
+    onFrequencyChange: (next: DictionaryItemDto[]) => void;
+    onPitchChange: (next: DictionaryItemDto[]) => void;
     onAddDictionaries: () => void;
     onRemoveDictionary: (name: string) => void;
     onOpenCssEditor: () => void;
     onInstallMeikiocr: () => void;
     onTogglePlugin: (name: string, enabled: boolean) => void;
     onAnkiTest: () => void;
+    onAnkiModelChange: (model: string) => void;
   }
 
   let {
@@ -70,12 +74,16 @@
     ankiStatus,
     ankiTesting,
     onDirty,
+    onTermsChange,
+    onFrequencyChange,
+    onPitchChange,
     onAddDictionaries,
     onRemoveDictionary,
     onOpenCssEditor,
     onInstallMeikiocr,
     onTogglePlugin,
     onAnkiTest,
+    onAnkiModelChange,
   }: Props = $props();
 
   let capturingId = $state<string | null>(null);
@@ -89,6 +97,12 @@
 
   let hasEnabledLookupBind = $derived(
     binds.some((b) => b.enabled && b.action === 'lookup'),
+  );
+
+  let hasHoldLookupBind = $derived(
+    binds.some(
+      (b) => b.enabled && b.action === 'lookup' && (b.mode === 'hold-key' || b.mode === 'hold-shift'),
+    ),
   );
 
   let followPointer = $derived(cfg.trigger.mode === 'live' && !hasEnabledLookupBind);
@@ -147,10 +161,18 @@
     }
   }
 
-  function move(items: DictionaryItemDto[], i: number, delta: number) {
-    const [item] = items.splice(i, 1);
-    items.splice(i + delta, 0, item);
-    onDirty();
+  function move(
+    items: DictionaryItemDto[],
+    i: number,
+    delta: number,
+    onChange: (next: DictionaryItemDto[]) => void,
+  ) {
+    const target = i + delta;
+    if (target < 0 || target >= items.length) return;
+    const copy = items.slice();
+    const [item] = copy.splice(i, 1);
+    copy.splice(target, 0, item);
+    onChange(copy);
   }
 
   function addFieldRow() {
@@ -192,7 +214,7 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Dictionary</th>
-        <th style="width:96px;">Type</th>
+        <th style="width:96px;">Role</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
@@ -208,20 +230,53 @@
           </td>
         </tr>
       {:else}
-        {#each [{ items: terms, type: 'Definitions' }, { items: frequency, type: 'Frequency' }, { items: pitch, type: 'Pitch' }] as group (group.type)}
+        {#each [
+          { items: terms, role: 'Term', onChange: onTermsChange },
+          { items: frequency, role: 'Frequency', onChange: onFrequencyChange },
+          { items: pitch, role: 'Pitch', onChange: onPitchChange },
+        ] as group (group.role)}
           {#each group.items as item, i (item.name)}
             <tr>
-              <td><label class="toggle-switch">
-                <input type="checkbox" aria-label={`Enable ${item.name}`} bind:checked={item.enabled} onchange={onDirty} />
-                <span class="toggle-slider"></span>
-              </label></td>
+              <td>
+                <label class="toggle-switch">
+                  <input
+                    type="checkbox"
+                    aria-label={`Enable ${item.name}`}
+                    bind:checked={item.enabled}
+                    onchange={onDirty}
+                  />
+                  <span class="toggle-slider"></span>
+                </label>
+              </td>
               <td>{item.name}</td>
-              <td><span class="dict-kind-pill">{group.type}</span></td>
-              <td><div class="dictionary-actions">
-                <button type="button" aria-label={`Move ${item.name} up`} disabled={i === 0} onclick={() => move(group.items, i, -1)}>↑</button>
-                <button type="button" aria-label={`Move ${item.name} down`} disabled={i + 1 === group.items.length} onclick={() => move(group.items, i, 1)}>↓</button>
-                <button type="button" class="danger" onclick={() => onRemoveDictionary(item.name)}>Remove</button>
-              </div></td>
+              <td><span class="dict-kind-pill">{group.role}</span></td>
+              <td>
+                <div class="dictionary-actions">
+                  <button
+                    type="button"
+                    aria-label={`Move ${item.name} up`}
+                    disabled={i === 0}
+                    onclick={() => move(group.items, i, -1, group.onChange)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move ${item.name} down`}
+                    disabled={i + 1 === group.items.length}
+                    onclick={() => move(group.items, i, 1, group.onChange)}
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    class="danger compact-btn"
+                    onclick={() => onRemoveDictionary(item.name)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </td>
             </tr>
           {/each}
         {/each}
@@ -379,27 +434,22 @@
     </table>
   </div>
 
-  <div class="field-row" style="margin-top:12px;">
-    <div class="field-label">
-      <div class="field-label-main"><span>Hide popup when lookup key is released</span></div>
-      <div class="field-help">
-        When on, releasing a Hold lookup key closes the popup right away. When off, the popup stays open while hovered.
+  {#if hasHoldLookupBind}
+    <div class="field-row" style="margin-top:12px;">
+      <div class="field-label">
+        <div class="field-label-main"><span>Keep popup open on Hold release while hovered</span></div>
+        <div class="field-help">
+          When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.
+        </div>
+      </div>
+      <div class="field-control">
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.keep_on_hold_release} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
-    <div class="field-control">
-      <label class="toggle-switch">
-        <input
-          type="checkbox"
-          checked={!cfg.popup.keep_on_hold_release}
-          onchange={(e) => {
-            cfg.popup.keep_on_hold_release = !(e.currentTarget as HTMLInputElement).checked;
-            onDirty();
-          }}
-        />
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
-  </div>
+  {/if}
 </section>
 
 <!-- 3. Popup -->
@@ -407,7 +457,7 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">3. Popup</h2>
-      <p class="section-subtitle">Configure color theme, font, and hold-key behavior.</p>
+      <p class="section-subtitle">Configure color theme and font.</p>
     </div>
   </div>
 
@@ -468,21 +518,6 @@
           Font "{cfg.popup.font}" is not installed; Windows will fall back to Yu Gothic UI.
         </div>
       {/if}
-    </div>
-  </div>
-
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main"><span>Keep popup open on Hold release while hovered</span></div>
-      <div class="field-help">
-        When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.
-      </div>
-    </div>
-    <div class="field-control">
-      <label class="toggle-switch">
-        <input type="checkbox" bind:checked={cfg.popup.keep_on_hold_release} onchange={onDirty} />
-        <span class="toggle-slider"></span>
-      </label>
     </div>
   </div>
 </section>
@@ -629,8 +664,15 @@
         <div class="field-help">New cards are added here.</div>
       </div>
       <div class="field-control">
-        <AnkiChoice label="deck" value={cfg.anki.deck} options={ankiDecks}
-          onchange={v => { cfg.anki.deck = v; onDirty(); }} />
+        <AnkiChoice
+          label="deck"
+          value={cfg.anki.deck}
+          options={ankiDecks}
+          onchange={(v) => {
+            cfg.anki.deck = v;
+            onDirty();
+          }}
+        />
       </div>
     </div>
 
@@ -640,8 +682,12 @@
         <div class="field-help">Controls which card fields Chibipop fills.</div>
       </div>
       <div class="field-control">
-        <AnkiChoice label="note type" value={cfg.anki.model} options={ankiModels}
-          onchange={v => { cfg.anki.model = v; onDirty(); }} />
+        <AnkiChoice
+          label="note type"
+          value={cfg.anki.model}
+          options={ankiModels}
+          onchange={(v) => onAnkiModelChange(v)}
+        />
       </div>
     </div>
   </div>
@@ -668,7 +714,15 @@
         {#each fieldMap as row, i}
           <tr>
             <td>
-              <AnkiChoice label="Anki field" value={row.anki_field} options={ankiFields} onchange={v => { row.anki_field = v; onDirty(); }} />
+              <AnkiChoice
+                label="Anki field"
+                value={row.anki_field}
+                options={ankiFields}
+                onchange={(v) => {
+                  row.anki_field = v;
+                  onDirty();
+                }}
+              />
             </td>
             <td>
               <input
@@ -708,8 +762,6 @@
     text-align: center;
     padding: 12px;
   }
-
-
 
   .shortcuts-table {
     table-layout: fixed;

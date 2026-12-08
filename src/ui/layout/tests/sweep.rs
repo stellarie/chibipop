@@ -45,11 +45,10 @@ const SWEEP_H: f32 = 100_000.0;
 
 /// The monitor-width percentage represented by [`SWEEP_W`].
 ///
-/// `Config::default()` sets the default cap to one quarter of the screen. This suite
-/// measures 424 pixels on a 1696-pixel monitor. The test
+/// `Config::default()` sets the default cap to 35 percent of the screen. The test
 /// [`the_swept_widths_run_from_the_default_cap_to_the_ceiling`] checks this value. The
 /// wide width uses the same default value.
-const SWEEP_W_PERCENT: f32 = 25.0;
+const SWEEP_W_PERCENT: f32 = 35.0;
 
 /// The wider panel for the width monotonicity check.
 ///

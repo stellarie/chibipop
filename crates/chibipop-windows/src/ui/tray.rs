@@ -14,8 +14,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// The window class name of the hidden tray owner.
+pub const TRAY_OWNER_CLASS: &str = "ChibipopTrayOwnerClass";
+
 /// The callback message that Shell32 sends to the window.
 const WM_TRAYICON: u32 = WM_APP + 2;
+
+/// Signals the running daemon to open Settings.
+pub const WM_ACTIVATE_INSTANCE: u32 = WM_APP + 13;
 
 const ID_SETTINGS: u32 = 1001;
 const ID_SEARCH: u32 = 1004;
@@ -53,7 +59,14 @@ struct TrayProfile {
 }
 
 fn owner_class_name() -> PCWSTR {
-    w!("ChibipopTrayOwnerClass")
+    static WIDE: OnceLock<Vec<u16>> = OnceLock::new();
+    let wide = WIDE.get_or_init(|| {
+        TRAY_OWNER_CLASS
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    });
+    PCWSTR(wide.as_ptr())
 }
 
 /// True when `CHIBIPOP_TRAY_TRACE` is set.
@@ -83,6 +96,20 @@ unsafe extern "system" fn owner_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         // so `GetCurrentThreadId` names the thread of the loop.
         unsafe {
             let _ = PostThreadMessageW(GetCurrentThreadId(), WM_TRAYICON, wparam, lparam);
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_ACTIVATE_INSTANCE {
+        // SAFETY: both calls take plain integers and no pointers.
+        // This wndproc runs on the thread that created the window,
+        // so `GetCurrentThreadId` names the thread of the loop.
+        unsafe {
+            let _ = PostThreadMessageW(
+                GetCurrentThreadId(),
+                WM_ACTIVATE_INSTANCE,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
         return LRESULT(0);
     }
@@ -237,6 +264,9 @@ impl Tray {
         lparam: LPARAM,
         before_blocking: impl FnOnce(),
     ) -> Option<TrayCommand> {
+        if msg == WM_ACTIVATE_INSTANCE {
+            return Some(TrayCommand::OpenSettings);
+        }
         if msg != WM_TRAYICON {
             return None;
         }

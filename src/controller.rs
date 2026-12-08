@@ -945,12 +945,23 @@ impl Controller {
         }
     }
 
+    fn max_popup_depth(&self) -> usize {
+        self.parents
+            .first()
+            .or(self.surface.as_ref())
+            .map_or_else(
+                crate::config::default_max_popup_depth,
+                |surface| surface.session.config().popup.max_popup_depth,
+            )
+            .min(crate::config::MAX_POPUP_DEPTH_RANGE.1)
+    }
+
     fn popup_hover(&mut self, local: PhysPoint, query: Option<String>) -> Vec<Command> {
         if self.popup_request.is_some() { return Vec::new(); }
         let Some(sub_popups) = self.surface_config().map(|config| config.popup.sub_popups) else {
             return Vec::new();
         };
-        if !sub_popups {
+        if !sub_popups || self.parents.len() >= self.max_popup_depth() {
             self.cancel_hover();
             return Vec::new();
         }
@@ -1004,7 +1015,7 @@ impl Controller {
         let Some(sub_popups) = self.surface_config().map(|config| config.popup.sub_popups) else {
             return Vec::new();
         };
-        if !sub_popups {
+        if !sub_popups || self.parents.len() >= self.max_popup_depth() {
             self.cancel_hover();
             return Vec::new();
         }
@@ -1122,6 +1133,13 @@ impl Controller {
         if presentation.top.is_none() || (!explicit && same_word) {
             return Vec::new();
         }
+        if self.parents.len() >= self.max_popup_depth() {
+            return if explicit {
+                self.push_drilldown(presentation, session)
+            } else {
+                Vec::new()
+            };
+        }
         let anchor = PhysRect {
             x: placed.popup.x.saturating_add(local.x),
             y: placed.popup.y.saturating_add(local.y), w: 1, h: 1,
@@ -1154,6 +1172,36 @@ impl Controller {
     /// The current popup session does not need placement geometry.
     pub fn current_session(&self) -> Option<&ProfileSession> {
         self.surface.as_ref().map(|surface| &surface.session)
+    }
+
+    /// Updates live popup sessions from a reloaded catalog.
+    pub fn refresh_visible_popup_sessions(
+        &mut self,
+        catalog: &std::sync::Arc<crate::config::ProfileCatalog>,
+    ) -> Vec<Command> {
+        let resolve = |session: &ProfileSession| {
+            catalog
+                .session(Some(session.id()))
+                .or_else(|_| catalog.session(None))
+                .expect("catalog has default profile")
+        };
+        for parent in &mut self.parents {
+            parent.session = resolve(&parent.session);
+        }
+        if let Some(surface) = &mut self.surface {
+            surface.session = resolve(&surface.session);
+        }
+        if let Some(bind) = &mut self.active_bind {
+            bind.session = resolve(&bind.session);
+        }
+        if let Some(bind) = &mut self.chain_bind {
+            bind.session = resolve(&bind.session);
+        }
+        let max_depth = self.max_popup_depth();
+        if self.parents.len() > max_depth {
+            return self.enter_parent(max_depth);
+        }
+        Vec::new()
     }
 
     /// The Anki state before and after popup placement.
@@ -3022,14 +3070,23 @@ mod tests {
     }
 
     #[test]
-    fn popup_shortcuts_cross_profiles_without_hover_or_a_depth_limit() {
+    fn popup_shortcuts_cross_profiles_up_to_max_popup_depth() {
+        let mut config = crate::config::Config::default();
+        let default_id = config.default_profile.clone();
+        let mut settings = config.resolve(&default_id).expect("default profile");
+        settings.popup.sub_popups = false;
+        settings.popup.max_popup_depth = 8;
+        config.update_profile(&default_id, &settings).expect("update default");
+        let catalog = crate::config::ProfileCatalog::new(&config, &[]).expect("catalog");
+        let root_session = catalog.session(None).expect("root session");
+        remember_test_session(&root_session);
         let root_cfg = ControllerConfig { sub_popups: false, ..cfg() };
-        let mut c = test_controller(root_cfg);
+        let mut c = Controller::new(root_cfg, root_session);
         shown_sized(&mut c, 700, 200);
         c.handle(Event::Scrolled { notches: -2 });
         let root = c.popup().unwrap().session.clone();
         let (_, child, grandchild) = nested_test_sessions();
-        for depth in 0..20 {
+        for depth in 0..8 {
             let session = if depth % 2 == 0 { child.clone() } else { grandchild.clone() };
             let id = popup_shortcut(&mut c, depth, session.clone(), "犬");
             c.handle(Event::PopupHover {
@@ -3043,6 +3100,12 @@ mod tests {
             assert_eq!(c.popup().unwrap().session, &session);
             assert_eq!(c.popup_depth(), depth + 1);
         }
+        let capped_id = popup_shortcut(&mut c, 8, child.clone(), "馬");
+        let capped_cmds = c.handle(Event::LookupResult {
+            id: capped_id, outcome: LookupOutcome::DrillDown(Box::new(presentation_of("馬"))),
+        });
+        assert!(!capped_cmds.contains(&Command::PushPopup));
+        assert_eq!(c.popup_depth(), 8);
         assert_eq!(c.parent_popup(0).unwrap().session, &root);
         assert_eq!(c.parent_popup(0).unwrap().scroll, 96);
         let id = popup_shortcut(&mut c, 0, grandchild.clone(), "鳥");
@@ -3056,6 +3119,83 @@ mod tests {
         c.handle(Event::BackRequested);
         assert_eq!(c.popup().unwrap().session, &root);
         assert_eq!(c.popup().unwrap().scroll, 96);
+    }
+
+    #[test]
+    fn max_popup_depth_and_session_refresh_enforce_caps_and_trim_depth() {
+        // Depth 0 disables hover nesting and falls back to in-place drill-down.
+        let mut config = crate::config::Config::default();
+        let default_id = config.default_profile.clone();
+        let mut settings = config.resolve(&default_id).expect("default profile");
+        settings.popup.max_popup_depth = 0;
+        config.update_profile(&default_id, &settings).expect("update default");
+        let catalog = crate::config::ProfileCatalog::new(&config, &[]).expect("catalog");
+        let root_session = catalog.session(None).expect("root session");
+        remember_test_session(&root_session);
+        let mut c = Controller::new(cfg(), root_session.clone());
+        shown(&mut c);
+
+        c.handle(Event::PopupHover {
+            local: PhysPoint { x: 20, y: 20 }, query: Some("犬".into()),
+        });
+        let tick = c.handle(Event::Tick { cursor: POPUP.center(), button_h: 24 });
+        assert!(!tick.iter().any(|cmd| matches!(cmd, Command::RequestDrillDown { .. })));
+
+        let id = popup_shortcut(&mut c, 0, root_session, "犬");
+        let cmds = c.handle(Event::LookupResult {
+            id, outcome: LookupOutcome::DrillDown(Box::new(presentation_of("犬"))),
+        });
+        assert!(!cmds.contains(&Command::PushPopup));
+        assert_eq!(c.popup_depth(), 0);
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Command::ShowPopup { show_back: true, .. })));
+
+        // Default depth 3 caps hover and falls back in-place for explicit lookups.
+        let mut c = test_controller(cfg());
+        shown(&mut c);
+        hover_child(&mut c, "犬");
+        hover_child(&mut c, "鳥");
+        hover_child(&mut c, "魚");
+        assert_eq!(c.popup_depth(), 3);
+
+        c.handle(Event::PopupHover {
+            local: PhysPoint { x: 20, y: 20 }, query: Some("馬".into()),
+        });
+        for _ in 0..10 {
+            let tick = c.handle(Event::Tick { cursor: POPUP.center(), button_h: 24 });
+            assert!(!tick.iter().any(|cmd| matches!(cmd, Command::RequestDrillDown { .. })));
+        }
+
+        let session = c.popup().unwrap().session.clone();
+        let id = popup_shortcut(&mut c, 3, session, "馬");
+        let cmds = c.handle(Event::LookupResult {
+            id, outcome: LookupOutcome::DrillDown(Box::new(presentation_of("馬"))),
+        });
+        assert!(!cmds.contains(&Command::PushPopup));
+        assert_eq!(c.popup_depth(), 3);
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Command::ShowPopup { show_back: true, .. })));
+
+        // Session refresh updates live sessions and trims excess depth.
+        let mut c = test_controller(press_cfg());
+        bind_down(&mut c, "root", TriggerMode::Toggle, PhysPoint { x: 110, y: 110 });
+        shown(&mut c);
+        hover_child(&mut c, "犬");
+        hover_child(&mut c, "鳥");
+        assert_eq!(c.popup_depth(), 2);
+
+        let mut updated = crate::config::Config::default();
+        let default_id = updated.default_profile.clone();
+        let mut settings = updated.resolve(&default_id).expect("default profile");
+        settings.popup.max_popup_depth = 1;
+        settings.popup.summary_chars = 77;
+        updated.update_profile(&default_id, &settings).expect("update default");
+        let catalog = crate::config::ProfileCatalog::new(&updated, &[]).expect("catalog");
+
+        let cmds = c.refresh_visible_popup_sessions(&catalog);
+        assert!(cmds.contains(&Command::RestorePopup { depth: 1 }));
+        assert_eq!(c.popup_depth(), 1);
+        assert_eq!(c.popup().unwrap().session.config().popup.summary_chars, 77);
+        assert_eq!(c.parent_popup(0).unwrap().session.config().popup.summary_chars, 77);
+        assert_eq!(c.active_bind.as_ref().unwrap().session.config().popup.summary_chars, 77);
     }
 
     #[test]

@@ -520,11 +520,16 @@ pub fn run() -> Result<()> {
             })
         }
         Command::Run { dict, rules, config } => {
+            let Some(daemon_lock) = chibipop_windows::lock::DaemonLock::acquire()? else {
+                let _ = chibipop_windows::lock::signal_running_instance();
+                return Ok(());
+            };
+            std::env::remove_var(chibipop_windows::lock::RESTARTING_ENV);
             let dict = dict_path(dict);
             let config_path = config.unwrap_or_else(default_config_path);
             let cfg = chibipop::config::load_or_create(&config_path)
                 .with_context(|| format!("loading config from {}", config_path.display()))?;
-            chibipop_windows::app::run(cfg, &dict, rules.as_deref(), &config_path)
+            chibipop_windows::app::run(cfg, &dict, rules.as_deref(), &config_path, daemon_lock)
         }
         Command::BuildDict { library, out } => {
             let mut archives = Vec::new();

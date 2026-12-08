@@ -151,7 +151,7 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Dictionary</th>
-        <th style="width:96px;">Type</th>
+        <th style="width:96px;">Role</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
@@ -176,11 +176,11 @@
               </label>
             </td>
             <td>{item.name}</td>
-            <td><span class="dict-kind-pill">Definitions</span></td>
+            <td><span class="dict-kind-pill">Term</span></td>
             <td>
-              <div style="display:flex;gap:4px;">
-                <button type="button" disabled={i === 0} onclick={() => moveItem(terms, i, -1, onTermsChange)}>↑</button>
-                <button type="button" disabled={i === terms.length - 1} onclick={() => moveItem(terms, i, 1, onTermsChange)}>↓</button>
+              <div class="dictionary-actions">
+                <button type="button" aria-label={`Move ${item.name} up`} disabled={i === 0} onclick={() => moveItem(terms, i, -1, onTermsChange)}>↑</button>
+                <button type="button" aria-label={`Move ${item.name} down`} disabled={i === terms.length - 1} onclick={() => moveItem(terms, i, 1, onTermsChange)}>↓</button>
                 <button type="button" class="danger" disabled={busy} onclick={() => onRemoveDictionary(item.name)}>Remove</button>
               </div>
             </td>
@@ -218,7 +218,7 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Frequency list</th>
-        <th style="width:96px;">Type</th>
+        <th style="width:96px;">Role</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
@@ -245,9 +245,9 @@
             <td>{item.name}</td>
             <td><span class="dict-kind-pill">Frequency</span></td>
             <td>
-              <div style="display:flex;gap:4px;">
-                <button type="button" disabled={i === 0} onclick={() => moveItem(frequency, i, -1, onFrequencyChange)}>↑</button>
-                <button type="button" disabled={i === frequency.length - 1} onclick={() => moveItem(frequency, i, 1, onFrequencyChange)}>↓</button>
+              <div class="dictionary-actions">
+                <button type="button" aria-label={`Move ${item.name} up`} disabled={i === 0} onclick={() => moveItem(frequency, i, -1, onFrequencyChange)}>↑</button>
+                <button type="button" aria-label={`Move ${item.name} down`} disabled={i === frequency.length - 1} onclick={() => moveItem(frequency, i, 1, onFrequencyChange)}>↓</button>
                 <button type="button" class="danger" disabled={busy} onclick={() => onRemoveDictionary(item.name)}>Remove</button>
               </div>
             </td>
@@ -271,7 +271,7 @@
       <tr>
         <th style="width:52px;">On</th>
         <th>Pitch accent dictionary</th>
-        <th style="width:96px;">Type</th>
+        <th style="width:96px;">Role</th>
         <th style="width:170px;">Order / Remove</th>
       </tr>
     </thead>
@@ -298,9 +298,9 @@
             <td>{item.name}</td>
             <td><span class="dict-kind-pill">Pitch</span></td>
             <td>
-              <div style="display:flex;gap:4px;">
-                <button type="button" disabled={i === 0} onclick={() => moveItem(pitch, i, -1, onPitchChange)}>↑</button>
-                <button type="button" disabled={i === pitch.length - 1} onclick={() => moveItem(pitch, i, 1, onPitchChange)}>↓</button>
+              <div class="dictionary-actions">
+                <button type="button" aria-label={`Move ${item.name} up`} disabled={i === 0} onclick={() => moveItem(pitch, i, -1, onPitchChange)}>↑</button>
+                <button type="button" aria-label={`Move ${item.name} down`} disabled={i === pitch.length - 1} onclick={() => moveItem(pitch, i, 1, onPitchChange)}>↓</button>
                 <button type="button" class="danger" disabled={busy} onclick={() => onRemoveDictionary(item.name)}>Remove</button>
               </div>
             </td>

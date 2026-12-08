@@ -91,9 +91,9 @@ These parts of the popup do not respond to CSS.
 - **Scan overlay** outlines (debug-facing, not user-facing).
 - **Anki button** below the popup.
 - **Scrollbar** thumb (always uses the `.dimmed` color).
-- **Window size**. Controlled by `max_width_percent` and `max_height_percent` in the TOML.
+- **Window size**. Controlled by `max_width_percent` (default `35`) and `max_height_percent` in the TOML.
 - **Window position**. Computed from the cursor and monitor edges.
-- **Side panel** layout ("See also" column width and gap).
+- **Side panel** layout ("See also" column). In WebView2, `.popup-side-panel` defaults to `155px` (`max-width: 38%`) when definitions are shown, and `120px` (`max-width: 32%`) in compact mode (`.side-panel-compact`, default).
 - **Line spacing** within and between blocks (hardcoded at 4px and 10px).
 
 ## Value syntax

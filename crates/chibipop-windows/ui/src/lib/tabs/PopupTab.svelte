@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { ProfileSummaryDto, ResolvedConfig } from '../types';
+  import type { Bind, ProfileSummaryDto, ResolvedConfig } from '../types';
 
   interface Props {
     cfg: ResolvedConfig;
+    binds: Bind[];
     profiles: ProfileSummaryDto[];
     installedFonts: string[];
     overriddenFields: string[];
@@ -14,6 +15,7 @@
 
   let {
     cfg,
+    binds,
     profiles,
     installedFonts,
     overriddenFields,
@@ -24,6 +26,11 @@
   }: Props = $props();
 
   let overriddenSet = $derived(new Set(overriddenFields));
+  let hasHoldLookupBind = $derived(
+    binds.some(
+      (b) => b.enabled && b.action === 'lookup' && (b.mode === 'hold-key' || b.mode === 'hold-shift'),
+    ),
+  );
   let fontMissing = $derived(
     cfg.popup.font.trim().length > 0 &&
       installedFonts.length > 0 &&
@@ -207,26 +214,28 @@
     </div>
   </div>
 
-  <div class="field-row">
-    <div class="field-label">
-      <div class="field-label-main">
-        <span>Keep popup open on Hold release while hovered</span>
-        {#if hasOverride('popup.keep_on_hold_release')}
-          <span class="override-badge">
-            Override
-            <button type="button" class="override-reset" onclick={() => onResetOverride('popup.keep_on_hold_release')}>Reset</button>
-          </span>
-        {/if}
+  {#if hasHoldLookupBind}
+    <div class="field-row">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Keep popup open on Hold release while hovered</span>
+          {#if hasOverride('popup.keep_on_hold_release')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.keep_on_hold_release')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.</div>
       </div>
-      <div class="field-help">When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.</div>
+      <div class="field-control">
+        <label class="toggle-switch">
+          <input type="checkbox" bind:checked={cfg.popup.keep_on_hold_release} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
     </div>
-    <div class="field-control">
-      <label class="toggle-switch">
-        <input type="checkbox" bind:checked={cfg.popup.keep_on_hold_release} onchange={onDirty} />
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
-  </div>
+  {/if}
 
   {#if showAdvanced}
     <div class="field-row">
@@ -329,11 +338,37 @@
             </span>
           {/if}
         </div>
-        <div class="field-help">Places additional dictionary results beside the main result.</div>
+        <div class="field-help">Shows additional matching dictionary results in a side panel beside the main result.</div>
       </div>
       <div class="field-control">
         <label class="toggle-switch">
           <input type="checkbox" bind:checked={cfg.popup.side_panel} onchange={onDirty} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Show definitions in side panel</span>
+          {#if hasOverride('popup.side_panel_definitions')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.side_panel_definitions')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">Shows a short definition preview under each headword in the side panel.</div>
+      </div>
+      <div class="field-control">
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            bind:checked={cfg.popup.side_panel_definitions}
+            disabled={!cfg.popup.side_panel}
+            onchange={onDirty}
+          />
           <span class="toggle-slider"></span>
         </label>
       </div>
@@ -357,6 +392,30 @@
           <input type="checkbox" bind:checked={cfg.popup.sub_popups} onchange={onDirty} />
           <span class="toggle-slider"></span>
         </label>
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div class="field-label">
+        <div class="field-label-main">
+          <span>Maximum nested popup depth</span>
+          {#if hasOverride('popup.max_popup_depth')}
+            <span class="override-badge">
+              Override
+              <button type="button" class="override-reset" onclick={() => onResetOverride('popup.max_popup_depth')}>Reset</button>
+            </span>
+          {/if}
+        </div>
+        <div class="field-help">How many child popups can stack on top of the main popup (0 = replace in place with Back; default 3).</div>
+      </div>
+      <div class="field-control">
+        <input
+          type="number"
+          min="0"
+          max="8"
+          bind:value={cfg.popup.max_popup_depth}
+          oninput={onDirty}
+        />
       </div>
     </div>
 

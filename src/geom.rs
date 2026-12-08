@@ -193,6 +193,33 @@ pub fn place_popup(anchor: PhysRect, size: (i32, i32), monitor: PhysRect, gap: i
     PhysRect { x, y, w, h }
 }
 
+/// Place a child popup to the right and below `anchor`.
+pub fn place_child_popup(
+    anchor: PhysRect,
+    size: (i32, i32),
+    monitor: PhysRect,
+    offset_x: i32,
+    offset_y: i32,
+) -> PhysRect {
+    let (w, h) = size;
+    let max_x = (monitor.x + monitor.w - w).max(monitor.x);
+    let max_y = (monitor.y + monitor.h - h).max(monitor.y);
+
+    let mut x = anchor.x + anchor.w + offset_x;
+    if x + w > monitor.x + monitor.w {
+        x = anchor.x - offset_x - w;
+    }
+    x = x.clamp(monitor.x, max_x);
+
+    let mut y = anchor.y + anchor.h + offset_y;
+    if y + h > monitor.y + monitor.h {
+        y = anchor.y - offset_y - h;
+    }
+    y = y.clamp(monitor.y, max_y);
+
+    PhysRect { x, y, w, h }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +268,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn child_popup_places_right_and_below_with_edge_flips_and_clamping() {
+        let mon = r(0, 0, 1920, 1080);
+
+        let right_below = place_child_popup(r(200, 200, 40, 20), (300, 200), mon, 8, 12);
+        assert_eq!(right_below, r(248, 232, 300, 200));
+
+        let flip_left = place_child_popup(r(1700, 200, 40, 20), (300, 200), mon, 8, 12);
+        assert_eq!(flip_left, r(1392, 232, 300, 200));
+
+        let flip_above = place_child_popup(r(200, 950, 40, 20), (300, 200), mon, 8, 12);
+        assert_eq!(flip_above, r(248, 738, 300, 200));
+
+        let clamped = place_child_popup(r(10, 10, 1900, 1060), (300, 200), mon, 8, 12);
+        assert_eq!(clamped, r(0, 0, 300, 200));
     }
 
 }

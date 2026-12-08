@@ -92,13 +92,15 @@ On Nix, you can use the [flake](#nix) instead.
 4. Click **Apply**.
 
 On a new install, chibipop opens settings because no dictionary database
-exists. The first build can take a few minutes. chibipop starts lookup
-after the build completes.
+exists. The first build can take a few minutes. chibipop starts lookup live
+after the build completes without a restart.
 
-In Windows Quick Setup, use the arrows beside a dictionary to change its order within
-its type. Both dictionary views show the type. In Anki Integration, open the arrow
-beside a deck, note type, or field to see the choices from AnkiConnect. You can also
-type a name. Use the sun or moon next to Profile to change the Settings appearance.
+In Windows Quick Setup, use the arrow buttons beside a Dictionary to change its
+order within its Dictionary role. Both Quick Setup and Advanced dictionary views
+show the Dictionary role labels. In Anki Integration, open the dropdown beside a
+deck, note type, or field to select a choice from AnkiConnect, or enter a name
+manually. Use the persistent light or dark switch beside Profile to change the
+Settings appearance.
 
 ### Linux
 
@@ -205,7 +207,7 @@ change. Frequency lists and the Ranking strategy are shared by all profiles.
 Configured Binds select lookup mode, action, and an optional profile.
 Lookup Binds support Hold and Toggle.
 Anki add and static-region Binds use the displayed profile.
-Existing popups and Search windows retain their profile settings until close.
+Applying settings refreshes open popups live. Search windows retain their profile settings until close.
 Linux has no Search profile picker.
 
 See the [profile and bind reference](REFERENCE.md#profiles-and-binds).
@@ -240,6 +242,15 @@ The fixed socket verbs remain supported. See the
 - **Text language** (**Text recognition** tab) — **Windows OCR only.**
   This setting selects an installed OCR language. A plugin uses its own
   language and disables this control. Linux uses Japanese OCR.
+- **Popup settings** (**Popup** tab) — **Max width** defaults to `35%`.
+  **Hover over popup text to open sub-popups** (`popup.sub_popups`) defaults to
+  off. **Show other matching entries in side panel** (`popup.side_panel`)
+  defaults to off; on Windows, turning it off hides other matching entries
+  instead of showing them below or beside the popup.
+  **Show definitions in side panel** is off by default for a compact list.
+  **Maximum nested popup depth** defaults to `3` (`0` uses in-place drill-down
+  with `Back`). **Keep popup open on Hold release while hovered** appears only
+  when you configure a Hold lookup shortcut.
 - **Dictionaries for each language** — Windows and Linux can store a list in
   the selected profile under
   `[profiles.settings.dictionaries.per_language]`.
@@ -408,7 +419,11 @@ Editor modal before sending a note.
 
 Click **Apply** after you change the field map. To add the current word,
 use the Contextual Popup Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`,
-`Shot`, `Back`, `×`) or press the **Add current result to Anki** shortcut.
+`Snip`, `Snip & Lookup`, `Back`, `×`) or press the **Add current result to Anki**
+shortcut. While chibipop checks Anki for duplicates, one disabled `Checking...`
+button replaces both `+ Add` and `Edit & Add`. `Snip` captures a mining
+screenshot to save or attach to Anki. `Snip & Lookup` snips a screen region,
+runs OCR, copies the text to the clipboard, and opens Sentence Search.
 chibipop checks duplicates with `canAddNotesWithErrorDetail`.
 
 A heading and a line separate the definitions of different dictionaries.

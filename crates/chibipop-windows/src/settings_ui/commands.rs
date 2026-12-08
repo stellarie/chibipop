@@ -1,9 +1,7 @@
 //! Tauri commands, state, and DTOs for the Windows settings window.
 
 use super::dictionary;
-use super::ipc::{
-    ClientToDaemon, IpcClient, PopupAssetsDto, PopupShowPayload,
-};
+use super::ipc::{ClientToDaemon, IpcClient, PopupAssetsDto, PopupShowPayload};
 use super::meikiocr;
 use super::popup;
 use super::search::{self, SearchResultDto, SentenceSearchDto};
@@ -16,7 +14,7 @@ use chibipop::ui::css;
 use chibipop::ui::theme::Theme;
 use chibipop::update;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -121,8 +119,8 @@ pub struct InnerState {
     pub installed_fonts: Vec<String>,
     pub ocr_languages: Vec<OcrLanguageDto>,
     pub pending_sentence: Option<String>,
-    pub popup_show: Option<PopupShowPayload>,
-    pub popup_visible: bool,
+    pub popup_shows: HashMap<usize, PopupShowPayload>,
+    pub popup_visible: HashSet<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1071,6 +1069,9 @@ pub struct PopupInitialStateDto {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PopupPlacedRequest {
+    #[serde(default)]
+    pub depth: usize,
+    #[serde(default)]
     pub placement_id: u32,
     pub w: i32,
     pub view_h: i32,
@@ -1235,10 +1236,14 @@ pub fn reset_popup_assets(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_popup_initial_state(state: State<'_, AppState>) -> Result<PopupInitialStateDto, String> {
+pub fn get_popup_initial_state(
+    state: State<'_, AppState>,
+    depth: Option<usize>,
+) -> Result<PopupInitialStateDto, String> {
+    let d = depth.unwrap_or(0);
     let show = {
         let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-        inner.popup_show.clone()
+        inner.popup_shows.get(&d).cloned()
     };
     Ok(PopupInitialStateDto {
         show,
@@ -1253,11 +1258,13 @@ pub fn popup_placed(
 ) -> Result<(), String> {
     let handle = app.clone();
     app.run_on_main_thread(move || {
+        let depth = payload.depth;
         let id = payload.placement_id;
         if let Err(e) = popup::place(&handle, payload) {
-            popup::failed(&handle, id, e);
+            popup::failed(&handle, depth, id, e);
         }
-    }).map_err(|e| format!("scheduling popup placement: {e}"))
+    })
+    .map_err(|e| format!("scheduling popup placement: {e}"))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1266,10 +1273,20 @@ pub fn popup_action(
     action: String,
     payload: Option<String>,
     index: Option<usize>,
+    depth: Option<usize>,
+    local_x: Option<i32>,
+    local_y: Option<i32>,
 ) -> Result<(), String> {
     if let Some(ipc) = &state.ipc {
-        ipc.send(&ClientToDaemon::PopupAction { action, payload, index })
-            .map_err(|e| format!("{e:#}"))?;
+        ipc.send(&ClientToDaemon::PopupAction {
+            depth: depth.unwrap_or(0),
+            action,
+            payload,
+            index,
+            local_x,
+            local_y,
+        })
+        .map_err(|e| format!("{e:#}"))?;
     }
     Ok(())
 }
@@ -1281,9 +1298,11 @@ pub fn popup_hover_changed(
     local_x: Option<i32>,
     local_y: Option<i32>,
     query: Option<String>,
+    depth: Option<usize>,
 ) -> Result<(), String> {
     if let Some(ipc) = &state.ipc {
         ipc.send(&ClientToDaemon::PopupHoverChanged {
+            depth: depth.unwrap_or(0),
             over_popup,
             local_x,
             local_y,
@@ -1295,10 +1314,17 @@ pub fn popup_hover_changed(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn popup_scrolled(state: State<'_, AppState>, scroll: i32) -> Result<(), String> {
+pub fn popup_scrolled(
+    state: State<'_, AppState>,
+    scroll: i32,
+    depth: Option<usize>,
+) -> Result<(), String> {
     if let Some(ipc) = &state.ipc {
-        ipc.send(&ClientToDaemon::PopupScrolled { scroll })
-            .map_err(|e| format!("{e:#}"))?;
+        ipc.send(&ClientToDaemon::PopupScrolled {
+            depth: depth.unwrap_or(0),
+            scroll,
+        })
+        .map_err(|e| format!("{e:#}"))?;
     }
     Ok(())
 }
@@ -1308,9 +1334,11 @@ pub fn popup_selection_toggled(
     state: State<'_, AppState>,
     card_index: usize,
     entry_index: usize,
+    depth: Option<usize>,
 ) -> Result<(), String> {
     if let Some(ipc) = &state.ipc {
         ipc.send(&ClientToDaemon::PopupSelectionToggled {
+            depth: depth.unwrap_or(0),
             card_index,
             entry_index,
         })
@@ -1908,4 +1936,34 @@ pub fn get_system_diagnostics(_state: State<'_, AppState>) -> Result<SystemDiagn
         process_count,
         processes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_label_formats_root_and_children() {
+        assert_eq!(popup::popup_label(0), "popup");
+        assert_eq!(popup::popup_label(1), "popup-1");
+        assert_eq!(popup::popup_label(8), "popup-8");
+    }
+
+    #[test]
+    fn take_pending_sentence_clears_slot() {
+        let mut inner = InnerState {
+            form: settings::from_config(&config::Config::default(), &[]),
+            dicts: Vec::new(),
+            show_advanced: false,
+            runtime_status: RuntimeStatusDto::default(),
+            logs: String::new(),
+            installed_fonts: Vec::new(),
+            ocr_languages: Vec::new(),
+            pending_sentence: Some("日本語テスト".to_string()),
+            popup_shows: HashMap::new(),
+            popup_visible: HashSet::new(),
+        };
+        assert_eq!(inner.pending_sentence.take().as_deref(), Some("日本語テスト"));
+        assert!(inner.pending_sentence.is_none());
+    }
 }

@@ -53,6 +53,8 @@ export interface PopupConfig {
   scroll_popup: boolean;
   edge_autoscroll: boolean;
   side_panel: boolean;
+  side_panel_definitions: boolean;
+  max_popup_depth: number;
   layer: PopupLayer;
   layout_mode: LayoutMode;
   dictionary_styling: boolean;

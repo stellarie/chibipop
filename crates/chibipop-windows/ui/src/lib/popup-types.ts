@@ -67,6 +67,8 @@ export interface PopupShowPayload {
   scroll: number;
   show_back: boolean;
   side_panel: boolean;
+  side_panel_definitions: boolean;
+  depth: number;
   layout_mode: string;
   opacity: number;
   exclude_from_capture: boolean;
@@ -81,11 +83,17 @@ export interface PopupShowPayload {
 
 export interface PopupUpdatePayload {
   placement_id: number;
+  depth: number;
   scroll: number;
   show_back: boolean;
   anki_enabled: boolean;
   anki_status: string;
   selection: PopupSelectionDto | null;
+}
+
+export interface PopupHidePayload {
+  depth?: number | null;
+  min_depth?: number | null;
 }
 
 export interface PopupAssetsDto {
@@ -119,6 +127,7 @@ export type PopupActionKind =
   | 'copy_term'
   | 'sentence_search'
   | 'pick_screenshot'
+  | 'snip_lookup'
   | 'back'
   | 'dismiss'
   | 'expand_card'
@@ -133,6 +142,7 @@ export interface ChibipopPopupApi {
   copyTerm: () => Promise<void>;
   sentenceSearch: () => Promise<void>;
   pickScreenshot: () => Promise<void>;
+  snipLookup: () => Promise<void>;
   back: () => Promise<void>;
   dismiss: () => Promise<void>;
   toggleSelection: (cardIndex: number, entryIndex: number) => Promise<void>;
