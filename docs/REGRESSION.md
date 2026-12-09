@@ -943,6 +943,11 @@ That is the one number still outstanding.
 > *live-apply* checks, which is precisely the class no unit test can reach: the unit tests prove
 > the new value is computed, never that a running instance started obeying it.
 
+### Windows Settings footer in light mode
+
+Switch Settings to light mode. The footer should have a faint shadow and a visible top border.
+Switch back to dark mode and check the darker shadow.
+
 ### 1.9 Settings apply without restarting
 
 Record the PID (`Get-Process chibipop`), open Settings, change **Capture height**, press Apply.

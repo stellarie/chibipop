@@ -99,6 +99,8 @@ defines the terms. Do not restate these files.
 
 ## Code style
 
+- Use Settings theme tokens for footer colors and shadows.
+
 - **Never run a formatter.** See rule 1.
 - Render rules as terse lists. Prose explains, but a list decides.
 - A comment explains what the code does. Two lines maximum, 50 characters per
