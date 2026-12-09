@@ -451,7 +451,11 @@
       <div class="field-label">
         <div class="field-label-main"><span>Screenshot source</span></div>
         <div class="field-help">
-          Choose options ask each time. Reuse options remember the first choice. Hold Alt to switch.
+          {#if cfg.actions.screenshot.capture_mode === 'full-display'}
+            Capture the entire display where you looked up the word.
+          {:else}
+            Choose options ask each time. Reuse options remember the first choice. Hold Alt to switch.
+          {/if}
         </div>
       </div>
       <div class="field-control">
@@ -460,6 +464,7 @@
           <option value="window">Choose a window</option>
           <option value="fixed-region">Reuse one region</option>
           <option value="fixed-window">Reuse one window</option>
+          <option value="full-display">Full display</option>
         </select>
         <button
           type="button"

@@ -398,6 +398,7 @@ struct Pending {
     session: ProfileSession,
     plan: chibipop::shot::ShotPlan,
     mode: chibipop::config::ScreenshotMode,
+    anchor: Option<PhysPoint>,
 }
 fn outcome_selection(outcome: screenshot::Outcome) -> Result<Option<screenshot::Selection>> {
     match outcome {
@@ -1687,6 +1688,7 @@ impl App {
             chibipop::config::ScreenshotMode::FixedRegion => screenshot.fixed_region.is_none(),
             chibipop::config::ScreenshotMode::FixedWindow => screenshot.fixed_window.is_none(),
             chibipop::config::ScreenshotMode::Region | chibipop::config::ScreenshotMode::Window => true,
+            chibipop::config::ScreenshotMode::FullDisplay => false,
         };
         let started = Instant::now();
         let selected = match self.settle_capture_hide() {
@@ -1695,20 +1697,21 @@ impl App {
                 // `begin_capture_hide` commits all hidden surfaces. The
                 // barrier above flushes the same connection before selection.
                 self.flush_surface_notes();
+                let select = || screenshot::select(shot.mode, &geometries, shot.anchor)
+                    .and_then(outcome_selection);
                 match shot.mode {
                     chibipop::config::ScreenshotMode::FixedRegion => match screenshot.fixed_region {
                         Some(target) => screenshot::fixed_region(target)
                             .map(|rect| Some(screenshot::Selection { rect, window: None })),
-                        None => screenshot::select(shot.mode, &geometries).and_then(outcome_selection),
+                        None => select(),
                     },
                     chibipop::config::ScreenshotMode::FixedWindow => match screenshot.fixed_window.as_ref() {
                         Some(target) => screenshot::resolve_window(target, &geometries).map(Some),
-                        None => screenshot::select(shot.mode, &geometries).and_then(outcome_selection),
+                        None => select(),
                     },
                     chibipop::config::ScreenshotMode::Region
-                    | chibipop::config::ScreenshotMode::Window => {
-                        screenshot::select(shot.mode, &geometries).and_then(outcome_selection)
-                    }
+                    | chibipop::config::ScreenshotMode::Window
+                    | chibipop::config::ScreenshotMode::FullDisplay => select(),
                 }
             }
         };
@@ -3125,6 +3128,7 @@ impl App {
                         plan,
                         id,
                         mode: session.config().actions.screenshot.capture_mode,
+                        anchor: self.controller.popup().map(|view| view.anchor.center()).or(self.last_cursor),
                         session,
                     });
                 } else {

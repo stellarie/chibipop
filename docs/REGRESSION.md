@@ -948,6 +948,12 @@ That is the one number still outstanding.
 Switch Settings to light mode. The footer should have a faint shadow and a visible top border.
 Switch back to dark mode and check the darker shadow.
 
+### Windows Settings Anki dropdowns
+
+In Quick Setup and Anki Integration, open a deck, note-type, and card-field
+dropdown. Check full-width native menus and scrolling with a long list. Choose
+**Type manually**. Check that Enter saves the value and Escape cancels the edit.
+
 ### 1.9 Settings apply without restarting
 
 Record the PID (`Get-Process chibipop`), open Settings, change **Capture height**, press Apply.
@@ -2016,6 +2022,14 @@ saved targets, configuration, and scratch screenshots afterward.
    must save without an image, and the popup must return.
 4. While the region selector is active, release an active Hold key. Require the
    selector to finish without reopening lookup.
+
+#### Full display capture
+
+In the Anki settings, select **Full display** and set the maximum longest side
+to 0. Look up a word on a second display if available. On Windows, use **Snip**.
+Then enable screenshot attachment and add a scratch note. In both cases, check
+the saved image for the lookup display's full resolution, including its edges,
+and check that the popup is absent from the image. No target picker should open.
 
 #### 1.30b Fixed target persistence
 

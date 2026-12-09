@@ -63,9 +63,14 @@ fn fixed_region(target: [i32; 4]) -> Result<crate::geom::PhysRect> {
 /// a successful capture.
 pub fn select_target(
     selection: &mut crate::action::selection::RegionSelection,
-    screenshot: &crate::config::ScreenshotConfig,
+    screenshot: &ScreenshotConfig,
+    anchor: PhysPoint,
 ) -> Result<Option<SelectionTarget>> {
     let selected = match screenshot.capture_mode {
+        ScreenshotMode::FullDisplay => Some(SelectionTarget::Region(
+            crate::text::capture::display_bounds_at(anchor)
+                .context("no display found for the lookup")?,
+        )),
         ScreenshotMode::FixedRegion => match screenshot.fixed_region {
             Some(target) => Some(SelectionTarget::Region(fixed_region(target)?)),
             None => selection.run_target(screenshot.capture_mode),
@@ -94,8 +99,12 @@ pub fn has_pinned_target(screenshot: &ScreenshotConfig) -> bool {
     match screenshot.capture_mode {
         ScreenshotMode::FixedRegion => screenshot.fixed_region.is_some(),
         ScreenshotMode::FixedWindow => screenshot.fixed_window.is_some(),
-        ScreenshotMode::Region | ScreenshotMode::Window => false,
+        ScreenshotMode::Region | ScreenshotMode::Window | ScreenshotMode::FullDisplay => false,
     }
+}
+
+pub fn uses_auto_window(screenshot: &ScreenshotConfig) -> bool {
+    screenshot.capture_mode != ScreenshotMode::FullDisplay && !has_pinned_target(screenshot)
 }
 
 fn window_text(hwnd: HWND) -> String {
@@ -267,6 +276,24 @@ pub fn capture_window_at_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_display_screenshot_mode_round_trips() {
+        let cfg: ScreenshotConfig = toml::from_str(r#"capture_mode = "full-display""#).unwrap();
+        assert_eq!(cfg.capture_mode, ScreenshotMode::FullDisplay);
+        let saved = toml::to_string(&cfg).unwrap();
+        assert_eq!(toml::from_str::<ScreenshotConfig>(&saved).unwrap(), cfg);
+    }
+
+    #[test]
+    fn full_display_bypasses_auto_window_even_with_a_saved_target() {
+        let mut cfg = ScreenshotConfig::default();
+        assert!(uses_auto_window(&cfg));
+        cfg.capture_mode = ScreenshotMode::FullDisplay;
+        assert!(!uses_auto_window(&cfg));
+        cfg.fixed_region = Some([0, 0, 100, 100]);
+        assert!(!uses_auto_window(&cfg));
+    }
 
     #[test]
     fn has_pinned_target_reflects_saved_fixed_targets() {

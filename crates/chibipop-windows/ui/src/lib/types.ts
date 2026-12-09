@@ -20,7 +20,7 @@ export type SentenceMode = 'sentence' | 'line' | 'all' | 'static';
 export type SelectionButtons = 'primary-additive' | 'primary-replacing';
 export type SelectionSeparator = 'ellipsis' | 'space' | 'line-break' | 'list-items';
 export type TripleClick = 'sense' | 'sense-with-examples' | 'line';
-export type ScreenshotMode = 'region' | 'window' | 'fixed-region' | 'fixed-window';
+export type ScreenshotMode = 'region' | 'window' | 'fixed-region' | 'fixed-window' | 'full-display';
 export type ImageFormat = 'png' | 'jpeg';
 
 export type BindAction =

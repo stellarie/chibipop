@@ -7,7 +7,7 @@
 use crate::cursor::outputs::OutputGeometry;
 use anyhow::{bail, Context, Result};
 use chibipop::config::{ScreenshotMode, ScreenshotWindow};
-use chibipop::geom::PhysRect;
+use chibipop::geom::{PhysPoint, PhysRect};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Write;
@@ -50,8 +50,19 @@ pub enum Outcome {
 /// Region modes do not need a compositor query. They work on a compositor that
 /// supports `slurp` even when no Hyprland or Sway query environment is present.
 /// Window modes require an exact identity supplied by a predefined rectangle.
-pub fn select(mode: ScreenshotMode, geometries: &[OutputGeometry]) -> Result<Outcome> {
+pub fn select(
+    mode: ScreenshotMode,
+    geometries: &[OutputGeometry],
+    anchor: Option<PhysPoint>,
+) -> Result<Outcome> {
     match mode {
+        ScreenshotMode::FullDisplay => {
+            use crate::capture::geometry::{bounds_containing, known};
+            let anchor = anchor.context("no lookup position for the screenshot")?;
+            anyhow::ensure!(geometries.iter().any(known), "no display geometry for the screenshot");
+            let rect = bounds_containing(geometries, anchor);
+            Ok(Outcome::Selected(Selection { rect, window: None }))
+        }
         ScreenshotMode::Region => {
             // A window query adds click targets, but a failed or unsupported
             // query must not disable arbitrary region drags.

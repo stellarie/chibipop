@@ -477,6 +477,9 @@ Choose a mode with **Screenshot source** on the **Anki** tab.
   automatically, with sticky window or crop override.
 - **Choose a region** selects a region for each screenshot (Linux default).
 - **Choose a window** selects one visible window for each screenshot.
+- **Full display** captures the entire display where you looked up the word.
+  It skips the target picker. On Windows, **Snip** can save this picture
+  without adding an Anki card when **Attach a screenshot to cards** is off.
 - **Reuse one region** asks for one region on first use, then reuses its
   saved rectangle.
 - **Reuse one window** asks for one visible window on first use, then finds

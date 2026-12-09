@@ -262,11 +262,14 @@ pub fn hide_from(app: &AppHandle, min_depth: usize) -> Result<(), String> {
         inner.popup_visible.retain(|&d| d < min_depth);
         inner.popup_shows.retain(|&d, _| d < min_depth);
     }
+    let mut hide_error = None;
     for d in min_depth..=MAX_POPUP_DEPTH {
         let label = popup_label(d);
         if let Some(win) = app.get_webview_window(&label) {
             if let Err(e) = hide_popup_hwnd(&win) {
-                eprintln!("chibipop: hiding popup depth {d}: {e}");
+                let error = format!("hiding popup depth {d}: {e}");
+                eprintln!("chibipop: {error}");
+                hide_error.get_or_insert(error);
             }
             let _ = app.emit_to(
                 label.as_str(),
@@ -278,7 +281,7 @@ pub fn hide_from(app: &AppHandle, min_depth: usize) -> Result<(), String> {
             );
         }
     }
-    Ok(())
+    hide_error.map_or(Ok(()), Err)
 }
 
 /// Hides one popup depth on the main thread.

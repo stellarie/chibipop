@@ -832,10 +832,11 @@ pub enum ScreenshotMode {
     Window,
     FixedRegion,
     FixedWindow,
+    FullDisplay,
 }
 
 impl ScreenshotMode {
-    pub const ALL: [Self; 4] = [Self::Region, Self::Window, Self::FixedRegion, Self::FixedWindow];
+    pub const ALL: [Self; 5] = [Self::Region, Self::Window, Self::FixedRegion, Self::FixedWindow, Self::FullDisplay];
 }
 
 impl std::fmt::Display for ScreenshotMode {
@@ -845,6 +846,7 @@ impl std::fmt::Display for ScreenshotMode {
             Self::Window => "Choose a window",
             Self::FixedRegion => "Reuse one region",
             Self::FixedWindow => "Reuse one window",
+            Self::FullDisplay => "Full display",
         })
     }
 }

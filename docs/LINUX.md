@@ -220,6 +220,7 @@ The *Anki* tab sets **Screenshot source** for **Attach a screenshot to cards**.
 - **Choose a region** is the default. `slurp` lets you drag a region. On Hyprland or
   Sway, a window query also lets you click a visible window.
 - **Choose a window** uses `slurp -r` and a click on a visible window.
+- **Full display** captures the output at the lookup anchor without `slurp`.
 - **Reuse one region** asks for a region drag on first use. It saves the rectangle
   as global physical pixels and reuses it on later pictures.
 - **Reuse one window** asks for a visible window click on first use. It saves the

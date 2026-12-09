@@ -9,6 +9,7 @@ use chibipop::present::{top_expr, AnkiPopupState, Card, Presentation};
 use chibipop::select::{Coverage, Selections};
 use chibipop::ui::theme::Theme;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
@@ -16,7 +17,7 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LPARAM, WPARAM,
@@ -219,6 +220,7 @@ pub enum ClientToDaemon {
         content_h: i32,
         view_h: i32,
     },
+    PopupCaptureHidden { request_id: u32, error: Option<String> },
     PopupPlaceFailed {
         #[serde(default)]
         depth: usize,
@@ -307,6 +309,7 @@ pub enum DaemonToClient {
         payload: PopupUpdatePayload,
     },
     PopupHide,
+    PopupHideForCapture { request_id: u32 },
     PopupHideFrom {
         min_depth: usize,
     },
@@ -635,10 +638,17 @@ impl Drop for RawPipe {
     }
 }
 
+enum CaptureHideReply {
+    Hidden(u32),
+    Failed(u32, String),
+}
+
 /// Named Pipe IPC server for the settings process.
 pub struct SettingsIpcServer {
     pipe_name: String,
     rx: mpsc::Receiver<ClientToDaemon>,
+    capture_hidden: mpsc::Receiver<CaptureHideReply>,
+    next_capture_hide: Cell<u32>,
     active: Arc<Mutex<Option<RawPipe>>>,
     stop: Arc<AtomicBool>,
 }
@@ -648,6 +658,7 @@ impl SettingsIpcServer {
     pub fn start(main_tid: u32, wake_msg: u32) -> Self {
         let pipe_name = format!(r"\\.\pipe\chibipop-settings-{}", std::process::id());
         let (tx, rx) = mpsc::channel();
+        let (hidden_tx, capture_hidden) = mpsc::channel();
         let active: Arc<Mutex<Option<RawPipe>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -660,6 +671,7 @@ impl SettingsIpcServer {
                 server_loop(
                     &thread_pipe,
                     tx,
+                    hidden_tx,
                     thread_active,
                     thread_stop,
                     main_tid,
@@ -670,6 +682,8 @@ impl SettingsIpcServer {
         Self {
             pipe_name,
             rx,
+            capture_hidden,
+            next_capture_hide: Cell::new(0),
             active,
             stop,
         }
@@ -717,6 +731,27 @@ impl SettingsIpcServer {
         Ok(true)
     }
 
+    /// Wait for the host to hide its popups before a grab.
+    pub fn hide_popup_for_capture(&self) -> Result<()> {
+        let request_id = self.next_capture_hide.get().wrapping_add(1);
+        self.next_capture_hide.set(request_id);
+        if !self.try_send(&DaemonToClient::PopupHideForCapture { request_id })? {
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let remaining = deadline.checked_duration_since(Instant::now())
+                .context("timed out waiting for the popup to hide before the screenshot")?;
+            let reply = self.capture_hidden.recv_timeout(remaining)
+                .context("waiting for the popup to hide before the screenshot")?;
+            match reply {
+                CaptureHideReply::Hidden(id) if id == request_id => return Ok(()),
+                CaptureHideReply::Failed(id, error) if id == request_id => anyhow::bail!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
     /// Sends shutdown and stops the server thread.
     pub fn shutdown(&self) {
         let _ = self.send(&DaemonToClient::Shutdown);
@@ -754,6 +789,7 @@ impl Drop for SettingsIpcServer {
 fn server_loop(
     pipe_name: &str,
     tx: mpsc::Sender<ClientToDaemon>,
+    hidden: mpsc::Sender<CaptureHideReply>,
     active: Arc<Mutex<Option<RawPipe>>>,
     stop: Arc<AtomicBool>,
     main_tid: u32,
@@ -802,7 +838,7 @@ fn server_loop(
             break;
         }
 
-        read_client_loop(&active, &tx, &stop, main_tid, wake_msg);
+        read_client_loop(&active, &tx, &hidden, &stop, main_tid, wake_msg);
 
         if let Ok(mut guard) = active.lock() {
             *guard = None;
@@ -813,6 +849,7 @@ fn server_loop(
 fn read_client_loop(
     active: &Arc<Mutex<Option<RawPipe>>>,
     tx: &mpsc::Sender<ClientToDaemon>,
+    hidden: &mpsc::Sender<CaptureHideReply>,
     stop: &Arc<AtomicBool>,
     main_tid: u32,
     wake_msg: u32,
@@ -850,6 +887,14 @@ fn read_client_loop(
         while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..=pos).collect();
             if let Ok(msg) = serde_json::from_slice::<ClientToDaemon>(&line) {
+                if let ClientToDaemon::PopupCaptureHidden { request_id, error } = msg {
+                    let reply = match error {
+                        Some(error) => CaptureHideReply::Failed(request_id, error),
+                        None => CaptureHideReply::Hidden(request_id),
+                    };
+                    let _ = hidden.send(reply);
+                    continue;
+                }
                 let _ = tx.send(msg);
                 // SAFETY: `main_tid` is the daemon message loop thread.
                 unsafe {

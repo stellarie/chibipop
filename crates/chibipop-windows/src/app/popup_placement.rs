@@ -187,10 +187,19 @@ impl PopupPlacement {
         }
     }
 
-    pub(super) fn suspend(&mut self, ipc: &SettingsIpcServer) {
+    pub(super) fn suspend_for_full_display(&mut self, ipc: &SettingsIpcServer) -> anyhow::Result<()> {
+        self.mark_hidden();
+        ipc.hide_popup_for_capture()
+    }
+
+    fn mark_hidden(&mut self) {
         for slot in &mut self.slots {
             slot.delivery = Delivery::Hidden;
         }
+    }
+
+    pub(super) fn suspend(&mut self, ipc: &SettingsIpcServer) {
+        self.mark_hidden();
         if let Err(e) = ipc.try_send(&DaemonToClient::PopupHide) {
             eprintln!("chibipop: sending popup hide: {e:#}");
         }
