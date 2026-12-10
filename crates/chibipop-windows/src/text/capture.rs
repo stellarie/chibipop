@@ -178,14 +178,22 @@ impl RegionCapture for WinCapture {
 
 /// Return the monitor bounds that contain `p`.
 fn monitor_bounds_containing(p: PhysPoint) -> PhysRect {
+    display_bounds_at(p)
+        .unwrap_or(PhysRect { x: p.x - 960, y: p.y - 540, w: 1920, h: 1080 })
+}
+
+/// Return the full bounds of the nearest display.
+pub fn display_bounds_at(p: PhysPoint) -> Option<PhysRect> {
+    // SAFETY: mi is writable monitor information.
     unsafe {
         let hmon = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if GetMonitorInfoW(hmon, &mut mi).as_bool() {
             let rc = mi.rcMonitor;
-            PhysRect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top }
+            let rect = PhysRect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top };
+            (rect.w > 0 && rect.h > 0).then_some(rect)
         } else {
-            PhysRect { x: p.x - 960, y: p.y - 540, w: 1920, h: 1080 }
+            None
         }
     }
 }

@@ -5,6 +5,7 @@
   --bg-surface: #1e222a;
   --bg-surface-alt: #252a34;
   --bg-footer: #0f1115;
+  --footer-shadow: 0 -6px 18px rgba(0, 0, 0, 0.42);
   --border-subtle: #2b313d;
   --border-strong: #3a4252;
   --text-primary: #eef1f6;
@@ -687,7 +688,7 @@ button.danger:hover:not(:disabled) {
   padding: 10px 18px;
   background: var(--bg-footer);
   border-top: 1px solid var(--border-strong);
-  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--footer-shadow);
   flex-shrink: 0;
   z-index: 10;
 }
@@ -935,6 +936,7 @@ button.danger:hover:not(:disabled) {
   --bg-surface: #fff;
   --bg-surface-alt: #edf1f7;
   --bg-footer: #f9fafc;
+  --footer-shadow: 0 -2px 8px rgba(32, 44, 64, 0.10);
   --border-subtle: #d5dce7;
   --border-strong: #aab7c9;
   --text-primary: #202c40;

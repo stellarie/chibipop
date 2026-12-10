@@ -3,7 +3,7 @@
 use crate::anki;
 use crate::config::{
     resolve_engine, Config, EngineChoice, ProfileCatalog, ProfileSession, ResolvedConfig,
-    SelectionButtons, SelectionSeparator, TripleClick,
+    ScreenshotMode, SelectionButtons, SelectionSeparator, TripleClick,
 };
 use crate::controller::{
     Button, Command, Controller, ControllerConfig, Event, HitAction, LookupOutcome,
@@ -1636,6 +1636,7 @@ pub fn run(
         } else if msg.message == WM_APP_SETTINGS {
             while let Some(ipc_msg) = settings_ipc.try_recv() {
                 match ipc_msg {
+                    ClientToDaemon::PopupCaptureHidden { .. } => {}
                     ClientToDaemon::Hello => {
                         shown_runtime = None;
                         sync_runtime_status(
@@ -2116,17 +2117,20 @@ pub fn run(
                                         })
                                         .unwrap_or_default();
                                     let anki_connected = view.anki.connected;
-                                    (session, expr, fields, anki_connected)
+                                    (session, expr, fields, anki_connected, view.anchor.center())
                                 });
-                                if let Some((session, expr, fields, anki_connected)) = shot_ctx {
+                                if let Some((session, expr, fields, anki_connected, anchor)) = shot_ctx {
                                     drive!(Event::PopupLookupCancelled);
-                                    placement.borrow_mut().suspend(&settings_ipc);
                                     disarm_for_selection();
-                                    let screenshot = session.config().actions.screenshot.clone();
-                                    let selected = match crate::action::screenshot::select_target(
-                                        &mut region_selection,
-                                        &screenshot,
-                                    ) {
+                                    let screenshot = &session.config().actions.screenshot;
+                                    let hidden = suspend_for_screenshot(
+                                        &mut placement.borrow_mut(), &settings_ipc, screenshot.capture_mode,
+                                    );
+                                    let selected = match hidden.and_then(|()| {
+                                        crate::action::screenshot::select_target(
+                                            &mut region_selection, screenshot, anchor,
+                                        )
+                                    }) {
                                         Ok(Some(target)) => {
                                             let previous = cfg.clone();
                                             let previous_dicts = dicts.clone();
@@ -2141,9 +2145,14 @@ pub fn run(
                                                 settings_ipc.send(&DaemonToClient::ConfigUpdated);
                                             }
                                             crate::text::capture::capture_upscaled_by(target.rect(), 1)
+                                                .inspect_err(|e| eprintln!("chibipop: grabbing the screenshot failed: {e:#}"))
                                                 .ok()
                                         }
-                                        Ok(None) | Err(_) => None,
+                                        Ok(None) => None,
+                                        Err(e) => {
+                                            eprintln!("chibipop: resolving the screenshot target failed: {e:#}");
+                                            None
+                                        }
                                     };
                                     for event in selection_release_events(Hooks::take_configured_binds()) {
                                         drive!(event);
@@ -2157,27 +2166,23 @@ pub fn run(
                                             &resolved.actions.screenshot,
                                             &exe_dir,
                                         );
-                                        if let Some(plan) = crate::shot::plan_add(
-                                            &expr,
-                                            &fields,
-                                            resolved,
-                                            &root,
-                                            crate::shot::epoch_secs(),
-                                        ) {
-                                            let anki = anki_snapshot(&session);
-                                            let _ = screenshot_tx.send((
-                                                RequestId(0),
-                                                session,
-                                                crate::action::ScreenshotCommand {
-                                                    bgra_buf: cap.buf,
-                                                    width: cap.w,
-                                                    height: cap.h,
-                                                    plan,
-                                                    anki,
-                                                    anki_connected,
-                                                },
-                                            ));
-                                        }
+                                        let plan = crate::shot::plan_manual(
+                                            expr, fields, resolved, &root, crate::shot::epoch_secs(),
+                                        );
+                                        let attach = anki_connected && resolved.actions.screenshot.include_on_add;
+                                        let anki = anki_snapshot(&session);
+                                        let _ = screenshot_tx.send((
+                                            RequestId(0),
+                                            session,
+                                            crate::action::ScreenshotCommand {
+                                                bgra_buf: cap.buf,
+                                                width: cap.w,
+                                                height: cap.h,
+                                                plan,
+                                                anki,
+                                                anki_connected: attach,
+                                            },
+                                        ));
                                     }
                                 }
                             }
@@ -2435,15 +2440,20 @@ pub fn run(
         // Handle the OS half of screenshot-on-add outside every Command batch.
         while let Some(pending) = pending_shots.pop_front() {
             drive!(Event::PopupLookupCancelled);
-            placement.borrow_mut().suspend(&settings_ipc);
             disarm_for_selection();
-            let screenshot = pending.session.config().actions.screenshot.clone();
-            let auto_target = if !crate::action::screenshot::has_pinned_target(&screenshot) {
+            let screenshot = &pending.session.config().actions.screenshot;
+            let hidden = suspend_for_screenshot(
+                &mut placement.borrow_mut(), &settings_ipc, screenshot.capture_mode,
+            );
+            let auto_target = if crate::action::screenshot::uses_auto_window(screenshot) {
                 crate::action::screenshot::window_target_at(pending.anchor_point)
             } else {
                 None
             };
-            let selected = if let Some(target) = auto_target {
+            let selected = if let Err(error) = hidden {
+                eprintln!("chibipop: preparing the screenshot failed: {error:#}");
+                None
+            } else if let Some(target) = auto_target {
                 match crate::text::capture::capture_upscaled_by(target.rect(), 1) {
                     Ok(cap) => Some((target, cap)),
                     Err(error) => {
@@ -2454,7 +2464,8 @@ pub fn run(
             } else {
                 match crate::action::screenshot::select_target(
                     &mut region_selection,
-                    &screenshot,
+                    screenshot,
+                    pending.anchor_point,
                 ) {
                     Ok(Some(target)) => {
                         let previous = cfg.clone();
@@ -2886,6 +2897,19 @@ fn selection_release_events(
     edges.into_iter()
         .filter(|edge| edge.action == crate::config::BindAction::Lookup && !edge.down)
         .map(|edge| Event::LookupBindUp { bind_id: edge.id.to_string() })
+}
+
+fn suspend_for_screenshot(
+    placement: &mut PopupPlacement,
+    ipc: &SettingsIpcServer,
+    mode: ScreenshotMode,
+) -> Result<()> {
+    if mode == ScreenshotMode::FullDisplay {
+        placement.suspend_for_full_display(ipc)
+    } else {
+        placement.suspend(ipc);
+        Ok(())
+    }
 }
 
 /// Disarms hooks for a pump.

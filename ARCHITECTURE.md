@@ -186,7 +186,9 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   templates, and a Contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`,
   `Snip`, `Snip & Lookup`, `Back`, `×`). While `anki_status == "checking"`, one disabled
   `Checking...` button replaces both `+ Add` and `Edit & Add`. `Snip` captures a mining
-  screenshot; `Snip & Lookup` snips a region, runs OCR, copies text to the clipboard, and
+  screenshot. Full-display capture resolves the display from the lookup anchor
+  and waits for the Windows host to hide its popups before grabbing pixels.
+  `Snip & Lookup` snips a region, runs OCR, copies text to the clipboard, and
   opens Sentence Search. Child popups open right and below the hovered or clicked word
   (`place_child_popup`). Hover auto-lookup skips headwords and kanji buttons, and
   single-kanji self-links are disabled. `popup.side_panel` defaults to `false` and hides

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+
   let {
     label,
     value,
@@ -10,64 +12,77 @@
     options: string[];
     onchange: (value: string) => void;
   } = $props();
+
+  let editing = $state(false);
+  let draft = $state('');
+  let input: HTMLInputElement;
+  let select: HTMLSelectElement;
+
+  async function choose(event: Event) {
+    const picked = (event.currentTarget as HTMLSelectElement).value;
+    if (picked === 'manual') {
+      draft = value;
+      editing = true;
+      await tick();
+      input?.focus();
+      input?.select();
+    } else {
+      onchange(picked.slice('value:'.length));
+    }
+  }
+
+  async function finish(save: boolean) {
+    if (save) onchange(draft);
+    editing = false;
+    await tick();
+    select?.focus();
+  }
 </script>
 
-<div class="anki-choice">
-  <input
-    type="text"
-    aria-label={label}
-    {value}
-    oninput={(e) => onchange(e.currentTarget.value)}
-  />
-  <select
-    aria-label={`Choose ${label}`}
-    title={`Choose ${label}`}
-    disabled={!options.length}
-    value={options.includes(value) ? value : ''}
-    onchange={(e) => onchange(e.currentTarget.value)}
-  >
-    <option value="" disabled>Choose {label}</option>
+{#if editing}
+  <div class="manual-entry">
+    <input
+      type="text"
+      aria-label={label}
+      bind:this={input}
+      bind:value={draft}
+      onkeydown={(event) => {
+        if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+        event.preventDefault();
+        void finish(event.key === 'Enter');
+      }}
+    />
+    <button type="button" onclick={() => finish(true)}>Done</button>
+    <button type="button" onclick={() => finish(false)}>Cancel</button>
+  </div>
+{:else}
+  <select aria-label={label} bind:this={select} value={`value:${value}`} onchange={choose}>
+    {#if !value}
+      <option value="value:" disabled>Choose {label}</option>
+    {:else if !options.includes(value)}
+      <option value={`value:${value}`}>{value}</option>
+    {/if}
     {#each options as option}
-      <option value={option}>{option}</option>
+      <option value={`value:${option}`}>{option}</option>
     {/each}
+    <option value="manual">Type manually…</option>
   </select>
-</div>
+{/if}
 
 <style>
-  .anki-choice {
-    display: flex;
+  select {
     width: 100%;
     min-width: 0;
-    position: relative;
   }
-  .anki-choice input {
+  .manual-entry {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+  }
+  .manual-entry input {
     flex: 1;
-    width: 0;
     min-width: 0;
-    border-radius: 6px 0 0 6px;
-  }
-  .anki-choice select {
-    appearance: none;
-    flex: 0 0 32px;
-    width: 32px;
-    padding: 0;
-    border-left: 0;
-    border-radius: 0 6px 6px 0;
-    color: transparent;
-  }
-  .anki-choice option {
-    color: var(--text-primary);
-    background: var(--bg-surface);
-  }
-  .anki-choice::after {
-    content: '▾';
-    position: absolute;
-    right: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-    pointer-events: none;
-  }
-  .anki-choice:has(select:disabled)::after {
-    opacity: 0.45;
+    width: 0;
   }
 </style>

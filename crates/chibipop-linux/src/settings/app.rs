@@ -2243,11 +2243,12 @@ fn sentence_rows(app: &App) -> Vec<Element<'_, Message>> {
 
 
 /// The screenshot capture mode picker items, in display order.
-const SCREENSHOT_MODES: [(ScreenshotMode, &str); 4] = [
+const SCREENSHOT_MODES: [(ScreenshotMode, &str); 5] = [
     (ScreenshotMode::Region, "Choose a region"),
     (ScreenshotMode::Window, "Choose a window"),
     (ScreenshotMode::FixedRegion, "Reuse one region"),
     (ScreenshotMode::FixedWindow, "Reuse one window"),
+    (ScreenshotMode::FullDisplay, "Full display"),
 ];
 
 /// The screenshot format picker items, in display order.

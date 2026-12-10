@@ -269,6 +269,26 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                             eprintln!("chibipop: scheduling popup hide: {e}");
                         }
                     }
+                    DaemonToClient::PopupHideForCapture { request_id } => {
+                        let app = handle.clone();
+                        if let Err(e) = handle.run_on_main_thread(move || {
+                            let error = popup::hide_all(&app)
+                                .and_then(|()| {
+                                    // SAFETY: DwmFlush has no preconditions.
+                                    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
+                                        .map_err(|err| format!("flushing popup hide: {err}"))
+                                })
+                                .err();
+                            let state = app.state::<AppState>();
+                            if let Some(ipc) = &state.ipc {
+                                if let Err(e) = ipc.send(&ClientToDaemon::PopupCaptureHidden { request_id, error }) {
+                                    eprintln!("chibipop: acknowledging popup capture hide: {e:#}");
+                                }
+                            }
+                        }) {
+                            eprintln!("chibipop: scheduling popup capture hide: {e}");
+                        }
+                    }
                     DaemonToClient::PopupHideFrom { min_depth } => {
                         let app = handle.clone();
                         if let Err(e) = handle.run_on_main_thread(move || {

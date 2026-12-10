@@ -715,6 +715,7 @@ override. On Linux, the default is `"region"`.
 | `"window"` | Select a visible window on every screenshot. |
 | `"fixed-region"` | Select a region once, then reuse its saved physical rectangle. |
 | `"fixed-window"` | Select a window once, then resolve its saved identity before each capture. |
+| `"full-display"` | Capture the whole display at the lookup anchor without a picker or saved target. |
 
 On Linux, `slurp` provides the interactive selector. Region mode supports a click on a
 supplied window or a drag for an arbitrary region. A window metadata query supplies the

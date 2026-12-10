@@ -235,6 +235,7 @@ _Avoid_: process (code only), deconjugation steps, reasons
 ### Actions
 
 **Mining screenshot**:
+The Full display mode captures the display that contains the lookup anchor.
 The PNG or JPEG file saved beside a mined card and attached to the Anki note as a picture.
 On Windows, Auto-window mode captures the window under the lookup anchor by default, with
 sticky window or crop override. Core owns the rule with its guards, filename, picture field,

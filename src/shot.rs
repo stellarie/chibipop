@@ -54,10 +54,11 @@ pub fn plan_add(
     if !cfg.actions.screenshot.include_on_add {
         return None;
     }
-    Some(make_plan(expr.to_string(), fields.clone(), cfg, save_root, now))
+    Some(plan_manual(expr.to_string(), fields.clone(), cfg, save_root, now))
 }
 
-fn make_plan(
+/// Plan a screenshot the user requests directly.
+pub fn plan_manual(
     expr: String,
     fields: HashMap<String, String>,
     cfg: &ResolvedConfig,
