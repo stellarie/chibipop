@@ -31,7 +31,7 @@ crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
   ui/render/            Direct2D paint, DirectWrite TextMeasure adapter.
   settings_ipc.rs       Named Pipe IPC server and `settings-ui` child launcher.
   settings_ui/          Embedded Tauri v2 backend (Settings, Popup, Search, Anki Editor, Diagnostics).
-crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Simple/Advanced Settings, Popup, Search, Anki Editor).
+crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Settings, Popup, Search, Anki Editor, Update).
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
 themes/ plugins/ data/  CSS themes; bundled meikiocr; deconjugator.json.
@@ -384,11 +384,13 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   (`crates/chibipop-windows/src/settings_ui/` and `crates/chibipop-windows/ui/`).
   In live mode, the daemon spawns `chibipop.exe settings-ui` and communicates over
   a Windows Named Pipe using JSON-lines messages.
-- Windows Settings offers two modes:
-  - **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries, Lookup & Shortcuts
+- Windows Settings shows all sidebar categories at all times with no Simple/Advanced view toggle:
+  - `Quick Setup` at the top of the sidebar: one-page dashboard for Dictionaries, Lookup & Shortcuts
     (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
-  - **Advanced Mode**: `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and
-    System Diagnostics for CPU, RAM, GPU, and Processes), and bottom-pinned `Search`.
+  - `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and System Diagnostics for CPU,
+    RAM, GPU, and Processes), and `Search`.
+  - `Update` at the bottom of the sidebar below `Search`: checks for releases, opens a confirmation
+    modal with GitHub release notes and changelog before applying an update, and restarts after install.
 - **Popup Studio** (Windows) provides a 3-tab (`CSS | HTML | JS`) editor with live preview,
   a `? Hints` overlay, a default HTML layout reference, custom HTML templates, and an
   Available Tags + Custom Tags & Preview modal.

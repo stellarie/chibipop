@@ -6,7 +6,6 @@
     cfg: ResolvedConfig;
     binds: Bind[];
     profiles: ProfileSummaryDto[];
-    showAdvanced: boolean;
     onDirty: () => void;
     onBindsChange: (next: Bind[]) => void;
   }
@@ -15,7 +14,6 @@
     cfg,
     binds,
     profiles,
-    showAdvanced,
     onDirty,
     onBindsChange,
   }: Props = $props();
@@ -133,16 +131,13 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Lookup behavior</h2>
-      <p class="section-subtitle">Choose between continuous pointer tracking and hotkey triggers.</p>
     </div>
   </div>
 
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Follow pointer</span></div>
-      <div class="field-help">
-        Runs lookups as the pointer moves. Not available while a Screen lookup bind is enabled.
-      </div>
+      <div class="field-help">Unavailable while a Screen lookup bind is enabled.</div>
       {#if hasEnabledLookupBind}
         <div class="inline-note">
           Locked off because an enabled Screen lookup bind exists below. Disable or remove it to use Follow pointer.
@@ -167,9 +162,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Configured shortcuts</h2>
-      <p class="section-subtitle">
-        Edit actions, key combinations, lookup modes, enabled state, and profile overrides.
-      </p>
     </div>
     <div class="section-actions">
       <button type="button" onclick={addBind}>+ Add shortcut</button>
@@ -308,50 +300,46 @@
   </div>
 </section>
 
-{#if showAdvanced}
-  <section class="section-card">
-    <div class="section-header">
-      <div class="section-header-text">
-        <h2 class="section-title">Clipboard & Selection Actions</h2>
-        <p class="section-subtitle">Configure how OCR copy and selected-text shortcuts open search.</p>
-      </div>
+<section class="section-card">
+  <div class="section-header">
+    <div class="section-header-text">
+      <h2 class="section-title">Clipboard & Selection Actions</h2>
     </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>After copying, open sentence search</span></div>
-        <div class="field-help">Turn this off to copy the text only.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input
-            type="checkbox"
-            checked={getOcrOpenSentence()}
-            onchange={(e) => setOcrOpenSentence((e.currentTarget as HTMLInputElement).checked)}
-          />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>After copying, open sentence search</span></div>
     </div>
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input
+          type="checkbox"
+          checked={getOcrOpenSentence()}
+          onchange={(e) => setOcrOpenSentence((e.currentTarget as HTMLInputElement).checked)}
+        />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Send selected text to sentence search</span></div>
-        <div class="field-help">Turn this off to show the normal dictionary popup near the selection.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input
-            type="checkbox"
-            bind:checked={cfg.actions.search.selected_opens_sentence_search}
-            onchange={onDirty}
-          />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Send selected text to sentence search</span></div>
+      <div class="field-help">When off, shows the dictionary popup near the selection.</div>
     </div>
-  </section>
-{/if}
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input
+          type="checkbox"
+          bind:checked={cfg.actions.search.selected_opens_sentence_search}
+          onchange={onDirty}
+        />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
+</section>
 
 <style>
   .shortcuts-table {

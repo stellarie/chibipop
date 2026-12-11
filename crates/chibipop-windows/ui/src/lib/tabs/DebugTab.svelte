@@ -48,7 +48,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">System Diagnostics</h2>
-      <p class="section-subtitle">Live resource usage consumed by Chibipop.</p>
     </div>
     <button
       type="button"
@@ -136,14 +135,12 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Diagnostics</h2>
-      <p class="section-subtitle">Visual overlays, reader logging, and in-memory cache controls.</p>
     </div>
   </div>
 
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Outline the captured area</span></div>
-      <div class="field-help">Shows the exact screen area used for each lookup.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -156,7 +153,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Show the active text reader</span></div>
-      <div class="field-help">Displays which reader handled the latest lookup.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -169,7 +165,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Show extension messages</span></div>
-      <div class="field-help">Displays diagnostic messages from the selected text reader.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -182,7 +177,7 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Clear lookup cache</span></div>
-      <div class="field-help">Clears OCR, dictionary, and decoded media caches without changing files.</div>
+      <div class="field-help">Clears in-memory OCR, dictionary, and media caches without changing files.</div>
     </div>
     <div class="field-control">
       {#if confirmingClear}

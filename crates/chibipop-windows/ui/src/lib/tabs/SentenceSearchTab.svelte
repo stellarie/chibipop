@@ -133,7 +133,7 @@
       placeholder="Paste or type a Japanese sentence (e.g. 今日はとても良い天気ですね)..."
     ></textarea>
     <div class="sentence-actions">
-      <span class="hint">Type or paste a sentence, then click any character below to look up words.</span>
+      <span class="hint">Click any character below to look up words.</span>
       <div class="action-btns">
         {#if text}
           <button type="button" onclick={handleClear}>Clear</button>

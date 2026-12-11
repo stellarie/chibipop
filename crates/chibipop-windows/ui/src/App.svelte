@@ -25,12 +25,11 @@
     quitApp,
     reloadFromDisk,
     repairDictionaryDb,
-    setShowAdvanced,
     submitAnkiEditor,
     takePendingSentence,
     writeEditedAnkiCard,
   } from './lib/api';
-  import { SIMPLE_TABS, TAB_GROUPS, TABS, type NavTabId } from './lib/layout';
+  import { TAB_GROUPS, TABS, type NavTabId } from './lib/layout';
   import type {
     Bind,
     DictionaryItemDto,
@@ -60,11 +59,15 @@
   import SentenceSearchTab from './lib/tabs/SentenceSearchTab.svelte';
   import ShortcutsTab from './lib/tabs/ShortcutsTab.svelte';
   import SimpleSetupTab from './lib/tabs/SimpleSetupTab.svelte';
+  import UpdateTab from './lib/tabs/UpdateTab.svelte';
 
   const MAX_LOG_CHARS = 120_000;
-  const TOP_GROUPS = TAB_GROUPS.filter((g) => g !== 'Search');
+  const QUICK_SETUP_TABS = TABS.filter((t) => t.group === 'Quick Setup');
+  const MIDDLE_GROUPS = TAB_GROUPS.filter(
+    (g) => g !== 'Quick Setup' && g !== 'Search' && g !== 'Update',
+  );
   const SEARCH_TABS = TABS.filter((t) => t.group === 'Search');
-  const ALL_TABS = [...SIMPLE_TABS, ...TABS];
+  const UPDATE_TABS = TABS.filter((t) => t.group === 'Update');
 
   let state = $state<SettingsStateDto | null>(null);
   let activeTab = $state<NavTabId>('quick-setup');
@@ -126,12 +129,8 @@
   let ankiEditorSaving = $state(false);
   let ankiEditorError = $state<string | null>(null);
 
-  let visibleTabs = $derived(
-    TABS.filter((t) => !t.advancedOnly || (state?.show_advanced ?? false)),
-  );
-
   let activeTabMeta = $derived(
-    ALL_TABS.find((t) => t.id === activeTab) ?? SIMPLE_TABS[0],
+    TABS.find((t) => t.id === activeTab) ?? TABS[0],
   );
 
   let activeProfile = $derived(
@@ -187,13 +186,13 @@
       takePendingSentence().catch(() => {});
     } else if (!preserveTab) {
       if (next.initial_tab) {
-        const match = ALL_TABS.find((t) => t.id === next.initial_tab);
+        const match = TABS.find((t) => t.id === next.initial_tab);
         if (match) {
           activeTab = match.id;
           return;
         }
       }
-      activeTab = next.show_advanced ? 'popup' : 'quick-setup';
+      activeTab = 'quick-setup';
     }
   }
 
@@ -245,9 +244,6 @@
       onSelectTab((tab) => {
         const match = TABS.find((t) => t.id === tab);
         if (match) {
-          if (match.advancedOnly && state && !state.show_advanced) {
-            state.show_advanced = true;
-          }
           activeTab = match.id;
         }
       }),
@@ -360,23 +356,6 @@
     } finally {
       busy = false;
       progressStatus = '';
-    }
-  }
-
-  async function handleToggleAdvanced(next: boolean) {
-    if (!state) return;
-    state.show_advanced = next;
-    if (next) {
-      if (activeTab === 'quick-setup') {
-        activeTab = 'popup';
-      }
-    } else if (activeTab !== 'dictionary-search' && activeTab !== 'sentence-search') {
-      activeTab = 'quick-setup';
-    }
-    try {
-      await setShowAdvanced(next);
-    } catch (err) {
-      setStatus(String(err), true);
     }
   }
 
@@ -726,63 +705,72 @@
 
     <div class="app-body">
       <nav class="sidebar" aria-label="Settings sections">
-        {#if !state.show_advanced}
-          <div class="nav-group">
-            <div class="nav-group-title">Setup</div>
-            {#each SIMPLE_TABS as tab (tab.id)}
-              <button
-                type="button"
-                class="nav-item"
-                class:active={activeTab === tab.id}
-                onclick={() => (activeTab = tab.id)}
-              >
-                <span>{tab.label}</span>
-                <span class="nav-badges">
-                  {#if stagedDictCount > 0}
-                    <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
-                  {/if}
-                  {#if tabHasWarning(tab.id)}
-                    <span class="nav-dot" title="Needs attention"></span>
-                  {/if}
-                </span>
-              </button>
-            {/each}
-          </div>
-        {:else}
-          {#each TOP_GROUPS as group}
-            {@const groupTabs = visibleTabs.filter((t) => t.group === group)}
-            {#if groupTabs.length > 0}
-              <div class="nav-group">
-                <div class="nav-group-title">{group}</div>
-                {#each groupTabs as tab (tab.id)}
-                  <button
-                    type="button"
-                    class="nav-item"
-                    class:active={activeTab === tab.id}
-                    onclick={() => (activeTab = tab.id)}
-                  >
-                    <span>{tab.label}</span>
-                    <span class="nav-badges">
-                      {#if tab.id === 'dictionaries' && stagedDictCount > 0}
-                        <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
-                      {/if}
-                      {#if tabHasWarning(tab.id)}
-                        <span class="nav-dot" title="Needs attention"></span>
-                      {/if}
-                    </span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
+        <div class="nav-group">
+          <div class="nav-group-title">Quick Setup</div>
+          {#each QUICK_SETUP_TABS as tab (tab.id)}
+            <button
+              type="button"
+              class="nav-item"
+              class:active={activeTab === tab.id}
+              onclick={() => (activeTab = tab.id)}
+            >
+              <span>{tab.label}</span>
+              <span class="nav-badges">
+                {#if stagedDictCount > 0}
+                  <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                {/if}
+                {#if tabHasWarning(tab.id)}
+                  <span class="nav-dot" title="Needs attention"></span>
+                {/if}
+              </span>
+            </button>
           {/each}
-        {/if}
+        </div>
 
-        <div
-          class="nav-group"
-          style="margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle);"
-        >
+        {#each MIDDLE_GROUPS as group}
+          {@const groupTabs = TABS.filter((t) => t.group === group)}
+          {#if groupTabs.length > 0}
+            <div class="nav-group">
+              <div class="nav-group-title">{group}</div>
+              {#each groupTabs as tab (tab.id)}
+                <button
+                  type="button"
+                  class="nav-item"
+                  class:active={activeTab === tab.id}
+                  onclick={() => (activeTab = tab.id)}
+                >
+                  <span>{tab.label}</span>
+                  <span class="nav-badges">
+                    {#if tab.id === 'dictionaries' && stagedDictCount > 0}
+                      <span class="nav-pill" title="Staged dictionary changes">{stagedDictCount}</span>
+                    {/if}
+                    {#if tabHasWarning(tab.id)}
+                      <span class="nav-dot" title="Needs attention"></span>
+                    {/if}
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        {/each}
+
+        <div class="nav-group sidebar-footer-group">
           <div class="nav-group-title">Search</div>
           {#each SEARCH_TABS as tab (tab.id)}
+            <button
+              type="button"
+              class="nav-item"
+              class:active={activeTab === tab.id}
+              onclick={() => (activeTab = tab.id)}
+            >
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+        </div>
+
+        <div class="nav-group sidebar-update-group">
+          <div class="nav-group-title">Update</div>
+          {#each UPDATE_TABS as tab (tab.id)}
             <button
               type="button"
               class="nav-item"
@@ -799,14 +787,16 @@
         <SetupBanners
           warnings={state.setup_warnings}
           runtimeStatus={state.runtime_status}
-          onNavigate={(tab) => (activeTab = state?.show_advanced ? tab : 'quick-setup')}
+          onNavigate={(tab) => (activeTab = tab)}
         />
 
         <div class="tab-scroll">
           <div class="tab-content">
             <header class="page-header">
               <h2 class="page-title">{activeTabMeta.label}</h2>
-              <p class="page-subtitle">{activeTabMeta.description}</p>
+              {#if activeTabMeta.description}
+                <p class="page-subtitle">{activeTabMeta.description}</p>
+              {/if}
             </header>
 
             {#if activeTab === 'quick-setup'}
@@ -883,7 +873,6 @@
                 profiles={state.profiles}
                 installedFonts={state.installed_fonts}
                 overriddenFields={activeProfile?.overridden_fields ?? []}
-                showAdvanced={state.show_advanced}
                 onDirty={markDirty}
                 onOpenCssEditor={() => (cssModalOpen = true)}
                 onResetOverride={(path) => handleProfileAction({ kind: 'reset_override', path })}
@@ -905,7 +894,6 @@
                 cfg={state.cfg}
                 binds={state.binds}
                 profiles={state.profiles}
-                showAdvanced={state.show_advanced}
                 onDirty={markDirty}
                 onBindsChange={(next: Bind[]) => {
                   if (state) state.binds = next;
@@ -968,7 +956,6 @@
                 cfg={state.cfg}
                 ocrLanguages={state.ocr_languages}
                 plugins={state.plugins}
-                showAdvanced={state.show_advanced}
                 onDirty={markDirty}
               />
             {:else if activeTab === 'anki'}
@@ -976,7 +963,6 @@
                 cfg={state.cfg}
                 fieldMap={state.field_map}
                 fieldSources={state.field_sources}
-                showAdvanced={state.show_advanced}
                 {screenshotResetTargets}
                 {ankiDecks}
                 {ankiModels}
@@ -1015,6 +1001,12 @@
                 logs={state.logs}
                 onCopyStatus={(text) => setStatus(text, false)}
               />
+            {:else if activeTab === 'update'}
+              <UpdateTab
+                version={state.version}
+                repoUrl={state.repo_url}
+                onStatus={setStatus}
+              />
             {/if}
           </div>
         </div>
@@ -1023,13 +1015,11 @@
 
     <FooterBar
       mode={state.mode}
-      showAdvanced={state.show_advanced}
       {dirty}
       {busy}
       {statusText}
       {statusIsError}
       runtimeStatus={state.runtime_status}
-      onToggleAdvanced={handleToggleAdvanced}
       onApply={handleApply}
       onQuit={handleQuit}
     />

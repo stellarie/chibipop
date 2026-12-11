@@ -57,8 +57,6 @@ const OCR_CANDIDATES: &[(&str, &str)] = &[
 pub struct WindowPrefs {
     pub x: Option<i32>,
     pub y: Option<i32>,
-    #[serde(default)]
-    pub show_advanced: bool,
 }
 
 impl WindowPrefs {
@@ -113,7 +111,6 @@ pub struct AppState {
 pub struct InnerState {
     pub form: SettingsForm,
     pub dicts: Vec<DictInfo>,
-    pub show_advanced: bool,
     pub runtime_status: RuntimeStatusDto,
     pub logs: String,
     pub installed_fonts: Vec<String>,
@@ -174,7 +171,6 @@ pub struct SettingsStateDto {
     pub version: String,
     pub repo_url: String,
     pub initial_tab: Option<String>,
-    pub show_advanced: bool,
     pub profile_id: String,
     pub default_profile_id: String,
     pub profiles: Vec<ProfileSummaryDto>,
@@ -253,6 +249,16 @@ pub struct CssDocumentDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckDto {
+    pub available: bool,
+    pub current_version: String,
+    pub tag: Option<String>,
+    pub changelog: String,
+    pub release_url: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateApplyDto {
     pub updated: bool,
     pub restart_required: bool,
     pub tag: Option<String>,
@@ -454,7 +460,6 @@ pub fn build_state_dto(state: &AppState, inner: &InnerState) -> SettingsStateDto
         version: env!("CARGO_PKG_VERSION").to_string(),
         repo_url: REPO_URL.to_string(),
         initial_tab: state.initial_tab.clone(),
-        show_advanced: inner.show_advanced,
         profile_id: form.profile_id.clone(),
         default_profile_id: form.catalog.default_profile.clone(),
         profiles,
@@ -1358,6 +1363,30 @@ pub fn check_for_updates() -> Result<UpdateCheckDto, String> {
     let current = env!("CARGO_PKG_VERSION");
     match update::check(current) {
         Ok(None) => Ok(UpdateCheckDto {
+            available: false,
+            current_version: current.to_string(),
+            tag: None,
+            changelog: String::new(),
+            release_url: None,
+            message: format!("Up to date (v{current})."),
+        }),
+        Ok(Some(release)) => Ok(UpdateCheckDto {
+            available: true,
+            current_version: current.to_string(),
+            tag: Some(release.tag.clone()),
+            changelog: release.body,
+            release_url: release.html_url,
+            message: format!("Update {} is available.", release.tag),
+        }),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn apply_update() -> Result<UpdateApplyDto, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    match update::check(current) {
+        Ok(None) => Ok(UpdateApplyDto {
             updated: false,
             restart_required: false,
             tag: None,
@@ -1365,7 +1394,7 @@ pub fn check_for_updates() -> Result<UpdateCheckDto, String> {
         }),
         Ok(Some(release)) => {
             update::download_and_replace(&release).map_err(|e| format!("{e:#}"))?;
-            Ok(UpdateCheckDto {
+            Ok(UpdateApplyDto {
                 updated: true,
                 restart_required: true,
                 tag: Some(release.tag.clone()),
@@ -1618,18 +1647,6 @@ pub fn write_edited_anki_card(
         Ok(anki::WriteResult::Updated(_)) => Ok("Updated in Anki".to_string()),
         Err(e) => Err(format!("{e:#}")),
     }
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn set_show_advanced(state: State<'_, AppState>, show_advanced: bool) -> Result<(), String> {
-    {
-        let mut inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-        inner.show_advanced = show_advanced;
-    }
-    let mut prefs = WindowPrefs::load(&state.window_prefs_path);
-    prefs.show_advanced = show_advanced;
-    prefs.save(&state.window_prefs_path);
-    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1954,7 +1971,6 @@ mod tests {
         let mut inner = InnerState {
             form: settings::from_config(&config::Config::default(), &[]),
             dicts: Vec::new(),
-            show_advanced: false,
             runtime_status: RuntimeStatusDto::default(),
             logs: String::new(),
             installed_fonts: Vec::new(),

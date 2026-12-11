@@ -8,7 +8,6 @@
     cfg: ResolvedConfig;
     fieldMap: FieldMapping[];
     fieldSources: string[];
-    showAdvanced: boolean;
     screenshotResetTargets: boolean;
     ankiDecks: string[];
     ankiModels: string[];
@@ -27,7 +26,6 @@
     cfg,
     fieldMap,
     fieldSources,
-    showAdvanced,
     screenshotResetTargets,
     ankiDecks,
     ankiModels,
@@ -201,7 +199,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Enable Anki</span></div>
-      <div class="field-help">Turns on the Anki Add button and Anki shortcut actions.</div>
       {#if ankiStatus}
         <div class="field-help" style="color:var(--text-secondary);">{ankiStatus}</div>
       {/if}
@@ -218,7 +215,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Deck</span></div>
-        <div class="field-help">New cards are added here.</div>
       </div>
       <div class="field-control">
         <AnkiChoice
@@ -236,7 +232,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Note type</span></div>
-        <div class="field-help">Controls which card fields Chibipop fills.</div>
       </div>
       <div class="field-control">
         <AnkiChoice
@@ -249,43 +244,40 @@
     </div>
   </div>
 
-  {#if showAdvanced}
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Connection address</span></div>
-        <div class="field-help">Leave unchanged unless AnkiConnect uses another address.</div>
-      </div>
-      <div class="field-control">
-        <input type="text" bind:value={cfg.anki.url} oninput={onDirty} style="width:220px;" />
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Connection address</span></div>
+      <div class="field-help">Leave unchanged unless AnkiConnect uses another address.</div>
     </div>
+    <div class="field-control">
+      <input type="text" bind:value={cfg.anki.url} oninput={onDirty} style="width:220px;" />
+    </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Notify after adding a card</span></div>
-        <div class="field-help">Shows a tray notification after each successful add.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input type="checkbox" bind:checked={cfg.anki.notify_on_add} onchange={onDirty} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Notify after adding a card</span></div>
     </div>
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.anki.notify_on_add} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Update cards already in this deck</span></div>
-        <div class="field-help">Off: skip words this deck already has. On: update that card. Other decks do not count.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input type="checkbox" bind:checked={cfg.anki.overwrite_duplicates} onchange={onDirty} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Update cards already in this deck</span></div>
+      <div class="field-help">Off: skip words this deck already has. On: update that card. Other decks do not count.</div>
     </div>
-  {/if}
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.anki.overwrite_duplicates} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 </section>
 
 <section class="section-card">
@@ -414,16 +406,13 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Screenshots & Card Content</h2>
-      <p class="section-subtitle">Configure card editing, screenshot capture, and definition formatting.</p>
     </div>
   </div>
 
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Edit card fields before adding</span></div>
-      <div class="field-help">
-        Opens a field editor before sending each card to Anki. Right-clicking the popup Add button also opens the editor.
-      </div>
+      <div class="field-help">Right-clicking the popup Add button also opens the editor.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -436,7 +425,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Attach a screenshot to cards</span></div>
-      <div class="field-help">Captures the configured area when adding an Anki card.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -446,122 +434,116 @@
     </div>
   </div>
 
-  {#if showAdvanced}
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Screenshot source</span></div>
-        <div class="field-help">
-          {#if cfg.actions.screenshot.capture_mode === 'full-display'}
-            Capture the entire display where you looked up the word.
-          {:else}
-            Choose options ask each time. Reuse options remember the first choice. Hold Alt to switch.
-          {/if}
-        </div>
-      </div>
-      <div class="field-control">
-        <select bind:value={cfg.actions.screenshot.capture_mode} onchange={onDirty}>
-          <option value="region">Choose a region</option>
-          <option value="window">Choose a window</option>
-          <option value="fixed-region">Reuse one region</option>
-          <option value="fixed-window">Reuse one window</option>
-          <option value="full-display">Full display</option>
-        </select>
-        <button
-          type="button"
-          disabled={screenshotResetTargets}
-          onclick={onResetScreenshotTargets}
-        >
-          {screenshotResetTargets ? 'Target will reset' : 'Reset saved target'}
-        </button>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Screenshot source</span></div>
+      <div class="field-help">
+        {#if cfg.actions.screenshot.capture_mode === 'full-display'}
+          Capture the entire display where you looked up the word.
+        {:else}
+          Choose options ask each time. Reuse options remember the first choice. Hold Alt to switch.
+        {/if}
       </div>
     </div>
+    <div class="field-control">
+      <select bind:value={cfg.actions.screenshot.capture_mode} onchange={onDirty}>
+        <option value="region">Choose a region</option>
+        <option value="window">Choose a window</option>
+        <option value="fixed-region">Reuse one region</option>
+        <option value="fixed-window">Reuse one window</option>
+        <option value="full-display">Full display</option>
+      </select>
+      <button
+        type="button"
+        disabled={screenshotResetTargets}
+        onclick={onResetScreenshotTargets}
+      >
+        {screenshotResetTargets ? 'Target will reset' : 'Reset saved target'}
+      </button>
+    </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Screenshot output</span></div>
-        <div class="field-help">Image format, compression, max longest side (0 = full), and save folder.</div>
-      </div>
-      <div class="field-control" style="flex-wrap:wrap;justify-content:flex-end;">
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Screenshot output</span></div>
+      <div class="field-help">Max size is the longest side (0 = full).</div>
+    </div>
+    <div class="field-control" style="flex-wrap:wrap;justify-content:flex-end;">
+      <label class="sub-field">
+        <span class="sub-field-label">Format</span>
+        <select bind:value={cfg.actions.screenshot.image_format} onchange={onDirty}>
+          <option value="png">PNG</option>
+          <option value="jpeg">JPEG</option>
+        </select>
+      </label>
+      {#if cfg.actions.screenshot.image_format === 'jpeg'}
         <label class="sub-field">
-          <span class="sub-field-label">Format</span>
-          <select bind:value={cfg.actions.screenshot.image_format} onchange={onDirty}>
-            <option value="png">PNG</option>
-            <option value="jpeg">JPEG</option>
-          </select>
-        </label>
-        {#if cfg.actions.screenshot.image_format === 'jpeg'}
-          <label class="sub-field">
-            <span class="sub-field-label">JPEG quality</span>
-            <input
-              type="number"
-              min="1"
-              max="100"
-              bind:value={cfg.actions.screenshot.jpeg_quality}
-              oninput={onDirty}
-            />
-          </label>
-        {/if}
-        <label class="sub-field">
-          <span class="sub-field-label">Max size (px)</span>
+          <span class="sub-field-label">JPEG quality</span>
           <input
             type="number"
-            min="0"
-            bind:value={cfg.actions.screenshot.max_size}
+            min="1"
+            max="100"
+            bind:value={cfg.actions.screenshot.jpeg_quality}
             oninput={onDirty}
           />
         </label>
-        <label class="sub-field">
-          <span class="sub-field-label">Save folder</span>
-          <input
-            type="text"
-            bind:value={cfg.actions.screenshot.save_dir}
-            oninput={onDirty}
-            style="width:150px;"
-          />
-        </label>
-      </div>
+      {/if}
+      <label class="sub-field">
+        <span class="sub-field-label">Max size (px)</span>
+        <input
+          type="number"
+          min="0"
+          bind:value={cfg.actions.screenshot.max_size}
+          oninput={onDirty}
+        />
+      </label>
+      <label class="sub-field">
+        <span class="sub-field-label">Save folder</span>
+        <input
+          type="text"
+          bind:value={cfg.actions.screenshot.save_dir}
+          oninput={onDirty}
+          style="width:150px;"
+        />
+      </label>
     </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Include the dictionary name</span></div>
-        <div class="field-help">Puts the name of each dictionary before its definitions in the card.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input type="checkbox" bind:checked={cfg.anki.include_dictionary_name} onchange={onDirty} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Include the dictionary name</span></div>
     </div>
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.anki.include_dictionary_name} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Use the first dictionary only</span></div>
-        <div class="field-help">Ignores lower-priority dictionary entries when building the card.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input type="checkbox" bind:checked={cfg.anki.first_dict_only} onchange={onDirty} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Use the first dictionary only</span></div>
     </div>
-  {/if}
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.anki.first_dict_only} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 </section>
 
 <section class="section-card">
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Sentence & Text Selection</h2>
-      <p class="section-subtitle">Control how example sentences and selected popup text are captured.</p>
     </div>
   </div>
 
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Sentence source</span></div>
-      <div class="field-help">Chooses which text Chibipop puts into the card's sentence field.</div>
     </div>
     <div class="field-control">
       <select bind:value={cfg.anki.sentence_mode} onchange={onDirty}>
@@ -586,51 +568,46 @@
     </div>
   </div>
 
-  {#if showAdvanced}
-    <div class="field-grid-2">
-      <div class="stacked-field">
-        <div class="field-label">
-          <div class="field-label-main"><span>Primary click behavior</span></div>
-          <div class="field-help">Choose whether the primary mouse button adds to or replaces the current selection.</div>
-        </div>
-        <div class="field-control">
-          <select bind:value={cfg.anki.selection_buttons} onchange={onDirty}>
-            <option value="primary-additive">Add to selection</option>
-            <option value="primary-replacing">Replace selection</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="stacked-field">
-        <div class="field-label">
-          <div class="field-label-main"><span>Join selected text with</span></div>
-          <div class="field-help">Chooses the separator inserted between selected fragments.</div>
-        </div>
-        <div class="field-control">
-          <select bind:value={cfg.anki.selection_separator} onchange={onDirty}>
-            <option value="ellipsis">Ellipsis (...)</option>
-            <option value="space">Space</option>
-            <option value="line-break">Line break</option>
-            <option value="list-items">List items</option>
-          </select>
-        </div>
-      </div>
-    </div>
-
-    <div class="field-row">
+  <div class="field-grid-2">
+    <div class="stacked-field">
       <div class="field-label">
-        <div class="field-label-main"><span>Triple-click selects</span></div>
-        <div class="field-help">Choose a meaning, a meaning with examples, or a complete line.</div>
+        <div class="field-label-main"><span>Primary click behavior</span></div>
       </div>
       <div class="field-control">
-        <select bind:value={cfg.anki.triple_click} onchange={onDirty}>
-          <option value="sense">Meaning</option>
-          <option value="sense-with-examples">Meaning with examples</option>
-          <option value="line">Complete line</option>
+        <select bind:value={cfg.anki.selection_buttons} onchange={onDirty}>
+          <option value="primary-additive">Add to selection</option>
+          <option value="primary-replacing">Replace selection</option>
         </select>
       </div>
     </div>
-  {/if}
+
+    <div class="stacked-field">
+      <div class="field-label">
+        <div class="field-label-main"><span>Join selected text with</span></div>
+      </div>
+      <div class="field-control">
+        <select bind:value={cfg.anki.selection_separator} onchange={onDirty}>
+          <option value="ellipsis">Ellipsis (...)</option>
+          <option value="space">Space</option>
+          <option value="line-break">Line break</option>
+          <option value="list-items">List items</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Triple-click selects</span></div>
+    </div>
+    <div class="field-control">
+      <select bind:value={cfg.anki.triple_click} onchange={onDirty}>
+        <option value="sense">Meaning</option>
+        <option value="sense-with-examples">Meaning with examples</option>
+        <option value="line">Complete line</option>
+      </select>
+    </div>
+  </div>
 </section>
 
 <style>

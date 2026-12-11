@@ -305,10 +305,13 @@ Windows settings run in an embedded Tauri v2 + Svelte 5 window inside `chibipop.
 (spawned as `chibipop.exe settings-ui` in live mode and communicating over a Windows Named Pipe).
 The same embedded UI provides:
 
-- **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries, Lookup & Shortcuts
-  (`+ Add Screen lookup key` and release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
-- **Advanced Mode**: `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and
-  System Diagnostics for CPU, RAM, GPU, and Processes), and bottom-pinned `Search`.
+- **Unified Settings Sidebar**: shows all categories at all times with no Simple/Advanced view toggle:
+  `Quick Setup` at the top (one-page dashboard for Dictionaries, Lookup & Shortcuts with
+  `+ Add Screen lookup key` and release-to-hide toggle, Popup, OCR + 1-click MeikiOCR, and Anki),
+  followed by `Reading`, `Dictionaries & Anki`, `System` (including Live Logs and System Diagnostics
+  for CPU, RAM, GPU, and Processes), `Search`, and `Update` at the bottom below `Search`.
+- **Update (`Update` category)**: checks GitHub releases, shows a confirmation modal with release
+  notes and changelog before applying an update, and offers restart after installation.
 - **Live Popup (`popup.html`)**: pre-warmed, non-focus-stealing WebView2 windows
   (`popup`, `popup-1`..`popup-8`) placed on Tauri's main window thread through
   `(depth, placement_id)` acknowledgement (`Event::PopupPlaced` on initial show,

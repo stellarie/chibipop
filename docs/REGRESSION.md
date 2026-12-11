@@ -954,6 +954,15 @@ In Quick Setup and Anki Integration, open a deck, note-type, and card-field
 dropdown. Check full-width native menus and scrolling with a long list. Choose
 **Type manually**. Check that Enter saves the value and Escape cancels the edit.
 
+### Windows Settings unified sidebar and Update modal
+
+Open Settings on Windows. Confirm that no Simple/Advanced toggle appears and all
+sidebar categories are visible: `Quick Setup` at the top, followed by `Reading`,
+`Dictionaries & Anki`, `System`, `Search`, and `Update` at the bottom below
+`Search`. Open `Update`, check for updates, and confirm that clicking update
+opens a confirmation modal showing GitHub release notes and changelog before
+applying the update.
+
 ### 1.9 Settings apply without restarting
 
 Record the PID (`Get-Process chibipop`), open Settings, change **Capture height**, press Apply.
@@ -1918,7 +1927,8 @@ true first-run path, before any config exists.
    `chibipop: OCR engine: windows-ocr` (`WindowsOcr::name()` at
    `src/text/ocr.rs:275`).
 2. `chibipop.exe settings` opens the embedded Tauri v2 + Svelte 5 settings window
-   (Simple Mode `Quick Setup` or Advanced Mode: `Reading`, `Dictionaries & Anki`, `System`, and `Search`).
+   with all sidebar categories visible (`Quick Setup` at the top, `Reading`, `Dictionaries & Anki`,
+   `System`, `Search`, and `Update` at the bottom with no Simple/Advanced toggle).
 3. The **Text reader** dropdown lists **"Built-in (Windows OCR)"**
    and **"meikiocr"** (built from `["builtin"]` plus every successfully parsed discovered text-provider).
 4. The **Extensions** tab does not say "No plugins found" here. `discover()` finds

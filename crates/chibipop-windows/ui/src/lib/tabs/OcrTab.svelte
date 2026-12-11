@@ -5,11 +5,10 @@
     cfg: ResolvedConfig;
     ocrLanguages: OcrLanguageDto[];
     plugins: PluginItemDto[];
-    showAdvanced: boolean;
     onDirty: () => void;
   }
 
-  let { cfg, ocrLanguages, plugins, showAdvanced, onDirty }: Props = $props();
+  let { cfg, ocrLanguages, plugins, onDirty }: Props = $props();
 
   let enabledTextProviders = $derived(
     plugins.filter((p) => p.is_text_provider && cfg.plugins.enabled.includes(p.name)),
@@ -24,7 +23,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Language and reader</h2>
-      <p class="section-subtitle">Select the OCR backend and target text language.</p>
     </div>
   </div>
 
@@ -32,7 +30,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Text reader</span></div>
-        <div class="field-help">Built-in uses Windows OCR. Extensions can provide another reader.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.ocr.engine} onchange={onDirty}>
@@ -50,7 +47,7 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Text language</span></div>
-        <div class="field-help">For the built-in reader, unavailable languages require Windows language support.</div>
+        <div class="field-help">Unavailable built-in languages require Windows language support.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.ocr.language} onchange={onDirty}>
@@ -72,30 +69,27 @@
     </div>
   </div>
 
-  {#if showAdvanced}
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Read-ahead passes</span></div>
-        <div class="field-help">Higher values read farther ahead, but may choose the wrong character (1–5).</div>
-      </div>
-      <div class="field-control">
-        <input
-          type="number"
-          min="1"
-          max="5"
-          bind:value={cfg.ocr.max_ocr_passes}
-          oninput={onDirty}
-        />
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Read-ahead passes</span></div>
+      <div class="field-help">Higher values read farther ahead, but may choose the wrong character (1–5).</div>
     </div>
-  {/if}
+    <div class="field-control">
+      <input
+        type="number"
+        min="1"
+        max="5"
+        bind:value={cfg.ocr.max_ocr_passes}
+        oninput={onDirty}
+      />
+    </div>
+  </div>
 </section>
 
 <section class="section-card">
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Reading area</h2>
-      <p class="section-subtitle">Adjust the capture box and recognition behavior around the cursor.</p>
     </div>
   </div>
 
@@ -131,7 +125,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Read vertical text first</span></div>
-      <div class="field-help">Use for manga and visual novels with vertical writing.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -144,7 +137,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Read English letters and numbers</span></div>
-      <div class="field-help">Allows English words, romaji, and numbers.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
@@ -154,25 +146,23 @@
     </div>
   </div>
 
-  {#if showAdvanced}
-    <div class="field-row">
-      <div class="field-label">
-        <div class="field-label-main"><span>Ignore furigana</span></div>
-        <div class="field-help">Prevents small pronunciation text from becoming separate lookup text.</div>
-      </div>
-      <div class="field-control">
-        <label class="toggle-switch">
-          <input type="checkbox" bind:checked={cfg.ocr.discard_furigana} onchange={onDirty} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+  <div class="field-row">
+    <div class="field-label">
+      <div class="field-label-main"><span>Ignore furigana</span></div>
+      <div class="field-help">Prevents small pronunciation text from becoming separate lookup text.</div>
     </div>
-  {/if}
+    <div class="field-control">
+      <label class="toggle-switch">
+        <input type="checkbox" bind:checked={cfg.ocr.discard_furigana} onchange={onDirty} />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
 
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Update for every character</span></div>
-      <div class="field-help">Starts a new lookup as the pointer crosses each character. Follow pointer mode only.</div>
+      <div class="field-help">Follow pointer mode only.</div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">

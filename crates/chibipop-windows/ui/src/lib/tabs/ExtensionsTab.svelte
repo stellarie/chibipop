@@ -23,7 +23,7 @@
 <section class="section-card">
   <h2 class="section-title">Installed extensions</h2>
   <div class="field-help ext-intro">
-    Reads the extensions in the plugins folder beside the executable. Toggling a text reader updates Text recognition immediately.
+    Reads extensions from the plugins folder beside chibipop.exe.
   </div>
 
   {#if plugins.length === 0}
