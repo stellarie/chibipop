@@ -10,7 +10,8 @@ export type TabId =
   | 'anki'
   | 'extensions'
   | 'debug'
-  | 'logs';
+  | 'logs'
+  | 'update';
 
 export type TriggerMode = 'live' | 'hold-key' | 'toggle' | 'press' | 'hold-shift';
 export type LayoutMode = 'roomy' | 'compact';
@@ -229,7 +230,6 @@ export interface SettingsStateDto {
   version: string;
   repo_url: string;
   initial_tab: string | null;
-  show_advanced: boolean;
   profile_id: string;
   default_profile_id: string;
   profiles: ProfileSummaryDto[];
@@ -298,6 +298,15 @@ export interface CssDocumentDto {
 }
 
 export interface UpdateCheckDto {
+  available: boolean;
+  current_version: string;
+  tag: string | null;
+  changelog: string;
+  release_url: string | null;
+  message: string;
+}
+
+export interface UpdateApplyDto {
   updated: boolean;
   restart_required: boolean;
   tag: string | null;

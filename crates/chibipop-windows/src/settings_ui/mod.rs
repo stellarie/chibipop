@@ -112,7 +112,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         inner: Mutex::new(InnerState {
             form,
             dicts,
-            show_advanced: prefs.show_advanced,
             runtime_status,
             logs: String::new(),
             installed_fonts,
@@ -395,9 +394,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                     prefs.x = Some(pos.x);
                     prefs.y = Some(pos.y);
                 }
-                if let Ok(inner) = st.inner.lock() {
-                    prefs.show_advanced = inner.show_advanced;
-                }
                 prefs.save(&st.window_prefs_path);
 
                 if st.mode == "live" && st.ipc.is_some() {
@@ -432,6 +428,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::popup_selection_toggled,
             commands::take_pending_sentence,
             commands::check_for_updates,
+            commands::apply_update,
             commands::restart_app,
             commands::install_meikiocr,
             commands::clear_lookup_cache,
@@ -441,7 +438,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::search_add_to_anki,
             commands::submit_anki_editor,
             commands::write_edited_anki_card,
-            commands::set_show_advanced,
             commands::quit_app,
             commands::get_system_diagnostics,
         ])

@@ -40,7 +40,7 @@
     <div class="section-header-text">
       <h2 class="section-title">Live logs</h2>
       <p class="section-subtitle">
-        Shows recent Chibipop diagnostic messages ({lineCount} {lineCount === 1 ? 'line' : 'lines'}). Scrolling up pauses auto-scroll.
+        {lineCount} {lineCount === 1 ? 'line' : 'lines'}. Scrolling up pauses auto-scroll.
       </p>
     </div>
     <div class="section-actions">

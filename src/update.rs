@@ -60,6 +60,8 @@ impl Platform {
 #[derive(Debug)]
 pub struct News {
     pub tag: String,
+    pub body: String,
+    pub html_url: Option<String>,
     pub asset: Option<Asset>,
 }
 
@@ -79,6 +81,8 @@ pub struct Asset {
 #[derive(Debug)]
 pub struct Release {
     pub tag: String,
+    pub body: String,
+    pub html_url: Option<String>,
     pub asset_url: String,
     pub asset_name: String,
 }
@@ -99,7 +103,13 @@ pub fn check(current: &str) -> Result<Option<Release>> {
 #[cfg(windows)]
 fn downloadable(news: News) -> Result<Release> {
     let asset = news.asset.context("no matching asset in release")?;
-    Ok(Release { tag: news.tag, asset_url: asset.url, asset_name: asset.name })
+    Ok(Release {
+        tag: news.tag,
+        body: news.body,
+        html_url: news.html_url,
+        asset_url: asset.url,
+        asset_name: asset.name,
+    })
 }
 
 /// The newer release for this build's platform, asset or not.
@@ -172,7 +182,17 @@ fn latest(
         None => None,
     };
 
-    Ok(Some(News { tag, asset }))
+    let body = json
+        .get("body")
+        .and_then(|b| b.as_str())
+        .unwrap_or("")
+        .to_string();
+    let html_url = json
+        .get("html_url")
+        .and_then(|u| u.as_str())
+        .map(ToString::to_string);
+
+    Ok(Some(News { tag, body, html_url, asset }))
 }
 
 /// Downloads and replaces the release files. Windows only.
@@ -471,6 +491,8 @@ mod tests {
         };
         serde_json::json!({
             "tag_name": tag,
+            "body": format!("## Changes in {tag}\n- Faster OCR"),
+            "html_url": format!("https://github.com/stellarie/chibipop/releases/tag/{tag}"),
             "assets": [
                 asset(format!("chibipop-{tag}-linux-x64.tar.gz")),
                 asset(format!("chibipop-{tag}-windows-x64.zip")),
@@ -502,15 +524,45 @@ mod tests {
         let json = payload("v0.9.0");
 
         let win = latest(&json, "0.8.2", Platform::Windows).unwrap().unwrap();
+        assert_eq!("## Changes in v0.9.0\n- Faster OCR", win.body);
+        assert_eq!(
+            Some("https://github.com/stellarie/chibipop/releases/tag/v0.9.0"),
+            win.html_url.as_deref()
+        );
         let win = win.asset.expect("the release carries the zip");
         assert_eq!("chibipop-v0.9.0-windows-x64.zip", win.name);
         assert!(win.url.ends_with("chibipop-v0.9.0-windows-x64.zip"), "{}", win.url);
 
         let lin = latest(&json, "0.8.2", Platform::Linux).unwrap().unwrap();
         assert_eq!("v0.9.0", lin.tag);
+        assert_eq!("## Changes in v0.9.0\n- Faster OCR", lin.body);
         let lin = lin.asset.expect("the release carries the tarball");
         assert_eq!("chibipop-v0.9.0-linux-x64.tar.gz", lin.name);
         assert!(lin.url.ends_with("chibipop-v0.9.0-linux-x64.tar.gz"), "{}", lin.url);
+    }
+
+    #[test]
+    fn latest_defaults_missing_release_notes_and_url() {
+        let json = serde_json::json!({
+            "tag_name": "v0.9.1",
+            "assets": [
+                {
+                    "name": "chibipop-v0.9.1-windows-x64.zip",
+                    "browser_download_url": "https://example.invalid/v0.9.1/chibipop-v0.9.1-windows-x64.zip",
+                }
+            ],
+        });
+        let news = latest(&json, "0.8.2", Platform::Windows).unwrap().unwrap();
+        assert_eq!("", news.body);
+        assert_eq!(None, news.html_url);
+
+        #[cfg(windows)]
+        {
+            let release = downloadable(news).unwrap();
+            assert_eq!("v0.9.1", release.tag);
+            assert_eq!("", release.body);
+            assert_eq!(None, release.html_url);
+        }
     }
 
     #[cfg(windows)]

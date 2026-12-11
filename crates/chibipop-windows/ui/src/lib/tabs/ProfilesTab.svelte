@@ -64,9 +64,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Manage profiles</h2>
-      <p class="section-subtitle">
-        Create full or derived profiles, select the default, rename profiles, or remove unreferenced profiles.
-      </p>
     </div>
   </div>
 
@@ -136,14 +133,12 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Create or duplicate</h2>
-      <p class="section-subtitle">Create a standalone profile, duplicate the active profile, or derive from a parent.</p>
     </div>
   </div>
 
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>New profile name</span></div>
-      <div class="field-help">Used for Create full, Create derived, or Duplicate current profile.</div>
     </div>
     <div class="field-control" style="flex-wrap:wrap;">
       <input type="text" placeholder="Profile name" bind:value={newName} style="width:180px;" />
@@ -179,7 +174,6 @@
     <div class="section-header">
       <div class="section-header-text">
         <h2 class="section-title">Active profile: {activeProfile.name}</h2>
-        <p class="section-subtitle">Rename the active profile or inspect derived overrides.</p>
       </div>
     </div>
 

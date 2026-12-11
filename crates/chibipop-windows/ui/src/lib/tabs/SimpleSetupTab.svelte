@@ -191,7 +191,7 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">1. Dictionaries</h2>
-      <p class="section-subtitle">Add Yomitan .zip dictionaries (definitions, frequency, or pitch accent) to enable lookups.</p>
+      <p class="section-subtitle">Add Yomitan .zip dictionaries (definitions, frequency, or pitch accent).</p>
     </div>
     <div class="section-actions">
       <button type="button" class="primary" onclick={onAddDictionaries}>+ Add .zip dictionary...</button>
@@ -290,7 +290,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">2. Lookup & Shortcuts</h2>
-      <p class="section-subtitle">Choose how you trigger lookups and add cards to Anki.</p>
     </div>
     {#if !binds.some((b) => b.action === 'lookup')}
       <div class="section-actions">
@@ -321,9 +320,7 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Follow pointer</span></div>
-      <div class="field-help">
-        Runs lookups as the pointer moves. Unavailable while a Screen lookup shortcut is enabled.
-      </div>
+      <div class="field-help">Unavailable while a Screen lookup shortcut is enabled.</div>
       {#if hasEnabledLookupBind}
         <div class="inline-note">
           Locked off because an enabled Screen lookup shortcut exists below.
@@ -364,7 +361,7 @@
         {#if coreBinds.length === 0}
           <tr>
             <td colspan="4" class="empty-cell">
-              No lookup or Anki shortcuts configured. Switch to Advanced mode to add more.
+              No lookup or Anki shortcuts configured. Open Shortcuts to add more.
             </td>
           </tr>
         {:else}
@@ -438,9 +435,6 @@
     <div class="field-row" style="margin-top:12px;">
       <div class="field-label">
         <div class="field-label-main"><span>Keep popup open on Hold release while hovered</span></div>
-        <div class="field-help">
-          When on, releasing a Hold shortcut keeps the popup open while the pointer is on the popup or Anki button.
-        </div>
       </div>
       <div class="field-control">
         <label class="toggle-switch">
@@ -457,7 +451,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">3. Popup</h2>
-      <p class="section-subtitle">Configure color theme and font.</p>
     </div>
   </div>
 
@@ -465,7 +458,7 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Color theme</span></div>
-        <div class="field-help">Built-in and preset themes apply ready-made colors. Custom uses popup.css.</div>
+        <div class="field-help">Custom uses popup.css.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.popup.theme} onchange={onDirty}>
@@ -501,7 +494,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Popup font</span></div>
-        <div class="field-help">Changes the font used inside dictionary results.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.popup.font} onchange={onDirty}>
@@ -527,7 +519,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">4. Text Recognition (OCR)</h2>
-      <p class="section-subtitle">Select the OCR reader and language for screen lookups.</p>
     </div>
   </div>
 
@@ -535,7 +526,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Text reader</span></div>
-        <div class="field-help">Built-in uses Windows OCR. Extensions can provide another reader.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.ocr.engine} onchange={onDirty}>
@@ -553,7 +543,7 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Text language</span></div>
-        <div class="field-help">For Built-in, unavailable languages require Windows language support.</div>
+        <div class="field-help">Unavailable built-in languages require Windows language support.</div>
       </div>
       <div class="field-control">
         <select bind:value={cfg.ocr.language} onchange={onDirty}>
@@ -632,7 +622,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">5. Anki Integration</h2>
-      <p class="section-subtitle">Connect to AnkiConnect and map dictionary fields to your note type.</p>
     </div>
     <div class="section-actions">
       <button type="button" disabled={ankiTesting} onclick={onAnkiTest}>
@@ -644,7 +633,6 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Enable Anki</span></div>
-      <div class="field-help">Turns on the Anki Add button and Anki shortcut actions.</div>
       {#if ankiStatus}
         <div class="field-help" style="color:var(--text-secondary);">{ankiStatus}</div>
       {/if}
@@ -661,7 +649,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Deck</span></div>
-        <div class="field-help">New cards are added here.</div>
       </div>
       <div class="field-control">
         <AnkiChoice
@@ -679,7 +666,6 @@
     <div class="stacked-field">
       <div class="field-label">
         <div class="field-label-main"><span>Note type</span></div>
-        <div class="field-help">Controls which card fields Chibipop fills.</div>
       </div>
       <div class="field-control">
         <AnkiChoice

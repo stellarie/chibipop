@@ -3,26 +3,22 @@
 
   interface Props {
     mode: 'live' | 'standalone';
-    showAdvanced: boolean;
     dirty: boolean;
     busy: boolean;
     statusText: string;
     statusIsError: boolean;
     runtimeStatus: RuntimeStatusDto;
-    onToggleAdvanced: (next: boolean) => void;
     onApply: () => void;
     onQuit: () => void;
   }
 
   let {
     mode,
-    showAdvanced,
     dirty,
     busy,
     statusText,
     statusIsError,
     runtimeStatus,
-    onToggleAdvanced,
     onApply,
     onQuit,
   }: Props = $props();
@@ -32,18 +28,6 @@
 
 <footer class="footer-bar">
   <div class="footer-left">
-    <label class="advanced-toggle">
-      <span class="toggle-switch">
-        <input
-          type="checkbox"
-          checked={showAdvanced}
-          onchange={(e) => onToggleAdvanced((e.currentTarget as HTMLInputElement).checked)}
-        />
-        <span class="toggle-slider"></span>
-      </span>
-      <span>Show advanced</span>
-    </label>
-
     {#if mode === 'live'}
       <div class="runtime-pills">
         <span class="runtime-pill" title="Scanning status">{runtimeStatus.scanning}</span>

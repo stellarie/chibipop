@@ -870,6 +870,59 @@ button.danger:hover:not(:disabled) {
   min-height: 0;
 }
 
+.sidebar-footer-group {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sidebar-update-group {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.update-modal-card {
+  width: min(600px, 92vw);
+}
+
+.update-version-summary {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.update-release-link {
+  color: var(--accent-hover);
+  font-size: 12.5px;
+  text-decoration: none;
+}
+
+.update-release-link:hover {
+  text-decoration: underline;
+}
+
+.update-changelog {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 300px;
+  overflow: auto;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.update-changelog-empty {
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-style: italic;
+}
+
 .css-textarea {
   width: 100%;
   min-height: 360px;

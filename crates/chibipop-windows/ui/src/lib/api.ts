@@ -16,6 +16,7 @@ import type {
   SentenceSearchDto,
   SettingsStateDto,
   SystemDiagnosticsDto,
+  UpdateApplyDto,
   UpdateCheckDto,
 } from './types';
 import type {
@@ -98,6 +99,10 @@ export function checkForUpdates(): Promise<UpdateCheckDto> {
   return invoke<UpdateCheckDto>('check_for_updates');
 }
 
+export function applyUpdate(): Promise<UpdateApplyDto> {
+  return invoke<UpdateApplyDto>('apply_update');
+}
+
 export function restartApp(): Promise<void> {
   return invoke<void>('restart_app');
 }
@@ -160,10 +165,6 @@ export function writeEditedAnkiCard(
     expression,
     fields,
   });
-}
-
-export function setShowAdvanced(show_advanced: boolean): Promise<void> {
-  return invoke<void>('set_show_advanced', { show_advanced });
 }
 
 export function quitApp(): Promise<void> {

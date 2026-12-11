@@ -139,7 +139,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Word definitions</h2>
-      <p class="section-subtitle">Set lookup order. Toggle off to disable a dictionary.</p>
     </div>
     <div class="section-actions">
       <button type="button" class="primary" disabled={busy} onclick={onAddDictionaries}>+ Add .zip dictionary...</button>
@@ -195,7 +194,7 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Word frequency</h2>
-      <p class="section-subtitle">Set ranking rules and priority. Toggle off to disable a list.</p>
+      <p class="section-subtitle">Ranking strategy combines frequency ranks across enabled lists.</p>
     </div>
     <div class="section-actions">
       <label class="sub-field">
@@ -262,7 +261,6 @@
   <div class="section-header">
     <div class="section-header-text">
       <h2 class="section-title">Pitch accent</h2>
-      <p class="section-subtitle">Set display order. Toggle off to hide a dictionary's pitch accents.</p>
     </div>
   </div>
 

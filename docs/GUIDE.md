@@ -96,7 +96,7 @@ exists. The first build can take a few minutes. chibipop starts lookup live
 after the build completes without a restart.
 
 In Windows Quick Setup, use the arrow buttons beside a Dictionary to change its
-order within its Dictionary role. Both Quick Setup and Advanced dictionary views
+order within its Dictionary role. Both Quick Setup and Dictionaries views
 show the Dictionary role labels. In Anki Integration, open the dropdown beside a
 deck, note type, or field to select a choice from AnkiConnect, or enter a name
 manually. Use the persistent light or dark switch beside Profile to change the
@@ -163,14 +163,18 @@ Use the settings window to change your preferences. Click **Apply** to
 save. While chibipop runs, most changes take effect at once, including
 switching the Windows OCR engine.
 
-On Windows, Settings offers two modes:
+On Windows, the Settings sidebar shows all categories at all times with no
+Simple/Advanced view toggle:
 
-- **Simple Mode** (`Quick Setup`): one-page dashboard for Dictionaries,
-  Lookup & Shortcuts (`+ Add Screen lookup key` and release-to-hide toggle),
-  Popup, OCR + 1-click MeikiOCR, and Anki.
-- **Advanced Mode**: **Reading**, **Dictionaries & Anki**, **System**
-  (including **Live Logs** and **System Diagnostics** for CPU, RAM, GPU, and
-  Processes), and bottom-pinned **Search**.
+- **Quick Setup** (at the top of the sidebar): one-page dashboard for
+  Dictionaries, Lookup & Shortcuts (`+ Add Screen lookup key` and
+  release-to-hide toggle), Popup, OCR + 1-click MeikiOCR, and Anki.
+- **Reading**, **Dictionaries & Anki**, **System** (including **Live Logs**
+  and **System Diagnostics** for CPU, RAM, GPU, and Processes), and
+  **Search**.
+- **Update** (at the bottom of the sidebar below **Search**): checks for new
+  releases and opens a confirmation modal with GitHub release notes and
+  changelog before applying an update.
 
 On Windows, `.\chibipop.exe settings` opens standalone settings. **Apply** saves
 preferences for the next start. Use settings in the running application for

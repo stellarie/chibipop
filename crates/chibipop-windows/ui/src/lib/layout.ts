@@ -2,101 +2,114 @@ import type { BindAction, TabId } from './types';
 
 export type NavTabId = TabId | 'quick-setup';
 
-export type TabGroup = 'Reading' | 'Dictionaries & Anki' | 'System' | 'Search';
+export type TabGroup =
+  | 'Quick Setup'
+  | 'Reading'
+  | 'Dictionaries & Anki'
+  | 'System'
+  | 'Search'
+  | 'Update';
 
-export const TAB_GROUPS: TabGroup[] = ['Reading', 'Dictionaries & Anki', 'System', 'Search'];
+export const TAB_GROUPS: TabGroup[] = [
+  'Quick Setup',
+  'Reading',
+  'Dictionaries & Anki',
+  'System',
+  'Search',
+  'Update',
+];
 
 export interface TabMeta {
   id: NavTabId;
   label: string;
   group: TabGroup;
   description: string;
-  advancedOnly?: boolean;
 }
 
-export const SIMPLE_TABS: TabMeta[] = [
+export const TABS: TabMeta[] = [
   {
     id: 'quick-setup',
     label: 'Quick Setup',
-    group: 'Reading',
-    description: 'Everything you need for a working hover dictionary with Anki integration.',
+    group: 'Quick Setup',
+    description: '',
   },
-];
-
-export const TABS: TabMeta[] = [
   {
     id: 'popup',
     label: 'Popup & Style',
     group: 'Reading',
-    description: 'Theme, font, dimensions, interaction behavior, and result content.',
+    description: '',
   },
   {
     id: 'shortcuts',
     label: 'Shortcuts & Input',
     group: 'Reading',
-    description: 'Pointer tracking, keyboard hotkeys, and clipboard actions.',
+    description: '',
   },
   {
     id: 'text-recognition',
     label: 'Text Recognition',
     group: 'Reading',
-    description: 'OCR reader engine, language pack, and screen capture area.',
+    description: '',
   },
   {
     id: 'dictionaries',
     label: 'Dictionaries',
     group: 'Dictionaries & Anki',
-    description: 'Word definitions, frequency ranking, and pitch accent archives.',
+    description: '',
   },
   {
     id: 'anki',
     label: 'Anki Integration',
     group: 'Dictionaries & Anki',
-    description: 'AnkiConnect deck, note type, field mapping templates, and screenshots.',
+    description: '',
   },
   {
     id: 'profiles',
     label: 'Profiles',
     group: 'Dictionaries & Anki',
-    description: 'Manage full and derived configuration profiles.',
-    advancedOnly: true,
+    description: '',
   },
   {
     id: 'extensions',
     label: 'Extensions',
     group: 'System',
-    description: 'Manage OCR text readers and plugins.',
+    description: '',
   },
   {
     id: 'general',
-    label: 'General & Updates',
+    label: 'General',
     group: 'System',
-    description: 'Window close behavior, version info, and updates.',
+    description: '',
   },
   {
     id: 'debug',
     label: 'Diagnostics',
     group: 'System',
-    description: 'Scan region overlays, reader diagnostics, and lookup cache.',
-    advancedOnly: true,
+    description: '',
   },
   {
     id: 'logs',
     label: 'Live Logs',
     group: 'System',
-    description: 'Live diagnostic log stream from Chibipop.',
+    description: '',
   },
   {
     id: 'dictionary-search',
     label: 'Dictionary Search',
     group: 'Search',
-    description: 'Look up Japanese words directly in your installed dictionaries.',
+    description: '',
   },
   {
     id: 'sentence-search',
     label: 'Sentence Search',
     group: 'Search',
-    description: 'Paste a Japanese sentence to inspect every word and definition.',
+    description: '',
+  },
+  {
+    id: 'update',
+    label: 'Update',
+    group: 'Update',
+    description: '',
   },
 ];
 
