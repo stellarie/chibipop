@@ -652,6 +652,7 @@ fn span_of(text: &str, cursor_byte_offset: usize) -> TextSpan {
         cursor_byte_offset,
         anchor: PhysRect { x: 100, y: 200, w: 30, h: 40 },
         geom,
+        candidates: Vec::new(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! The lookup engine resolves input against Dictionary terms.
 
-use crate::lookup::deconj::{Deconjugator, Form};
+use crate::lookup::deconj::Deconjugator;
 use crate::lookup::model::{Dictionary, Entry, Hit, TermRow};
 use anyhow::Result;
 use std::cmp::Reverse;
@@ -8,8 +8,21 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_LOOKUP_CHARS: usize = 25;
 pub const MAX_RESULTS: usize = 10;
+const MAX_OCR_EDITS: usize = 2;
+const MAX_OCR_BEAM: usize = 8;
 const DEFAULT_FREQ: f64 = 999_999.0;
 const SEPARATORS: &[char] = &['、', '。', '「', '」', '！', '？', '…', '\n'];
+const CONFUSION_PAIRS: &[(char, char)] = &[
+    ('未', '末'),
+    ('土', '士'),
+    ('日', '曰'),
+    ('人', '入'),
+    ('口', 'ロ'),
+    ('力', 'カ'),
+    ('夕', 'タ'),
+    ('工', 'エ'),
+    ('二', 'ニ'),
+];
 
 /// Trim input, cut it at a separator, and truncate it by character count.
 pub fn clean_input(text: &str) -> String {
@@ -121,12 +134,31 @@ struct Candidate {
     /// `false` for a tag `dict_pos_for` lacks.
     whole: bool,
     edits: usize,
+    score: f64,
     process: Vec<String>,
 }
 
 /// Return `true` only for an unconjugated row with kana in every character.
-fn kana_bonus(c: &Candidate) -> bool {
-    c.steps == 0 && c.row.surface.chars().all(is_kana)
+fn kana_bonus(steps: usize, surface: &str) -> bool {
+    steps == 0 && surface.chars().all(is_kana)
+}
+
+fn insert_candidate(best: &mut HashMap<GroupKey, Candidate>, candidate: Candidate) {
+    let key: GroupKey = (
+        candidate.row.written.clone(),
+        candidate.row.reading.clone(),
+        candidate.row.entry_id,
+    );
+    match best.entry(key) {
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(candidate);
+        }
+        std::collections::hash_map::Entry::Occupied(mut slot) => {
+            if is_better(&candidate, slot.get()) {
+                slot.insert(candidate);
+            }
+        }
+    }
 }
 
 /// `GroupKey` identifies a term-bank row for a headword form. It uses the written
@@ -184,24 +216,80 @@ impl LookupEngine {
     }
 
     pub fn run<D: Dictionary + ?Sized>(&self, dict: &D, text: &str) -> Result<Vec<Hit>> {
+        self.run_with_small_kana(dict, text, true)
+    }
+
+    pub fn run_ocr<D: Dictionary + ?Sized>(
+        &self,
+        dict: &D,
+        span: &crate::text::TextSpan,
+    ) -> Result<Vec<Hit>> {
+        let mut cursor_byte = span.cursor_byte_offset.min(span.text.len());
+        while cursor_byte > 0 && !span.text.is_char_boundary(cursor_byte) {
+            cursor_byte -= 1;
+        }
+        let suffix = &span.text[cursor_byte..];
+        let hits = self.run(dict, suffix)?;
+        let top1_max_matched = hits.iter().map(|h| h.match_len).max().unwrap_or(0);
+        if top1_max_matched >= 2 {
+            return Ok(hits);
+        }
+
+        let trimmed_start = suffix.trim_start();
+        let leading_trimmed = suffix.chars().count() - trimmed_start.chars().count();
+        let cleaned = clean_input(suffix);
+        if cleaned.is_empty() {
+            return Ok(hits);
+        }
+        let chars: Vec<char> = cleaned.chars().collect();
+        let base_char_offset = span.text[..cursor_byte].chars().count() + leading_trimmed;
+
+        let variants = ocr_candidate_variants(&chars, base_char_offset, &span.candidates);
+        let mut seen = HashSet::with_capacity(variants.len() + 1);
+        seen.insert(cleaned);
+        let mut best_hits = hits;
+        let mut best_len = top1_max_matched;
+        for variant in variants {
+            if !seen.insert(variant.clone()) {
+                continue;
+            }
+            let cand_hits = self.run_with_small_kana(dict, &variant, false)?;
+            let cand_max = cand_hits.iter().map(|h| h.match_len).max().unwrap_or(0);
+            if cand_max > best_len {
+                best_len = cand_max;
+                best_hits = cand_hits;
+                if best_len >= chars.len() {
+                    break;
+                }
+            }
+        }
+        Ok(best_hits)
+    }
+
+    fn run_with_small_kana<D: Dictionary + ?Sized>(
+        &self,
+        dict: &D,
+        text: &str,
+        allow_small_kana: bool,
+    ) -> Result<Vec<Hit>> {
         let cleaned = clean_input(text);
         if cleaned.is_empty() {
             return Ok(Vec::new());
         }
 
         let chars: Vec<char> = cleaned.chars().collect();
+        let char_ends: Vec<usize> = cleaned
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
         let mut best: HashMap<GroupKey, Candidate> = HashMap::new();
 
         // Do not exit early. Each prefix has different forms.
         for prefix_len in (1..=chars.len()).rev() {
-            let prefix: String = chars[..prefix_len].iter().collect();
+            let prefix = &cleaned[..char_ends[prefix_len - 1]];
 
             // This call also adds the plain form.
-            let forms: Vec<Form> = self.deconjugator.deconjugate(&prefix)
-                .into_iter()
-                .collect();
-
-            for form in &forms {
+            for form in self.deconjugator.deconjugate(prefix) {
                 // A chain that ends on a stem is not a word.
                 if form.tags.last().is_some_and(|tag| tag.starts_with("stem-")) {
                     continue;
@@ -221,6 +309,7 @@ impl LookupEngine {
                         None => (false, None),
                     },
                 };
+                let steps = form.process.len();
                 for row in dict.terms_for(&form.text)? {
                     if let Some(need) = required_pos {
                         if !row.pos.is_empty()
@@ -229,44 +318,38 @@ impl LookupEngine {
                             continue;
                         }
                     }
-                    let key: GroupKey =
-                        (row.written.clone(), row.reading.clone(), row.entry_id);
-                    let candidate = Candidate {
-                        row,
-                        match_len: prefix_len,
-                        steps: form.process.len(),
-                        whole,
-                        edits: 0,
-                        process: form.process.clone(),
-                    };
-                    let should_replace = match best.get(&key) {
-                        Some(existing) => is_better(&candidate, existing),
-                        None => true,
-                    };
-                    if should_replace {
-                        best.insert(key, candidate);
-                    }
+                    let s = score(prefix_len, row.freq, kana_bonus(steps, &row.surface));
+                    insert_candidate(
+                        &mut best,
+                        Candidate {
+                            row,
+                            match_len: prefix_len,
+                            steps,
+                            whole,
+                            edits: 0,
+                            score: s,
+                            process: form.process.clone(),
+                        },
+                    );
                 }
             }
 
-            for (variant, edits) in small_kana_variants(&chars[..prefix_len]) {
-                for row in dict.terms_for(&variant)? {
-                    let key: GroupKey =
-                        (row.written.clone(), row.reading.clone(), row.entry_id);
-                    let candidate = Candidate {
-                        row,
-                        match_len: prefix_len,
-                        steps: 0,
-                        whole: true,
-                        edits,
-                        process: Vec::new(),
-                    };
-                    let should_replace = match best.get(&key) {
-                        Some(existing) => is_better(&candidate, existing),
-                        None => true,
-                    };
-                    if should_replace {
-                        best.insert(key, candidate);
+            if allow_small_kana {
+                for (variant, edits) in small_kana_variants(&chars[..prefix_len]) {
+                    for row in dict.terms_for(&variant)? {
+                        let s = score(prefix_len, row.freq, kana_bonus(0, &row.surface));
+                        insert_candidate(
+                            &mut best,
+                            Candidate {
+                                row,
+                                match_len: prefix_len,
+                                steps: 0,
+                                whole: true,
+                                edits,
+                                score: s,
+                                process: Vec::new(),
+                            },
+                        );
                     }
                 }
             }
@@ -293,8 +376,6 @@ impl LookupEngine {
                 && stem_spans.contains(&c.match_len)
         };
         ranked.sort_by(|a, b| {
-            let sa = score(a.match_len, a.row.freq, kana_bonus(a));
-            let sb = score(b.match_len, b.row.freq, kana_bonus(b));
             b.match_len
                 .cmp(&a.match_len)
                 // For equal spans, a known word class wins.
@@ -302,7 +383,7 @@ impl LookupEngine {
                 .then(b.whole.cmp(&a.whole))
                 .then(fuzzy_after_exact(a).cmp(&fuzzy_after_exact(b)))
                 .then(leads(b).cmp(&leads(a)))
-                .then(sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
+                .then(b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
                 // After all higher keys tie, use `steps` as a nudge, not as the main
                 // factor in the decision.
                 .then(a.steps.cmp(&b.steps))
@@ -325,9 +406,9 @@ impl LookupEngine {
             .filter_map(|c| {
                 let entry = entries.get(&c.row.entry_id)?.clone();
                 Some(Hit {
-                    score: score(c.match_len, c.row.freq, kana_bonus(&c)),
-                    written: c.row.written.clone(),
-                    reading: c.row.reading.clone(),
+                    score: c.score,
+                    written: c.row.written,
+                    reading: c.row.reading,
                     match_len: c.match_len,
                     freq: c.row.freq,
                     process: c.process,
@@ -336,6 +417,123 @@ impl LookupEngine {
             })
             .collect())
     }
+}
+
+struct BeamPath {
+    cost: usize,
+    subs: usize,
+    positions: Vec<usize>,
+    replacements: String,
+    text: String,
+    next_pos: usize,
+}
+
+fn static_confusion_for(c: char) -> Option<char> {
+    for &(a, b) in CONFUSION_PAIRS {
+        if c == a {
+            return Some(b);
+        }
+        if c == b {
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// Build up to `MAX_OCR_BEAM` edited variants.
+fn ocr_candidate_variants(
+    chars: &[char],
+    base_char_offset: usize,
+    candidates: &[crate::text::OcrCandidates],
+) -> Vec<String> {
+    let mut edits_by_pos: Vec<Vec<(usize, String, usize)>> = vec![Vec::new(); chars.len()];
+    let mut has_engine_pos = vec![false; chars.len()];
+
+    for cand in candidates {
+        if cand.start < base_char_offset {
+            continue;
+        }
+        let rel = cand.start - base_char_offset;
+        if rel >= chars.len() {
+            continue;
+        }
+        has_engine_pos[rel] = true;
+        for (idx, alt) in cand.alternatives.iter().take(2).enumerate() {
+            let alt_len = alt.chars().count();
+            if alt_len == 0 || rel + alt_len > chars.len() {
+                continue;
+            }
+            if chars[rel..rel + alt_len].iter().copied().eq(alt.chars()) {
+                continue;
+            }
+            edits_by_pos[rel].push((alt_len, alt.clone(), idx + 1));
+        }
+    }
+
+    for (pos, &c) in chars.iter().enumerate() {
+        if has_engine_pos[pos] {
+            continue;
+        }
+        if let Some(alt) = static_confusion_for(c) {
+            edits_by_pos[pos].push((1, alt.to_string(), 3));
+        }
+    }
+
+    let mut beam: Vec<BeamPath> = Vec::new();
+    for (pos, edits) in edits_by_pos.iter().enumerate() {
+        if edits.is_empty() {
+            continue;
+        }
+        let mut next_beam: Vec<BeamPath> = Vec::new();
+        for (len, rep, cost) in edits {
+            let mut text: String = chars[..pos].iter().collect();
+            text.push_str(rep);
+            next_beam.push(BeamPath {
+                cost: *cost,
+                subs: 1,
+                positions: vec![pos],
+                replacements: rep.clone(),
+                text,
+                next_pos: pos + *len,
+            });
+            for prev in &beam {
+                if prev.subs >= MAX_OCR_EDITS || prev.next_pos > pos {
+                    continue;
+                }
+                let mut text = prev.text.clone();
+                text.extend(&chars[prev.next_pos..pos]);
+                text.push_str(rep);
+                let mut positions = prev.positions.clone();
+                positions.push(pos);
+                let mut replacements = prev.replacements.clone();
+                replacements.push_str(rep);
+                next_beam.push(BeamPath {
+                    cost: prev.cost + *cost,
+                    subs: prev.subs + 1,
+                    positions,
+                    replacements,
+                    text,
+                    next_pos: pos + *len,
+                });
+            }
+        }
+        beam.extend(next_beam);
+        beam.sort_by(|a, b| {
+            a.cost
+                .cmp(&b.cost)
+                .then(a.subs.cmp(&b.subs))
+                .then(a.positions.cmp(&b.positions))
+                .then(a.replacements.cmp(&b.replacements))
+        });
+        beam.truncate(MAX_OCR_BEAM);
+    }
+
+    beam.into_iter()
+        .map(|mut b| {
+            b.text.extend(&chars[b.next_pos..]);
+            b.text
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -625,5 +823,145 @@ mod tests {
         e.add_entry(2, 1, &glossary("today", ""));
         let hits = engine().run(&e, "きよう").unwrap();
         assert_eq!(hits[0].written.as_deref(), Some("器用"), "got {hits:?}");
+
+        let anchor = crate::geom::PhysRect { x: 0, y: 0, w: 10, h: 10 };
+        let span = |text: &str, cursor_byte_offset: usize, candidates| crate::text::TextSpan {
+            text: text.to_string(),
+            cursor_byte_offset,
+            anchor,
+            geom: Vec::new(),
+            candidates,
+        };
+
+        // Valid top-1 hit is never overridden.
+        let mut r = FakeDictionary::new();
+        r.add_term("未", Some("未"), Some("み"), "", Some(500), 1, 1);
+        r.add_entry(1, 1, &glossary("not yet", ""));
+        r.add_term("末", Some("末"), Some("すえ"), "", Some(10), 2, 1);
+        r.add_entry(2, 1, &glossary("end", ""));
+        let hits = engine()
+            .run_ocr(
+                &r,
+                &span(
+                    "未",
+                    0,
+                    vec![crate::text::OcrCandidates {
+                        start: 0,
+                        alternatives: vec!["末".to_string()],
+                    }],
+                ),
+            )
+            .unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("未"), "got {hits:?}");
+
+        // Engine rank-2 recovery (未 -> 末) with cursor offset.
+        let mut r2 = FakeDictionary::new();
+        r2.add_term("末", Some("末"), Some("すえ"), "", Some(100), 1, 1);
+        r2.add_entry(1, 1, &glossary("end", ""));
+        let prefix_bytes = "あ".len();
+        let hits = engine()
+            .run_ocr(
+                &r2,
+                &span(
+                    "あ未",
+                    prefix_bytes,
+                    vec![crate::text::OcrCandidates {
+                        start: 1,
+                        alternatives: vec!["末".to_string()],
+                    }],
+                ),
+            )
+            .unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("末"), "got {hits:?}");
+
+        // Static confusion recovery without candidates.
+        let mut s = FakeDictionary::new();
+        s.add_term("カ", None, Some("カ"), "", Some(100), 1, 1);
+        s.add_entry(1, 1, &glossary("ka", ""));
+        let hits = engine().run_ocr(&s, &span("力", 0, Vec::new())).unwrap();
+        assert_eq!(hits[0].reading.as_deref(), Some("カ"), "got {hits:?}");
+
+        // Two-edit bound works; >2 edits miss.
+        let mut b = FakeDictionary::new();
+        b.add_term("末士", Some("末士"), Some("まっし"), "", Some(100), 1, 1);
+        b.add_entry(1, 1, &glossary("two edits", ""));
+        b.add_term("末士曰", Some("末士曰"), Some("まっしえつ"), "", Some(100), 2, 1);
+        b.add_entry(2, 1, &glossary("three edits", ""));
+        let hits = engine().run_ocr(&b, &span("未土", 0, Vec::new())).unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("末士"), "got {hits:?}");
+        let hits = engine().run_ocr(&b, &span("未土日", 0, Vec::new())).unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("末士"), "got {hits:?}");
+        let mut b3 = FakeDictionary::new();
+        b3.add_term("末士曰", Some("末士曰"), Some("まっしえつ"), "", Some(100), 1, 1);
+        b3.add_entry(1, 1, &glossary("three edits", ""));
+        let hits = engine().run_ocr(&b3, &span("未土日", 0, Vec::new())).unwrap();
+        assert!(hits.is_empty(), "expected >2 edits to miss, got {hits:?}");
+
+        // No recursive small-kana fallback on beam passes.
+        let mut nk = FakeDictionary::new();
+        nk.add_term("末っ", Some("末っ"), Some("まっ"), "", Some(100), 1, 1);
+        nk.add_entry(1, 1, &glossary("no small kana on beam", ""));
+        let hits = engine().run_ocr(&nk, &span("未つ", 0, Vec::new())).unwrap();
+        assert!(hits.is_empty(), "beam must not run small-kana fallback, got {hits:?}");
+
+        // 1-char top-1 hit upgrades to strictly longer candidate match.
+        let mut u = FakeDictionary::new();
+        u.add_term("真", Some("真"), Some("しん"), "", Some(500), 1, 1);
+        u.add_entry(1, 1, &glossary("truth", ""));
+        u.add_term("責める", Some("責める"), Some("せめる"), "v1", Some(1000), 2, 1);
+        u.add_entry(2, 1, &glossary("to blame", "v1"));
+        u.add_term("白", Some("白"), Some("しろ"), "", Some(400), 3, 1);
+        u.add_entry(3, 1, &glossary("white", ""));
+        u.add_term("自分", Some("自分"), Some("じぶん"), "", Some(50), 4, 1);
+        u.add_entry(4, 1, &glossary("oneself", ""));
+        let hits = engine()
+            .run_ocr(
+                &u,
+                &span(
+                    "真め",
+                    0,
+                    vec![crate::text::OcrCandidates {
+                        start: 0,
+                        alternatives: vec!["責".to_string()],
+                    }],
+                ),
+            )
+            .unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("責める"), "got {hits:?}");
+        assert_eq!(hits[0].match_len, 2);
+        let hits = engine()
+            .run_ocr(
+                &u,
+                &span(
+                    "白分",
+                    0,
+                    vec![crate::text::OcrCandidates {
+                        start: 0,
+                        alternatives: vec!["自".to_string()],
+                    }],
+                ),
+            )
+            .unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("自分"), "got {hits:?}");
+        assert_eq!(hits[0].match_len, 2);
+
+        // Multi-char top-1 hit stays on the fast path.
+        u.add_term("自分達", Some("自分達"), Some("じぶんたち"), "", Some(200), 5, 1);
+        u.add_entry(5, 1, &glossary("ourselves", ""));
+        let hits = engine()
+            .run_ocr(
+                &u,
+                &span(
+                    "自分未",
+                    0,
+                    vec![crate::text::OcrCandidates {
+                        start: 2,
+                        alternatives: vec!["達".to_string()],
+                    }],
+                ),
+            )
+            .unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("自分"), "got {hits:?}");
+        assert_eq!(hits[0].match_len, 2);
     }
 }

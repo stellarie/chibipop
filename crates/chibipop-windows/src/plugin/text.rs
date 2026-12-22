@@ -12,25 +12,52 @@ use base64::Engine;
 use std::cell::RefCell;
 use std::time::Duration;
 
+fn sanitize_candidates(text: &str, raw: Vec<String>) -> Vec<String> {
+    let expected_chars = text.chars().count();
+    if raw.is_empty() || expected_chars == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(2);
+    for alt in raw {
+        if out.len() == 2 {
+            break;
+        }
+        if alt.is_empty()
+            || alt == text
+            || alt.chars().any(|c| c.is_whitespace() || c.is_control())
+            || alt.chars().count() != expected_chars
+            || out.contains(&alt)
+        {
+            continue;
+        }
+        out.push(alt);
+    }
+    out
+}
+
 /// Map wire rectangles to OCR words. Do not add an offset.
 ///
 /// The wire rectangles already use image-local coordinates.
-fn to_ocr_lines(r: &RecogniseResult) -> Vec<OcrLine> {
+fn to_ocr_lines(r: RecogniseResult) -> Vec<OcrLine> {
     r.lines
-        .iter()
+        .into_iter()
         .map(|l| OcrLine {
             words: l
                 .words
-                .iter()
+                .into_iter()
                 .flatten()
-                .map(|word| OcrWord {
-                    text: word.text.clone(),
-                    rect: PhysRect {
-                        x: word.rect.x,
-                        y: word.rect.y,
-                        w: word.rect.w,
-                        h: word.rect.h,
-                    },
+                .map(|word| {
+                    let candidates = sanitize_candidates(&word.text, word.candidates);
+                    OcrWord {
+                        text: word.text,
+                        rect: PhysRect {
+                            x: word.rect.x,
+                            y: word.rect.y,
+                            w: word.rect.w,
+                            h: word.rect.h,
+                        },
+                        candidates,
+                    }
                 })
                 .collect(),
         })
@@ -91,11 +118,11 @@ impl PluginText {
             language: self.language.clone(),
             deadline_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
         };
-        let params = serde_json::to_value(&params).context("encoding the request")?;
+        let params = serde_json::to_value(params).context("encoding the request")?;
         let v = self.host.borrow_mut().call("text/recognise", params, self.timeout)?;
         let parsed: RecogniseResult =
             serde_json::from_value(v).context("response did not match the contract")?;
-        Ok(to_ocr_lines(&parsed))
+        Ok(to_ocr_lines(parsed))
     }
 }
 
@@ -170,19 +197,33 @@ mod tests {
 
     #[test]
     fn wire_lines_become_ocr_lines() {
-        let r = RecogniseResult {
-            lines: vec![Line {
-                text: "宿舎".into(),
-                words: Some(vec![
-                    Word { text: "宿".into(), rect: Rect { x: 0, y: 0, w: 28, h: 30 } },
-                    Word { text: "舎".into(), rect: Rect { x: 28, y: 0, w: 28, h: 30 } },
-                ]),
-            }],
-        };
-        let lines = to_ocr_lines(&r);
+        let legacy: RecogniseResult = serde_json::from_str(
+            r#"{"lines":[{"text":"宿舎","words":[
+                {"text":"宿","rect":{"x":0,"y":0,"w":28,"h":30}},
+                {"text":"舎","rect":{"x":28,"y":0,"w":28,"h":30},
+                 "candidates":["","舎"," ","\n","舎舎","合","合","食","余"]}
+            ]}]}"#,
+        )
+        .unwrap();
+        let lines = to_ocr_lines(legacy);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].words.len(), 2);
         assert_eq!(lines[0].words[1].rect.x, 28);
+        assert!(lines[0].words[0].candidates.is_empty());
+        assert_eq!(lines[0].words[1].candidates, vec!["合", "食"]);
+
+        let r = RecogniseResult {
+            lines: vec![Line {
+                text: "宿".into(),
+                words: Some(vec![Word {
+                    text: "宿".into(),
+                    rect: Rect { x: 0, y: 0, w: 28, h: 30 },
+                    candidates: vec!["縮".into()],
+                }]),
+            }],
+        };
+        let lines = to_ocr_lines(r);
+        assert_eq!(lines[0].words[0].candidates, vec!["縮"]);
     }
 
     #[test]

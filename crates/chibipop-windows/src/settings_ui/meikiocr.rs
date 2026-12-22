@@ -141,69 +141,27 @@ where
 
     on_step("Installing meikiocr packages...");
     let req = plugin_dir.join("requirements.txt");
-    if use_uv {
-        let venv_py_str = venv_py.to_string_lossy();
-        if req.is_file() {
-            run_step(
-                Path::new("uv"),
-                &[
-                    "pip",
-                    "install",
-                    "--python",
-                    &venv_py_str,
-                    "--upgrade",
-                    "-r",
-                    "requirements.txt",
-                ],
-                plugin_dir,
-                &[],
-                "uv pip install",
-            )?;
-        } else {
-            run_step(
-                Path::new("uv"),
-                &[
-                    "pip",
-                    "install",
-                    "--python",
-                    &venv_py_str,
-                    "--upgrade",
-                    "meikiocr",
-                    "onnxruntime",
-                    "opencv-python-headless",
-                    "numpy",
-                ],
-                plugin_dir,
-                &[],
-                "uv pip install",
-            )?;
-        }
-    } else if req.is_file() {
-        run_step(
-            &venv_py,
-            &["-m", "pip", "install", "--upgrade", "-r", "requirements.txt"],
-            plugin_dir,
-            &[],
-            "pip install",
-        )?;
+    let pkg_args: &[&str] = if req.is_file() {
+        &["-r", "requirements.txt"]
     } else {
-        run_step(
+        &["meikiocr", "onnxruntime", "opencv-python-headless", "numpy"]
+    };
+    let venv_py_str = venv_py.to_string_lossy();
+    let (program, mut args, label): (&Path, Vec<&str>, &str) = if use_uv {
+        (
+            Path::new("uv"),
+            vec!["pip", "install", "--python", &venv_py_str, "--upgrade"],
+            "uv pip install",
+        )
+    } else {
+        (
             &venv_py,
-            &[
-                "-m",
-                "pip",
-                "install",
-                "--upgrade",
-                "meikiocr",
-                "onnxruntime",
-                "opencv-python-headless",
-                "numpy",
-            ],
-            plugin_dir,
-            &[],
+            vec!["-m", "pip", "install", "--upgrade"],
             "pip install",
-        )?;
-    }
+        )
+    };
+    args.extend_from_slice(pkg_args);
+    run_step(program, &args, plugin_dir, &[], label)?;
 
     on_step("Downloading meikiocr models...");
     let hf_cache = plugin_dir.join("hf-cache");

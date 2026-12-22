@@ -88,10 +88,11 @@ src/                     core library `chibipop`: behavior, no OS calls
 src/analysis/            Japanese analysis service and model checks
 src/select/              Card selection and gesture state
 crates/chibipop-linux/               Wayland bin, tray, OCR engine under src/ocr/
+crates/chibipop-little-ocr/          Self-contained pure-Rust little-ocr v2 plugin binary
 crates/chibipop-windows/             Win32 bin, Tauri v2 host, DirectWrite measurement, geometry goldens
 crates/chibipop-windows/src/settings_ui/  Tauri v2 IPC commands and WebView2 popup/settings host
 crates/chibipop-windows/ui/          Svelte 5 + Vite UI (Settings with Quick Setup and Update, Popup Studio, Search, Card Editor)
-docs/                                GUIDE, PLUGINS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
+docs/                                GUIDE, PLUGINS, BENCHMARKS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
 ```
 
 `ARCHITECTURE.md` contains the control flow and the rules. `CONTEXT.md`

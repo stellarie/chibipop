@@ -432,7 +432,7 @@ mod tests {
     use super::*;
 
     fn w(text: &str, x: i32, y: i32, ww: i32, h: i32) -> OcrWord {
-        OcrWord { text: text.to_string(), rect: PhysRect { x, y, w: ww, h } }
+        OcrWord { text: text.to_string(), rect: PhysRect { x, y, w: ww, h }, candidates: Vec::new() }
     }
 
     fn row(text: &str, x: i32, y: i32, ww: i32, h: i32) -> OcrLine {

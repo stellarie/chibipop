@@ -42,7 +42,7 @@ chibipop 是日文的彈出式辭典。用指標指著螢幕上的日文單字�
 ## 你需要什麼
 
 - Windows 10 或 11，或是使用 Wayland 桌面的 Linux（Hyprland、Sway 或 KDE Plasma）。
-- Windows：日文文字辨識。請在「Windows 設定」的「時間與語言」中安裝日文，並包含它的 OCR 功能。
+- Windows：日文文字辨識（在「Windows 設定」的「時間與語言」中安裝日文及其 OCR 功能）、[little-ocr](https://github.com/stellarie/little-ocr)（純 Rust、僅需 CPU 的外掛，模型約 3.8 MiB，記憶體約 3.6 MB，無需 Python/PyTorch/ONNX，`vn_benchmark` 端到端準確率 93.85%）或 MeikiOCR。
 - Linux：日文字型（例如 Noto Sans CJK）、GNU C 函式庫（glibc）2.39 或更新版本，以及提供 `GLIBCXX_3.4.31` 的 libstdc++。
 - 一個辭典檔案。chibipop 不附辭典。[Jitendex](https://jitendex.org/pages/downloads.html) 是免費的日英辭典。下載 **Jitendex for Yomitan**。不要解壓縮 `.zip` 檔案。
 - 選用：安裝 [AnkiConnect](https://ankiweb.net/shared/info/2055492159) 外掛的 Anki，用來製作單字卡。
@@ -121,7 +121,7 @@ bindr = ALT, F, exec, chibipop ctl bind-up my-lookup
 | 複製螢幕文字 | 把你框選區域中的文字複製到剪貼簿。 |
 | 設定組合 | 為每種用途分別儲存彈出視窗、文字讀取器、辭典和 Anki 的設定。 |
 | 佈景主題 | 改變彈出視窗的外觀。[`themes/`](themes/) 內有四個佈景主題。 |
-| OCR 外掛 | 僅限 Windows。外掛可取代文字讀取器。 |
+| OCR 外掛 | 僅限 Windows。外掛可取代文字讀取器，包括純 Rust、僅需 CPU 的 [little-ocr](https://github.com/stellarie/little-ocr)（模型約 3.8 MiB，記憶體約 3.6 MB，無需 Python/PyTorch/ONNX，`vn_benchmark` 準確率 93.85%）與 MeikiOCR。請見 [外掛](docs/PLUGINS.md) 與 [基準測試](docs/BENCHMARKS.md)。 |
 
 [指南](docs/GUIDE.md)會一步一步說明每項功能。
 

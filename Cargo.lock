@@ -818,6 +818,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chibipop-little-ocr"
+version = "0.10.2"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "png",
+ "serde",
+ "serde_json",
+ "toml 1.1.3+spec-1.1.0",
+]
+
+[[package]]
 name = "chibipop-windows"
 version = "0.10.2"
 dependencies = [

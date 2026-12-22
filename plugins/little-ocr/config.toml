@@ -1,0 +1,23 @@
+# chibipop little-ocr v2 plugin configuration.
+# Edit this file for your machine.
+
+# Folder that holds one .locr backbone and one or more .q8pack tables.
+# Swap to an external run folder with a single line, for example:
+#   model_dir = 'E:\projects\little-stack\little-ocr\runs\v2_nano_10k'
+model_dir = 'models'
+
+# Optional explicit paths (relative paths resolve from this folder):
+# locr_path = 'models/little_ocr_v2_nano.locr'
+# q8pack_paths = ['models/pan_cjk.q8pack']
+
+# Bounded LRU cache capacity for 32x32 glyph cells (0 disables caching).
+cache_size = 128
+
+# Minimum cosine similarity threshold to emit a recognised character.
+min_score = 0.15
+
+# Maximum characters returned per request.
+max_chars = 512
+
+# Worker threads for parallel cell recognition (1..=8).
+threads = 4

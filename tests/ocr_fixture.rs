@@ -18,6 +18,7 @@ fn mapping_and_resolution_compose_correctly() {
                 PhysPoint { x: 1000, y: 500 },
                 2,
             ),
+            candidates: Vec::new(),
         }],
     };
     let region = PhysRect { x: 1000, y: 500, w: 500, h: 100 };

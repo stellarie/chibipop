@@ -101,28 +101,15 @@ impl Deconjugator {
             "stdrule" | "rewriterule" | "onlyfinalrule" | "contextrule"
         );
 
+        fn cyclic(s: &[String], i: usize) -> Option<&str> {
+            (!s.is_empty()).then(|| s[i % s.len()].as_str())
+        }
         let mut results = Vec::new();
         for i in 0..max_len {
-            let con_end = if con_ends.is_empty() {
-                ""
-            } else {
-                con_ends[i % con_ends.len()].as_str()
-            };
-            let dec_end = if dec_ends.is_empty() {
-                ""
-            } else {
-                dec_ends[i % dec_ends.len()].as_str()
-            };
-            let con_tag = if con_tags.is_empty() {
-                None
-            } else {
-                Some(con_tags[i % con_tags.len()].as_str())
-            };
-            let dec_tag = if dec_tags.is_empty() {
-                None
-            } else {
-                Some(dec_tags[i % dec_tags.len()].as_str())
-            };
+            let con_end = cyclic(con_ends, i).unwrap_or("");
+            let dec_end = cyclic(dec_ends, i).unwrap_or("");
+            let con_tag = cyclic(con_tags, i);
+            let dec_tag = cyclic(dec_tags, i);
 
             if !form.text.ends_with(con_end) {
                 continue;

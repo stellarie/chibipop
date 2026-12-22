@@ -27,7 +27,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
     use serde::Serialize;
     use std::collections::{HashMap, HashSet};
     use std::sync::Mutex;
-    use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    use tauri::{Emitter, Manager, PhysicalPosition, WindowEvent};
 
     const MAX_POPUP_DEPTH: usize = popup::MAX_POPUP_DEPTH;
 
@@ -97,7 +97,6 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
     };
 
     let is_live = args.mode == "live";
-    let show_main_on_start = true;
 
     let state = AppState {
         mode: args.mode,
@@ -132,28 +131,11 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                 if let Some((x, y)) = saved_pos {
                     let _ = win.set_position(PhysicalPosition::new(x, y));
                 }
-                if show_main_on_start {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                let _ = win.show();
+                let _ = win.set_focus();
             }
             if is_live {
-                let popup_win = WebviewWindowBuilder::new(
-                    app,
-                    "popup",
-                    WebviewUrl::App("popup.html".into()),
-                )
-                .title("Chibipop Popup")
-                .decorations(false)
-                .transparent(true)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .shadow(false)
-                .focused(false)
-                .visible(false)
-                .build()?;
-                popup::configure_popup_hwnd(&popup_win).map_err(std::io::Error::other)?;
+                popup::ensure_popup_window(app.handle(), 0).map_err(std::io::Error::other)?;
             }
             if let Some(client) = ipc {
                 let handle = app.handle().clone();

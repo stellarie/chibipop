@@ -219,6 +219,7 @@ fn to_ocr_lines(lines: Vec<Line>) -> Vec<OcrLine> {
                 .map(|c| OcrWord {
                     text: c.ch.to_string(),
                     rect: PhysRect { x: c.x1, y: c.y1, w: c.x2 - c.x1, h: c.y2 - c.y1 },
+                    candidates: Vec::new(),
                 })
                 .collect(),
         })

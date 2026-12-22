@@ -59,6 +59,8 @@ pub struct RecogniseParams {
 pub struct Word {
     pub text: String,
     pub rect: Rect,
+    #[serde(default)]
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

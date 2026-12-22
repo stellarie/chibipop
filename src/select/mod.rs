@@ -92,14 +92,9 @@ impl CardSelection {
             return;
         }
 
-        let item_contains_selected = self.items.iter().any(|&selected| contains(item, selected));
-        let selected_contains_item = self.items.iter().any(|&selected| contains(selected, item));
-
-        if item_contains_selected || selected_contains_item {
-            self.items.retain(|&selected| {
-                !contains(item, selected) && !contains(selected, item)
-            });
-        }
+        self.items.retain(|&selected| {
+            !contains(item, selected) && !contains(selected, item)
+        });
         self.items.push(item);
         sort_items(&mut self.items);
     }
