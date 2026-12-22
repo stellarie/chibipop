@@ -123,6 +123,21 @@ jobs:
       - name: Build
         run: cargo build --release --workspace --exclude chibipop-linux
 
+      - name: Build little-ocr plugin
+        run: cargo build --release -p chibipop-little-ocr
+
+      - name: Download and verify little-ocr models
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p little-ocr-models
+          gh release download --repo stellarie/little-ocr \
+            --dir little-ocr-models \
+            --pattern "little-ocr-models*.zip" \
+            --pattern "SHA256SUMS.txt"
+          (cd little-ocr-models && sha256sum -c SHA256SUMS.txt)
+
       # Everything the binary needs at runtime. The database is ~232 MiB and
       # is not ours to redistribute, so the user builds it from their own
       # Yomitan archives - in the settings window, with no toolchain.
@@ -142,9 +157,12 @@ jobs:
           cp README.md                  "dist/$name/"
           cp LICENSE                    "dist/$name/"
           cp -r plugins                 "dist/$name/"
-          if [ -f target/release/little-ocr.exe ]; then
-            cp target/release/little-ocr.exe "dist/$name/plugins/little-ocr/little-ocr.exe"
-          fi
+          mkdir -p "dist/$name/plugins/little-ocr/models"
+          cp target/release/little-ocr.exe   "dist/$name/plugins/little-ocr/little-ocr.exe"
+          cp plugins/little-ocr/plugin.toml  "dist/$name/plugins/little-ocr/plugin.toml"
+          cp plugins/little-ocr/config.toml  "dist/$name/plugins/little-ocr/config.toml"
+          cp plugins/little-ocr/README.md    "dist/$name/plugins/little-ocr/README.md"
+          unzip -o little-ocr-models/little-ocr-models*.zip -d "dist/$name/plugins/little-ocr/models/"
           find "dist/$name" -type f | sort
 
       - name: Zip
