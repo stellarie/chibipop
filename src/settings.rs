@@ -808,6 +808,8 @@ fn mutate(
         lib.quarantine(dir, file).with_context(|| format!("removing {file}"))?;
         pending.held(file.clone());
     }
+    lib.collapse_duplicates(dir);
+    pending.stage(lib);
     lib.save(dir)
 }
 
@@ -1968,7 +1970,9 @@ mod tests {
         form.stage_remove("FixtureTerms");
         form.stage_remove("FixtureFreq");
 
-        stage_into_library(&form, &dir).unwrap().commit().unwrap();
+        let pending = stage_into_library(&form, &dir).unwrap();
+        assert!(pending.library().is_empty(), "the build must not see a removed archive");
+        pending.commit().unwrap();
 
         let lib = Library::load(&dir).unwrap();
         assert!(lib.entries.is_empty(), "all dictionaries should be removed");

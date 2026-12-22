@@ -25,6 +25,9 @@ Any command that links must exclude the foreign bin crate:
 | Test | `cargo test --workspace --exclude chibipop-linux` | `cargo test --workspace --exclude chibipop-windows` |
 | Build | `cargo build --release --workspace --exclude chibipop-linux` | `cargo build --release --workspace --exclude chibipop-windows` |
 
+On Windows, `scripts/build-windows.ps1` builds the UI and then the release binary.
+The UI must exist first. Without it, `build.rs` embeds a blank page.
+
 Check-shaped commands link nothing, so `cargo clippy --workspace` spans every
 member on either host.
 

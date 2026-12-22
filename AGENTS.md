@@ -22,6 +22,9 @@ named `chibipop`. Cargo puts every binary into one target directory. Therefore,
 a command that spans both crates causes two linkers to race for one file path.
 
 ```bash
+# Windows UI and release binary in one command.
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+
 # Windows UI build (required before building or testing chibipop-windows).
 # Windows CI Tier 0 verifies dist/index.html and dist/popup.html after build.
 pnpm --dir crates/chibipop-windows/ui install --frozen-lockfile && pnpm --dir crates/chibipop-windows/ui check && pnpm --dir crates/chibipop-windows/ui build
@@ -195,6 +198,8 @@ reviewer reads the diff, the tests, and the gate output, not an agent's prose.
     `COPYING` and `NOTICE`. (`#japanese-analysis`)
 15. Never build `Check` elements or highlights when `SceneRequest::selection` is `None`.
     (`#selection`)
+16. Never call `Library::load` between `stage_into_library` and `Pending::commit`. It
+    restores each removed archive. Read `Pending::library`. (`#dictionary-and-lookup`)
 
 Never commit a secret. Never edit a vendored or generated directory by hand.
 You must change the generator instead.

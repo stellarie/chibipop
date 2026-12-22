@@ -891,7 +891,8 @@ You can also use an issue to suggest a feature. Pull requests are welcome.
 
 Install [Rust](https://rustup.rs) stable and the tools for your platform:
 
-- **Windows:** the MSVC C++ build tools and a Windows SDK.
+- **Windows:** the MSVC C++ build tools, a Windows SDK,
+  [Node.js](https://nodejs.org), and [pnpm](https://pnpm.io).
   See the [Rust MSVC prerequisites](https://rust-lang.github.io/rustup/installation/windows-msvc.html).
 - **Linux:** a C/C++ toolchain and the platform libraries.
   See the [Linux quick start](LINUX.md#quick-start-hyprland), or use
@@ -900,9 +901,11 @@ Install [Rust](https://rustup.rs) stable and the tools for your platform:
 Run the command for your platform from the repository root:
 
 ```bash
-cargo build --release -p chibipop-windows    # Windows
-cargo build --release -p chibipop-linux      # Linux
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1   # Windows
+cargo build --release -p chibipop-linux                              # Linux
 ```
+
+The Windows script builds the UI before the binary. It stops at the first failure.
 
 Both commands produce a binary named `chibipop`.
 

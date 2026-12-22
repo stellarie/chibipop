@@ -346,7 +346,7 @@ impl Library {
     /// Dictionaries therefore hashes **nothing at all**. Only a real length
     /// collision adds the hash cost. That cost hashes two 38 MB files once, for
     /// about 190 ms.
-    fn collapse_duplicates(&mut self, dir: &Path) {
+    pub(crate) fn collapse_duplicates(&mut self, dir: &Path) {
         let sizes: Vec<u64> = self
             .entries
             .iter()
@@ -507,6 +507,7 @@ impl Library {
 pub struct Pending {
     dir: PathBuf,
     before: Library,
+    staged: Library,
     added: Vec<String>,
     held: Vec<String>,
 }
@@ -517,9 +518,28 @@ impl Pending {
         Pending {
             dir: dir.to_path_buf(),
             before: before.clone(),
+            staged: before.clone(),
             added: Vec::new(),
             held: Vec::new(),
         }
+    }
+
+    /// Return the library as the pending change leaves it.
+    ///
+    /// Use this list until `commit` or `rollback`. `Library::load` restores the
+    /// quarantined archives, so it cancels a pending removal.
+    pub fn library(&self) -> &Library {
+        &self.staged
+    }
+
+    /// Return the file name of each added archive, in import order.
+    pub fn added_files(&self) -> &[String] {
+        &self.added
+    }
+
+    /// Record the library that the build must read.
+    pub(crate) fn stage(&mut self, library: &Library) {
+        self.staged = library.clone();
     }
 
     /// Record an archive copied into the library.

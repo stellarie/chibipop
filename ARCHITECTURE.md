@@ -37,7 +37,7 @@ docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX,
 themes/ plugins/ data/  CSS themes; bundled meikiocr; deconjugator.json.
   data/ipadic/          Committed IPADIC model, digest pins, and license files.
 packaging/aur/ extras/  PKGBUILDs; desktop file, systemd unit, snippet.
-tools/ scripts/         Benchmarks and censuses; package-linux.sh.
+tools/ scripts/         Benchmarks and censuses; build-windows.ps1, package-linux.sh.
 ```
 
 ## Workspace and seams
@@ -502,6 +502,9 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - New imports enter the edited profile's term and pitch lists as enabled.
   Other explicit profile lists add them as disabled. Shared frequency lists add them as enabled.
 - The identity of a Dictionary is its exact installed name.
+- An Apply reads its archives from `Pending::library`, not from `Library::load`, until
+  `commit` or `rollback`. `Library::load` restores quarantined archives.
+- An import finds its archive by file name (`Pending::added_files`). Titles can repeat.
 - `term.freq` is a denormalized column. The hot lookup path reads it without a join.
 - Reindex is an in-place SQL transaction that must never read an archive. It runs after
   every change to strategy, order, or enabled state.

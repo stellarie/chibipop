@@ -104,7 +104,7 @@ fn run(form: &SettingsForm, plan: &Plan, sink: &impl Fn(Progress)) -> Progress {
         Ok(pending) => pending,
         Err(e) => return Progress::Failed(format!("{e:#}")),
     };
-    match build(plan, sink) {
+    match build(plan, pending.library(), sink) {
         Ok((entries, terms)) => {
             keep(&pending);
             Progress::Done { entries, terms, reload: notify(&plan.socket) }
@@ -133,9 +133,11 @@ fn run(form: &SettingsForm, plan: &Plan, sink: &impl Fn(Progress)) -> Progress {
 /// "Reading <file>…" and parses exactly that word. The second list
 /// names the archives that the build reads for their frequencies. An
 /// archive with both roles therefore appears twice on purpose.
-fn build(plan: &Plan, sink: &impl Fn(Progress)) -> anyhow::Result<(i64, i64)> {
-    // The build reads exactly what stage_into_library wrote.
-    let lib = Library::load(&plan.library_dir)?;
+fn build(
+    plan: &Plan,
+    lib: &Library,
+    sink: &impl Fn(Progress),
+) -> anyhow::Result<(i64, i64)> {
     let dicts = lib.dict_paths(&plan.library_dir);
     let freqs = lib.freq_paths(&plan.library_dir);
     for (i, d) in dicts.iter().enumerate() {

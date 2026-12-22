@@ -151,6 +151,14 @@ The [guide](docs/GUIDE.md) documents every setting.
 
 Install [Rust](https://rustup.rs) stable. On Windows, also install [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io) to build the embedded UI (`dist/index.html` and `dist/popup.html`).
 
+On Windows, one command builds the UI and the binary:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+```
+
+You can also run each step:
+
 ```bash
 # Windows UI
 cd crates/chibipop-windows/ui

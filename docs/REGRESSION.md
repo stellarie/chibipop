@@ -1473,6 +1473,8 @@ step 8 is the case that most reliably breaks it.
    carried the non-dictionary half; removing it nearly dropped those changes silently.
 10. `library/.removed/` is **gone** (a successful Apply deletes the quarantined archives and the
     folder), the removed dictionary's `.zip` is no longer in `library/`, and the added one is.
+    Reopen Settings. No out-of-sync notice appears. Repeat with an added archive whose title
+    matches an installed dictionary. The new archive must answer, with no out-of-sync notice.
     `data/chibipop.sqlite` carries a new mtime. **There is no `.new` file at any point** — nothing
     in the app writes one any more; see the callout below about the one already on this machine.
 11. **Report the `Apply took N ms` line.** The Apply handler times itself (`APPLY_BUDGET_MS`,

@@ -6,7 +6,7 @@ use chibipop::dict::edit;
 use chibipop::dict::reindex;
 use chibipop::lookup::model::Dictionary;
 use chibipop::lookup::sqlite::SqliteDictionary;
-use chibipop::library::{Library, Role, Roles};
+use chibipop::library::{Library, Pending, Role, Roles};
 use chibipop::present::DictInfo;
 use chibipop::settings::{self, SettingsForm};
 use rusqlite::Connection;
@@ -155,18 +155,24 @@ where
         None
     };
 
-    let result = if !db_path.is_file() || !is_wal(db_path) {
-        let has_terms = Library::load(library_dir)
-            .is_ok_and(|lib| lib.entries.iter().any(|e| e.roles.has(Role::Terms)));
-        if has_terms {
-            on_progress("Building dictionary database...");
-            rebuild_full(chibipop_exe, library_dir, db_path, &mut on_progress)
-        } else {
-            remove_db_files(db_path);
-            Ok(())
+    let result = match &pending {
+        Some(pending) if db_path.is_file() && is_wal(db_path) => {
+            apply_wal_edits(form, library_dir, pre_lib.as_ref(), pending, db_path, &mut on_progress)
         }
-    } else {
-        apply_wal_edits(form, library_dir, pre_lib.as_ref(), db_path, &mut on_progress)
+        _ => {
+            let has_terms = pending
+                .as_ref()
+                .map(Pending::library)
+                .or(pre_lib.as_ref())
+                .is_some_and(|lib| lib.entries.iter().any(|e| e.roles.has(Role::Terms)));
+            if has_terms {
+                on_progress("Building dictionary database...");
+                rebuild_full(chibipop_exe, library_dir, db_path, &mut on_progress)
+            } else {
+                remove_db_files(db_path);
+                Ok(())
+            }
+        }
     };
 
     match result {
@@ -254,6 +260,7 @@ fn apply_wal_edits<F>(
     form: &SettingsForm,
     library_dir: &Path,
     pre_lib: Option<&Library>,
+    pending: &Pending,
     db_path: &Path,
     on_progress: &mut F,
 ) -> Result<()>
@@ -266,7 +273,7 @@ where
         .context("reading dictionary identities")?;
     let mut conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context("opening dictionary database")?;
-    let lib = Library::load(library_dir).context("reading dictionary library")?;
+    let lib = pending.library();
     let freqs: Vec<PathBuf> = lib.freq_paths(library_dir);
 
     for name in &form.staged_removes {
@@ -286,16 +293,14 @@ where
         }
     }
 
-    for add in &form.staged_adds {
+    for (add, file) in form.staged_adds.iter().zip(pending.added_files()) {
+        // The library omits a byte-identical copy.
+        let Some(entry) = lib.entries.iter().find(|e| e.file == *file) else {
+            continue;
+        };
         on_progress(&format!("Importing {}...", add.name));
-        let entry = lib
-            .entries
-            .iter()
-            .find(|e| e.name == add.name);
-        let archive = entry
-            .map(|e| library_dir.join(&e.file))
-            .unwrap_or_else(|| add.source.clone());
-        if entry.is_some_and(|e| e.roles == Roles::only(&[Role::Frequency])) {
+        let archive = library_dir.join(&entry.file);
+        if entry.roles == Roles::only(&[Role::Frequency]) {
             edit::record_source(&conn, &archive)?;
         } else {
             edit::add_dictionary(&mut conn, &archive, &freqs, &|msg| {
@@ -333,4 +338,102 @@ where
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/yomitan")
+            .join(name)
+    }
+
+    /// Builds a WAL database from copies of `archives`.
+    fn installed(test_name: &str, archives: &[&str]) -> (PathBuf, PathBuf, TempDirGuard) {
+        let root = std::env::temp_dir()
+            .join(format!("chibipop_apply_{}_{test_name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let library = root.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        for name in archives {
+            std::fs::copy(fixture(name), library.join(name)).unwrap();
+        }
+        let lib = Library::load(&library).unwrap();
+        lib.save(&library).unwrap();
+        let db = root.join("chibipop.sqlite");
+        chibipop::dict::build::build(
+            &lib.dict_paths(&library),
+            &lib.freq_paths(&library),
+            &db,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(is_wal(&db));
+        (library, db, TempDirGuard(root))
+    }
+
+    fn form_for(library: &Path, db: &Path) -> SettingsForm {
+        let form = settings::from_config(&Config::default(), &load_dict_infos(db));
+        settings::with_library(form, &Library::load(library).unwrap())
+    }
+
+    fn apply(form: &SettingsForm, library: &Path, db: &Path) {
+        apply_staged_changes(form, library, db, Path::new("unused.exe"), |_| {}).unwrap();
+    }
+
+    fn names(db: &Path) -> Vec<String> {
+        load_dict_infos(db).into_iter().map(|d| d.name).collect()
+    }
+
+    fn drift_notice(library: &Path, db: &Path) -> Option<String> {
+        clean_drift_notice(load_sources(db).as_deref(), &Library::load(library).unwrap())
+    }
+
+    #[test]
+    fn an_apply_keeps_a_removed_dictionary_out_of_the_library() {
+        let (library, db, _guard) = installed("remove", &["terms.zip", "both.zip"]);
+        let mut form = form_for(&library, &db);
+        form.stage_remove("FixtureBoth");
+
+        apply(&form, &library, &db);
+
+        assert!(!library.join("both.zip").exists());
+        assert_eq!(vec!["FixtureTerms"], names(&db));
+        assert_eq!(None, drift_notice(&library, &db));
+    }
+
+    /// Two archives share one title but differ in content.
+    #[test]
+    fn an_apply_imports_the_new_archive_when_its_title_is_installed() {
+        let (library, db, guard) = installed("same_title", &["terms.zip"]);
+        let update = guard.0.join("terms-new.zip");
+        let mut bytes = b"xx".to_vec();
+        bytes.extend(std::fs::read(fixture("terms.zip")).unwrap());
+        std::fs::write(&update, bytes).unwrap();
+        let mut form = form_for(&library, &db);
+        assert!(form.stage_add(&update).is_some());
+
+        apply(&form, &library, &db);
+
+        assert!(load_sources(&db).unwrap().contains("terms-new.zip"));
+        assert_eq!(None, drift_notice(&library, &db));
+
+        // A byte-identical copy adds no second Dictionary.
+        let before = names(&db);
+        let mut form = form_for(&library, &db);
+        assert!(form.stage_add(&fixture("terms.zip")).is_some());
+        apply(&form, &library, &db);
+        assert_eq!(before, names(&db));
+        assert_eq!(None, drift_notice(&library, &db));
+    }
 }
