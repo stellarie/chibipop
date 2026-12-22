@@ -10,7 +10,7 @@
   --border-strong: #3a4252;
   --text-primary: #eef1f6;
   --text-secondary: #a5b0c2;
-  --text-muted: #7b869a;
+  --text-muted: #a1acc0;
   --accent: #4f8cff;
   --accent-hover: #679cff;
   --accent-soft: rgba(79, 140, 255, 0.16);
@@ -488,6 +488,34 @@ body,
 .toggle-switch input[type='checkbox']:disabled + .toggle-slider {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.chord-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chord-cell button {
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+.chord-cell .chord-input {
+  flex: 1;
+  min-width: 140px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chord-input.conflict {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+:root:not([data-theme="light"]) button.primary {
+  color: var(--bg-app);
 }
 
 .kbd-pill {

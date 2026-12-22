@@ -267,12 +267,13 @@ fn action_hotkey_hit(down: bool, vk: u16, mods: u8) -> bool {
         })
         .fold(0u8, |acc, b| acc | modifier_bit(b.vk) | b.modifiers.unwrap_or(0));
     let mut selected_text = false;
-    for bind in binds {
-        if !bind_key_matches(vk, bind.vk) {
-            continue;
-        }
-        let side = modifier_side(vk, bind.vk);
-        if down {
+    if down {
+        let mut winner: Option<(usize, bool)> = None;
+        for (idx, bind) in binds.iter_mut().enumerate() {
+            if !bind_key_matches(vk, bind.vk) {
+                continue;
+            }
+            let side = modifier_side(vk, bind.vk);
             if let Some(side) = side {
                 let already_held = bind.modifier_sides != 0;
                 bind.modifier_sides |= side;
@@ -280,6 +281,9 @@ fn action_hotkey_hit(down: bool, vk: u16, mods: u8) -> bool {
                     continue;
                 }
             } else if bind.down {
+                continue;
+            }
+            if bind.retired {
                 continue;
             }
             if bind.action == crate::config::BindAction::AnkiAdd && !ADD_ARMED.load(Ordering::SeqCst) {
@@ -291,19 +295,33 @@ fn action_hotkey_hit(down: bool, vk: u16, mods: u8) -> bool {
                     || (bind.action == crate::config::BindAction::AnkiAdd
                         && (active_modifiers & !held_lookup_mods) == expected)
             });
-            if !bind.retired && mods_match {
-                bind.down = true;
-                if bind.action == crate::config::BindAction::AnkiAdd {
-                    ADD_SWALLOWED_KEYS[vk as usize].store(true, Ordering::SeqCst);
-                }
-                pending.push_back(BindEvent {
-                    id: Arc::clone(&bind.id),
-                    action: bind.action,
-                    down: true,
-                });
-                selected_text |= bind.action == crate::config::BindAction::SelectedText;
+            if !mods_match {
+                continue;
             }
-        } else {
+            let is_exact = bind.modifiers.is_some();
+            if winner.is_none_or(|(_, best_exact)| is_exact && !best_exact) {
+                winner = Some((idx, is_exact));
+            }
+        }
+        if let Some((idx, _)) = winner {
+            let bind = &mut binds[idx];
+            bind.down = true;
+            if bind.action == crate::config::BindAction::AnkiAdd {
+                ADD_SWALLOWED_KEYS[vk as usize].store(true, Ordering::SeqCst);
+            }
+            pending.push_back(BindEvent {
+                id: Arc::clone(&bind.id),
+                action: bind.action,
+                down: true,
+            });
+            selected_text = bind.action == crate::config::BindAction::SelectedText;
+        }
+    } else {
+        for bind in binds {
+            if !bind_key_matches(vk, bind.vk) {
+                continue;
+            }
+            let side = modifier_side(vk, bind.vk);
             if let Some(side) = side {
                 bind.modifier_sides &= !side;
                 if bind.modifier_sides != 0 {
@@ -314,7 +332,9 @@ fn action_hotkey_hit(down: bool, vk: u16, mods: u8) -> bool {
             }
             if bind.down {
                 bind.down = false;
-                if bind.action == crate::config::BindAction::Lookup && bind.mode == TriggerMode::HoldKey {
+                if bind.action == crate::config::BindAction::Lookup
+                    && matches!(bind.mode, TriggerMode::HoldKey | TriggerMode::HoldShift)
+                {
                     pending.push_back(BindEvent {
                         id: Arc::clone(&bind.id),
                         action: bind.action,
@@ -421,10 +441,24 @@ unsafe fn record_key_state(wparam: WPARAM, lparam: LPARAM) -> bool {
     let escape = vk == VK_ESCAPE && !ESCAPE_DOWN.swap(down, Ordering::SeqCst) && down;
     if escape { ESCAPE_GENERATION.fetch_add(1, Ordering::SeqCst); }
     let selecting = selection_active();
+    let search_fg = crate::ui::search_window::is_foreground();
     let mods = current_modifiers();
+    if selecting || search_fg {
+        if !down {
+            let _ = action_hotkey_hit(false, vk, mods);
+        }
+        let swallow = selected_text_key(down, vk, false, false);
+        let add_swallow = add_key_swallowed(down, vk);
+        if selecting {
+            discard_keyboard_actions();
+        } else {
+            cancel_keyboard_actions();
+        }
+        return swallow || add_swallow;
+    }
     let own = own_foreground();
     let selected_text_hit = action_hotkey_hit(down, vk, mods);
-    let swallow = selected_text_key(down, vk, !selecting && !own, selected_text_hit);
+    let swallow = selected_text_key(down, vk, !own, selected_text_hit);
     let add_swallow = add_key_swallowed(down, vk);
     if own {
         CONFIGURED_BINDS
@@ -432,14 +466,6 @@ unsafe fn record_key_state(wparam: WPARAM, lparam: LPARAM) -> bool {
             .unwrap_or_else(|e| e.into_inner())
             .pending
             .retain(|event| event.action != crate::config::BindAction::SelectedText);
-    }
-    if selecting {
-        discard_keyboard_actions();
-        return swallow || add_swallow;
-    }
-    if crate::ui::search_window::is_foreground() {
-        cancel_keyboard_actions();
-        return swallow || add_swallow;
     }
     if escape { PENDING_ESCAPE.store(true, Ordering::SeqCst); }
     if escape && BACK_ARMED.load(Ordering::SeqCst) {
@@ -921,7 +947,7 @@ impl Hooks {
             .filter(|bind| {
                 bind.down
                     && bind.action == crate::config::BindAction::Lookup
-                    && bind.mode == TriggerMode::HoldKey
+                    && matches!(bind.mode, TriggerMode::HoldKey | TriggerMode::HoldShift)
             })
             .collect();
         state
@@ -1508,6 +1534,7 @@ mod tests {
             Hooks::take_configured_binds(),
         );
 
+        let _ = Hooks::take_configured_binds();
         assert!(!action_hotkey_hit(false, 0x45, crate::config::MOD_SHIFT));
         assert!(add_key_swallowed(false, 0x45));
         assert!(!action_hotkey_hit(false, 0xA0, 0));
@@ -1515,5 +1542,70 @@ mod tests {
         Hooks::set_configured_binds(&[]);
         PHYSICAL_KEYS[0xA0].store(false, Ordering::SeqCst);
         PHYSICAL_KEYS[0x45].store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn hold_shift_releases_and_carries_over() {
+        let _guard = keyboard_guard();
+        PHYSICAL_KEYS[0xA0].store(false, Ordering::SeqCst);
+        let bind = configured_bind(
+            "hold-shift",
+            crate::config::BindAction::Lookup,
+            "Shift",
+            TriggerMode::HoldShift,
+        );
+        Hooks::set_configured_binds(std::slice::from_ref(&bind));
+        assert!(!action_hotkey_hit(true, 0xA0, crate::config::MOD_SHIFT));
+        assert_eq!(
+            Hooks::take_configured_binds(),
+            vec![BindEvent {
+                id: Arc::from("hold-shift"),
+                action: crate::config::BindAction::Lookup,
+                down: true,
+            }],
+        );
+        Hooks::set_configured_binds(std::slice::from_ref(&bind));
+        assert!(!action_hotkey_hit(false, 0xA0, 0));
+        assert_eq!(
+            Hooks::take_configured_binds(),
+            vec![BindEvent {
+                id: Arc::from("hold-shift"),
+                action: crate::config::BindAction::Lookup,
+                down: false,
+            }],
+        );
+        Hooks::set_configured_binds(&[]);
+        PHYSICAL_KEYS[0xA0].store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn exact_chord_beats_wildcard_bind() {
+        let _guard = keyboard_guard();
+        PHYSICAL_KEYS[0x41].store(false, Ordering::SeqCst);
+        let bare = configured_bind(
+            "bare-a",
+            crate::config::BindAction::Lookup,
+            "A",
+            TriggerMode::HoldKey,
+        );
+        let exact = configured_bind(
+            "ctrl-a",
+            crate::config::BindAction::Search,
+            "Ctrl+A",
+            TriggerMode::Press,
+        );
+        Hooks::set_configured_binds(&[bare, exact]);
+        assert!(!action_hotkey_hit(true, 0x41, crate::config::MOD_CTRL));
+        assert_eq!(
+            Hooks::take_configured_binds(),
+            vec![BindEvent {
+                id: Arc::from("ctrl-a"),
+                action: crate::config::BindAction::Search,
+                down: true,
+            }],
+        );
+        assert!(!action_hotkey_hit(false, 0x41, crate::config::MOD_CTRL));
+        Hooks::set_configured_binds(&[]);
+        PHYSICAL_KEYS[0x41].store(false, Ordering::SeqCst);
     }
 }

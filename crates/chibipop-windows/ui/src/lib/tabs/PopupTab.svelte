@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { activation } from '../shortcuts';
   import type { Bind, ProfileSummaryDto, ResolvedConfig } from '../types';
 
   interface Props {
@@ -24,11 +25,9 @@
   }: Props = $props();
 
   let overriddenSet = $derived(new Set(overriddenFields));
-  let hasHoldLookupBind = $derived(
-    binds.some(
-      (b) => b.enabled && b.action === 'lookup' && (b.mode === 'hold-key' || b.mode === 'hold-shift'),
-    ),
-  );
+  let active = $derived(activation(binds, cfg.trigger.mode));
+  let modes = $derived([...active.modes].map(mode =>
+    mode === 'hold-key' ? 'Hold' : mode === 'toggle' ? 'Toggle' : 'Press'));
   let fontMissing = $derived(
     cfg.popup.font.trim().length > 0 &&
       installedFonts.length > 0 &&
@@ -205,7 +204,17 @@
     </div>
   </div>
 
-  {#if hasHoldLookupBind}
+  <div class="inline-note">
+    <strong>Effective behavior</strong>
+    <div>{active.follow ? 'Follow pointer' : modes.join(' / ') || 'No manual lookup trigger'}.
+      {cfg.popup.hide_on_cursor_exit ? 'The popup closes on cursor exit.' : 'Click outside to close the popup.'}
+      {#if active.hold}
+        {cfg.popup.keep_on_hold_release ? 'Hold release keeps the popup open while hovered.' : 'Hold release closes the popup.'}
+      {/if}
+    </div>
+  </div>
+
+  {#if active.hold}
     <div class="field-row">
       <div class="field-label">
         <div class="field-label-main">
@@ -217,6 +226,7 @@
             </span>
           {/if}
         </div>
+        <div class="field-help">If you release Hold during a mouse interaction, dismissal waits until the interaction ends.</div>
       </div>
       <div class="field-control">
         <label class="toggle-switch">

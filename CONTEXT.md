@@ -306,10 +306,11 @@ One switch serves all Toggle binds. It is off at start, and the daemon never sav
 Toggle bind while the switch is off turns it on. While the switch is on, lookups act as in Follow
 pointer: hover follows the cursor, the Dwell re-check runs, per-character lookup follows its option,
 and the outside-press rule is the same. Each lookup reads a live grab with the popup masked, so
-lookups see screen changes. A press of any Toggle bind while the switch is on turns it off and hides
-the popup. A press of a Screen lookup bind that is not a Toggle bind also turns the switch off. With
-the pointer on popup text, a press of any Screen lookup bind, a Toggle bind included, looks up that
-text instead, and the switch stays on. On Windows, a Toggle bind press while the switch is on is the
+lookups see screen changes. A press of the same Toggle bind while the switch is on turns it off and
+hides the popup. A press of a different Toggle bind switches directly to that bind and its profile. A
+press of a Screen lookup bind that is not a Toggle bind also turns the switch off. With the pointer on
+popup text, a press of any Screen lookup bind, a Toggle bind included, looks up that text instead, and
+the switch stays on. On Windows, a press of the same Toggle bind while the switch is on is the
 exception: it turns the switch off. A change to the dictionary or plugin settings also turns the
 switch off. A plain config reload and a selected-text lookup do not.
 _Avoid_: latch mode, sticky mode

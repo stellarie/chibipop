@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { BIND_ACTIONS, formatChordDisplay, formatShortcutFromEvent } from '../layout';
+  import ShortcutRecorder from '../ShortcutRecorder.svelte';
+  import { activation, assignKey, lookupMode, shortcutConflicts } from '../shortcuts';
+  import { BIND_ACTIONS } from '../layout';
   import type { Bind, BindAction, ProfileSummaryDto, ResolvedConfig, TriggerMode } from '../types';
 
   interface Props {
@@ -18,44 +20,8 @@
     onBindsChange,
   }: Props = $props();
 
-  let capturingId = $state<string | null>(null);
-  let captureError = $state<string | null>(null);
-
-  let hasEnabledLookupBind = $derived(
-    binds.some((b) => b.enabled && b.action === 'lookup'),
-  );
-
-  let followPointer = $derived(cfg.trigger.mode === 'live' && !hasEnabledLookupBind);
-
-  let conflictInfo = $derived.by(() => {
-    const groups = new Map<string, { display: string; actions: string[]; ids: string[] }>();
-    for (const bind of binds) {
-      if (!bind.enabled) continue;
-      const normalized = bind.windows.trim().toLowerCase();
-      if (!normalized) continue;
-      const actionLabel = BIND_ACTIONS.find((a) => a.value === bind.action)?.label ?? bind.action;
-      const entry = groups.get(normalized);
-      if (entry) {
-        entry.actions.push(actionLabel);
-        entry.ids.push(bind.id);
-      } else {
-        groups.set(normalized, {
-          display: formatChordDisplay(bind.windows) || bind.windows,
-          actions: [actionLabel],
-          ids: [bind.id],
-        });
-      }
-    }
-    const conflicts: string[] = [];
-    const conflictingIds = new Set<string>();
-    for (const entry of groups.values()) {
-      if (entry.ids.length > 1) {
-        conflicts.push(`${entry.display} (${entry.actions.join(', ')})`);
-        for (const id of entry.ids) conflictingIds.add(id);
-      }
-    }
-    return { conflicts, conflictingIds };
-  });
+  let active = $derived(activation(binds, cfg.trigger.mode));
+  let conflicts = $derived(shortcutConflicts(binds));
 
   function toggleFollowPointer(checked: boolean) {
     cfg.trigger.mode = checked ? 'live' : 'hold-key';
@@ -71,7 +37,7 @@
       linux: '',
       mode: 'hold-key',
       profile: null,
-      enabled: true,
+      enabled: false,
     };
     onBindsChange([...binds, next]);
     onDirty();
@@ -101,22 +67,6 @@
     onDirty();
   }
 
-  function handleChordKeydown(index: number, e: KeyboardEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    const res = formatShortcutFromEvent(e);
-    if (res.error) {
-      captureError = res.error;
-      capturingId = null;
-      return;
-    }
-    if (res.chord) {
-      captureError = null;
-      updateBind(index, { windows: res.chord });
-      capturingId = null;
-    }
-  }
-
   function getOcrOpenSentence(): boolean {
     return cfg.actions.ocr_clipboard?.open_sentence_search ?? false;
   }
@@ -137,19 +87,16 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Follow pointer</span></div>
-      <div class="field-help">Unavailable while a Screen lookup bind is enabled.</div>
-      {#if hasEnabledLookupBind}
-        <div class="inline-note">
-          Locked off because an enabled Screen lookup bind exists below. Disable or remove it to use Follow pointer.
-        </div>
-      {/if}
+      <div class="field-help">
+        {active.locked ? 'Disable or clear all active Manual lookup keys to use Follow pointer.' : 'Look up text under the pointer automatically.'}
+      </div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
         <input
           type="checkbox"
-          checked={followPointer}
-          disabled={hasEnabledLookupBind}
+          checked={active.follow}
+          disabled={active.locked}
           onchange={(e) => toggleFollowPointer((e.currentTarget as HTMLInputElement).checked)}
         />
         <span class="toggle-slider"></span>
@@ -168,20 +115,12 @@
     </div>
   </div>
 
-  {#if captureError}
-    <div class="banner error" style="margin-bottom:10px;">
-      <span>{captureError}</span>
-      <button type="button" onclick={() => (captureError = null)}>Dismiss</button>
-    </div>
+  {#if !active.locked && !active.follow}
+    <div class="banner warn">Turn on Follow pointer or enable a Manual lookup shortcut with a key.</div>
   {/if}
-
-  {#if conflictInfo.conflicts.length > 0}
-    <div class="banner warn" style="margin-bottom:10px;">
-      <span>
-        Conflict detected: {conflictInfo.conflicts.join('; ')} — you can still save, but overlapping binds may compete.
-      </span>
-    </div>
-  {/if}
+  {#each conflicts.warnings as warning}
+    <div class="banner warn">{warning}</div>
+  {/each}
 
   <div class="table-wrap">
     <table class="data-table shortcuts-table">
@@ -189,10 +128,10 @@
         <tr>
           <th style="width:44px;">On</th>
           <th style="width:21%;">Action</th>
-          <th style="width:25%;">Key combination</th>
-          <th style="width:66px;">Mode</th>
+          <th style="width:210px;">Key combination</th>
+          <th style="width:82px;">Mode</th>
           <th>Profile</th>
-          <th style="width:60px;"></th>
+          <th style="width:72px;"></th>
         </tr>
       </thead>
       <tbody>
@@ -229,40 +168,21 @@
                 </select>
               </td>
               <td>
-                <div class="chord-cell">
-                  <input
-                    type="text"
-                    readonly
-                    class="kbd-pill chord-input"
-                    class:recording={capturingId === bind.id}
-                    class:conflict={conflictInfo.conflictingIds.has(bind.id)}
-                    value={capturingId === bind.id ? 'Recording...' : formatChordDisplay(bind.windows)}
-                    title={bind.windows ? `${formatChordDisplay(bind.windows)} [${bind.windows}]` : 'Click to record key combination'}
-                    placeholder="Click to record"
-                    onfocus={() => (capturingId = bind.id)}
-                    onblur={() => {
-                      if (capturingId === bind.id) capturingId = null;
-                    }}
-                    onkeydown={(e) => handleChordKeydown(i, e)}
-                  />
-                  <button
-                    type="button"
-                    class="compact-btn"
-                    title="Clear key combination"
-                    onclick={() => updateBind(i, { windows: '' })}
-                  >
-                    Clear
-                  </button>
-                </div>
+                <ShortcutRecorder
+                  value={bind.windows}
+                  conflict={conflicts.ids.has(bind.id)}
+                  onChange={key => updateBind(i, assignKey(bind, key))}
+                />
               </td>
               <td>
                 {#if bind.action === 'lookup'}
                   <select
                     class="shortcut-select"
-                    value={bind.mode === 'toggle' ? 'toggle' : 'hold-key'}
+                    value={lookupMode(bind.mode)}
                     onchange={(e) =>
                       updateBind(i, { mode: (e.currentTarget as HTMLSelectElement).value as TriggerMode })}
                   >
+                    <option value="press">Press</option>
                     <option value="hold-key">Hold</option>
                     <option value="toggle">Toggle</option>
                   </select>
@@ -344,6 +264,7 @@
 <style>
   .shortcuts-table {
     table-layout: fixed;
+    min-width: 660px;
   }
 
   .shortcuts-table th,
@@ -356,26 +277,6 @@
     padding: 4px 6px;
     font-size: 12px;
     text-overflow: ellipsis;
-  }
-
-  .chord-cell {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .chord-input {
-    width: auto;
-    flex: 1;
-    min-width: 0;
-    padding: 4px 6px;
-    font-size: 11.5px;
-  }
-
-  .chord-input.conflict {
-    border-color: var(--warn);
-    background: var(--warn-soft);
   }
 
   .compact-btn {

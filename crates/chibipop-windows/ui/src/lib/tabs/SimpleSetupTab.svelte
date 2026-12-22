@@ -1,10 +1,10 @@
 <script lang="ts">
+  import ShortcutRecorder from '../ShortcutRecorder.svelte';
+  import { activation, assignKey, lookupMode, shortcutConflicts } from '../shortcuts';
   import AnkiChoice from '../components/AnkiChoice.svelte';
   import {
     BIND_ACTIONS,
     DEFAULT_FIELD_SOURCES,
-    formatChordDisplay,
-    formatShortcutFromEvent,
   } from '../layout';
   import type {
     Bind,
@@ -86,26 +86,14 @@
     onAnkiModelChange,
   }: Props = $props();
 
-  let capturingId = $state<string | null>(null);
-  let captureError = $state<string | null>(null);
-
   let coreBinds = $derived(
     binds
       .map((bind, index) => ({ bind, index }))
       .filter(({ bind }) => bind.action === 'lookup' || bind.action === 'anki-add'),
   );
 
-  let hasEnabledLookupBind = $derived(
-    binds.some((b) => b.enabled && b.action === 'lookup'),
-  );
-
-  let hasHoldLookupBind = $derived(
-    binds.some(
-      (b) => b.enabled && b.action === 'lookup' && (b.mode === 'hold-key' || b.mode === 'hold-shift'),
-    ),
-  );
-
-  let followPointer = $derived(cfg.trigger.mode === 'live' && !hasEnabledLookupBind);
+  let active = $derived(activation(binds, cfg.trigger.mode));
+  let conflicts = $derived(shortcutConflicts(binds));
 
   let fontMissing = $derived(
     cfg.popup.font.trim().length > 0 &&
@@ -142,23 +130,6 @@
   function toggleFollowPointer(checked: boolean) {
     cfg.trigger.mode = checked ? 'live' : 'hold-key';
     onDirty();
-  }
-
-  function handleChordKeydown(index: number, e: KeyboardEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    const res = formatShortcutFromEvent(e);
-    if (res.error) {
-      captureError = res.error;
-      capturingId = null;
-      return;
-    }
-    if (res.chord) {
-      captureError = null;
-      binds[index].windows = res.chord;
-      onDirty();
-      capturingId = null;
-    }
   }
 
   function move(
@@ -301,17 +272,16 @@
             binds.push({
               id,
               action: 'lookup',
-              enabled: true,
+              enabled: false,
               mode: 'hold-key',
-              windows: 'Shift',
+              windows: '',
               linux: '',
               profile: null,
             });
-            cfg.popup.lookup_mode = 'hold-key';
             onDirty();
           }}
         >
-          + Add Screen lookup key
+          + Add Manual lookup key
         </button>
       </div>
     {/if}
@@ -320,19 +290,16 @@
   <div class="field-row">
     <div class="field-label">
       <div class="field-label-main"><span>Follow pointer</span></div>
-      <div class="field-help">Unavailable while a Screen lookup shortcut is enabled.</div>
-      {#if hasEnabledLookupBind}
-        <div class="inline-note">
-          Locked off because an enabled Screen lookup shortcut exists below.
-        </div>
-      {/if}
+      <div class="field-help">
+        {active.locked ? 'Disable or clear all active Manual lookup keys to use Follow pointer.' : 'Look up text under the pointer automatically.'}
+      </div>
     </div>
     <div class="field-control">
       <label class="toggle-switch">
         <input
           type="checkbox"
-          checked={followPointer}
-          disabled={hasEnabledLookupBind}
+          checked={active.follow}
+          disabled={active.locked}
           onchange={(e) => toggleFollowPointer((e.currentTarget as HTMLInputElement).checked)}
         />
         <span class="toggle-slider"></span>
@@ -340,12 +307,12 @@
     </div>
   </div>
 
-  {#if captureError}
-    <div class="banner error" style="margin:10px 0;">
-      <span>{captureError}</span>
-      <button type="button" onclick={() => (captureError = null)}>Dismiss</button>
-    </div>
+  {#if !active.locked && !active.follow}
+    <div class="banner warn">Turn on Follow pointer or enable a Manual lookup shortcut with a key.</div>
   {/if}
+  {#each conflicts.warnings as warning}
+    <div class="banner warn">{warning} Check all rows in Shortcuts.</div>
+  {/each}
 
   <div class="table-wrap" style="margin-top:10px;">
     <table class="data-table shortcuts-table">
@@ -379,44 +346,23 @@
               </td>
               <td>{actionLabel(bind.action)}</td>
               <td>
-                <div class="chord-cell">
-                  <input
-                    type="text"
-                    readonly
-                    class="kbd-pill chord-input"
-                    class:recording={capturingId === bind.id}
-                    value={capturingId === bind.id ? 'Recording...' : formatChordDisplay(bind.windows)}
-                    title={bind.windows ? `${formatChordDisplay(bind.windows)} [${bind.windows}]` : 'Click to record key combination'}
-                    placeholder="Click to record"
-                    onfocus={() => (capturingId = bind.id)}
-                    onblur={() => {
-                      if (capturingId === bind.id) capturingId = null;
-                    }}
-                    onkeydown={(e) => handleChordKeydown(index, e)}
-                  />
-                  <button
-                    type="button"
-                    class="compact-btn"
-                    title="Clear key combination"
-                    onclick={() => {
-                      binds[index].windows = '';
-                      onDirty();
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
+                <ShortcutRecorder
+                  value={bind.windows}
+                  conflict={conflicts.ids.has(bind.id)}
+                  onChange={key => { Object.assign(binds[index], assignKey(bind, key)); onDirty(); }}
+                />
               </td>
               <td>
                 {#if bind.action === 'lookup'}
                   <select
                     class="compact-select"
-                    value={bind.mode === 'toggle' ? 'toggle' : 'hold-key'}
+                    value={lookupMode(bind.mode)}
                     onchange={(e) => {
                       binds[index].mode = (e.currentTarget as HTMLSelectElement).value as TriggerMode;
                       onDirty();
                     }}
                   >
+                    <option value="press">Press</option>
                     <option value="hold-key">Hold</option>
                     <option value="toggle">Toggle</option>
                   </select>
@@ -431,7 +377,7 @@
     </table>
   </div>
 
-  {#if hasHoldLookupBind}
+  {#if active.hold}
     <div class="field-row" style="margin-top:12px;">
       <div class="field-label">
         <div class="field-label-main"><span>Keep popup open on Hold release while hovered</span></div>
@@ -762,21 +708,6 @@
     width: 100%;
     padding: 4px 6px;
     font-size: 12px;
-  }
-
-  .chord-cell {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .chord-input {
-    width: auto;
-    flex: 1;
-    min-width: 0;
-    padding: 4px 6px;
-    font-size: 11.5px;
   }
 
   .compact-btn {
