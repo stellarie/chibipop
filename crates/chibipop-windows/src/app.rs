@@ -1017,6 +1017,8 @@ pub fn run(
     // Live Tauri popup state.
     let placement = std::cell::RefCell::new(PopupPlacement::default());
     let tauri_over_depths = std::cell::RefCell::new(HashSet::<usize>::new());
+    let tauri_hover_targets = std::cell::RefCell::new(HashMap::<usize, (PhysPoint, Option<String>)>::new());
+    let tauri_last_hover_depth = std::cell::RefCell::new(None::<usize>);
     // Visibility of the static overlay.
     let sr_prev_visible = std::cell::Cell::new(false);
     let sr_hwnd = static_overlay.as_ref().map(StaticRegionOverlay::hwnd);
@@ -1295,20 +1297,31 @@ pub fn run(
                         match catalog.for_bind(&bind.id) {
                             Ok(session) => {
                                 let switch_off = bind.mode == crate::config::TriggerMode::Toggle
-                                    && controller.latched();
+                                    && controller.is_latched_bind(&bind.id);
                                 if !tauri_over_depths.borrow().is_empty() && !switch_off {
-                                    let depth = controller.popup_depth();
-                                    let local = controller
-                                        .popup()
-                                        .map(|view| PhysPoint {
-                                            x: cursor_pos.x - view.popup.x,
-                                            y: cursor_pos.y - view.popup.y,
-                                        })
-                                        .unwrap_or(PhysPoint { x: 0, y: 0 });
+                                    let depth = tauri_last_hover_depth
+                                        .borrow()
+                                        .filter(|d| tauri_over_depths.borrow().contains(d))
+                                        .or_else(|| tauri_over_depths.borrow().iter().copied().max())
+                                        .unwrap_or_else(|| controller.popup_depth());
+                                    let (local, query) = tauri_hover_targets
+                                        .borrow()
+                                        .get(&depth)
+                                        .cloned()
+                                        .unwrap_or_else(|| {
+                                            let local = controller
+                                                .popup()
+                                                .map(|view| PhysPoint {
+                                                    x: cursor_pos.x - view.popup.x,
+                                                    y: cursor_pos.y - view.popup.y,
+                                                })
+                                                .unwrap_or(PhysPoint { x: 0, y: 0 });
+                                            (local, None)
+                                        });
                                     drive!(Event::PopupLookupRequested {
                                         depth,
                                         local,
-                                        query: None,
+                                        query,
                                         session,
                                     });
                                 } else {
@@ -1349,11 +1362,6 @@ pub fn run(
                     bind_session = controller.popup()
                         .map(|view| view.session.clone())
                         .unwrap_or_else(|| default_session.clone());
-                }
-                if action != crate::config::BindAction::AnkiAdd
-                    && !bind_session.config().actions.enabled
-                {
-                    continue;
                 }
                 match action {
                     crate::config::BindAction::Lookup => {}
@@ -1929,6 +1937,8 @@ pub fn run(
                                 x: local_x.unwrap_or(0),
                                 y: local_y.unwrap_or(0),
                             };
+                            tauri_hover_targets.borrow_mut().insert(depth, (local, query.clone()));
+                            *tauri_last_hover_depth.borrow_mut() = Some(depth);
                             let top_depth = controller.popup_depth();
                             if depth == top_depth {
                                 drive!(Event::PopupEntered { depth });
@@ -1938,6 +1948,11 @@ pub fn run(
                             }
                         } else {
                             tauri_over_depths.borrow_mut().remove(&depth);
+                            tauri_hover_targets.borrow_mut().remove(&depth);
+                            if *tauri_last_hover_depth.borrow() == Some(depth) {
+                                *tauri_last_hover_depth.borrow_mut() =
+                                    tauri_over_depths.borrow().iter().copied().max();
+                            }
                             if tauri_over_depths.borrow().is_empty() {
                                 drive!(Event::PopupEntered { depth: usize::MAX });
                                 drive!(Event::PopupHover {

@@ -114,12 +114,12 @@ export const TABS: TabMeta[] = [
 ];
 
 export const BIND_ACTIONS: { value: BindAction; label: string; allowsProfile: boolean }[] = [
-  { value: 'lookup', label: 'Screen lookup', allowsProfile: true },
+  { value: 'lookup', label: 'Manual lookup', allowsProfile: true },
   { value: 'selected-text', label: 'Selected text', allowsProfile: true },
-  { value: 'search', label: 'Search', allowsProfile: true },
-  { value: 'sentence-search', label: 'Sentence search', allowsProfile: true },
-  { value: 'ocr-clipboard', label: 'OCR to clipboard', allowsProfile: true },
-  { value: 'anki-add', label: 'Anki add', allowsProfile: false },
+  { value: 'search', label: 'Open dictionary search', allowsProfile: true },
+  { value: 'sentence-search', label: 'Open sentence search', allowsProfile: true },
+  { value: 'ocr-clipboard', label: 'OCR and copy', allowsProfile: true },
+  { value: 'anki-add', label: 'Add to Anki', allowsProfile: false },
   { value: 'static-region', label: 'Set sentence area', allowsProfile: false },
 ];
 

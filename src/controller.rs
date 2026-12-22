@@ -773,6 +773,7 @@ pub struct Controller {
     last_cursor: Option<PhysPoint>,
     /// True when Hold release kept a hovered popup open.
     hold_lingered: bool,
+    hold_release_deferred: bool,
     /// The monotonic dispatch tick that times pointer gestures.
     clock: u64,
 }
@@ -825,6 +826,7 @@ impl Controller {
             generation: 0,
             last_cursor: None,
             hold_lingered: false,
+            hold_release_deferred: false,
             clock: 0,
         }
     }
@@ -846,6 +848,13 @@ impl Controller {
     /// Whether a Toggle bind holds the switch on.
     pub fn latched(&self) -> bool {
         self.active_bind.as_ref().is_some_and(|bind| bind.mode == TriggerMode::Toggle)
+    }
+
+    /// Whether the given Toggle bind currently holds the switch on.
+    pub fn is_latched_bind(&self, bind_id: &str) -> bool {
+        self.active_bind
+            .as_ref()
+            .is_some_and(|bind| bind.mode == TriggerMode::Toggle && bind.id == bind_id)
     }
 
     fn follows_pointer(&self) -> bool {
@@ -1362,7 +1371,8 @@ impl Controller {
     ) -> Vec<Command> {
         self.last_cursor = Some(pos);
         self.hold_lingered = false;
-        if mode == TriggerMode::Toggle && self.latched() {
+        self.hold_release_deferred = false;
+        if mode == TriggerMode::Toggle && self.is_latched_bind(&bind_id) {
             return self.release_active_bind();
         }
         if let Some(active) = &self.active_bind {
@@ -1639,24 +1649,38 @@ impl Controller {
 
     fn pointer_up(&mut self, local: PhysPoint, button: Button) -> Vec<Command> {
         self.hover_buttons &= !match button { Button::Primary => 1, Button::Secondary => 2 };
-        if self.surface.as_ref().is_some_and(|s| s.scroll_drag.is_some()) {
+        let mut out = if self.surface.as_ref().is_some_and(|s| s.scroll_drag.is_some()) {
             if button != Button::Primary {
-                return Vec::new();
+                Vec::new()
+            } else {
+                let mut drag_out = self.pointer_moved(local, None);
+                self.surface.as_mut().expect("checked above").scroll_drag = None;
+                drag_out.push(Command::SetDragging(false));
+                drag_out
             }
-            let mut out = self.pointer_moved(local, None);
-            self.surface.as_mut().expect("checked above").scroll_drag = None;
-            out.push(Command::SetDragging(false));
-            return out;
-        }
-        if !self.surface_config().is_some_and(|config| config.anki.enabled) {
-            return Vec::new();
-        }
-        if self.surface.as_ref().is_none_or(|s| s.placed.is_none()) {
-            return Vec::new();
-        }
-        let out = self.run_gesture(GestureInput::Release { button, local, tick: self.clock });
-        if let Some(s) = self.surface.as_mut() {
-            s.last_drag_point = None;
+        } else if self.surface_config().is_some_and(|config| config.anki.enabled)
+            && self.surface.as_ref().is_some_and(|s| s.placed.is_some())
+        {
+            let gesture_out = self.run_gesture(GestureInput::Release { button, local, tick: self.clock });
+            if let Some(s) = self.surface.as_mut() {
+                s.last_drag_point = None;
+            }
+            gesture_out
+        } else {
+            Vec::new()
+        };
+        if self.hover_buttons == 0 && self.hold_release_deferred {
+            self.hold_release_deferred = false;
+            if self.surface.is_some() {
+                if self.surface_config().is_some_and(|c| c.popup.keep_on_hold_release)
+                    && self.last_cursor.is_some_and(|pt| self.over_popup_or_button(pt))
+                {
+                    self.hold_lingered = true;
+                } else {
+                    self.next_lookup_request();
+                    out.extend(self.hide());
+                }
+            }
         }
         out
     }
@@ -1942,20 +1966,28 @@ impl Controller {
         if matches!(mode, TriggerMode::Live | TriggerMode::Press) {
             return Vec::new();
         }
-        if matches!(mode, TriggerMode::HoldKey | TriggerMode::HoldShift)
-            && self.surface.is_some()
-            && (self.hover_buttons != 0
-                || (self.surface_config().is_some_and(|c| c.popup.keep_on_hold_release)
-                    && self.last_cursor.is_some_and(|pt| self.over_popup_or_button(pt))))
-        {
-            self.hold_lingered = true;
-            self.chain_bind = None;
-            self.last_accepted = None;
-            self.cancel_hover();
-            self.pending_cursor = None;
-            return Vec::new();
+        if matches!(mode, TriggerMode::HoldKey | TriggerMode::HoldShift) && self.surface.is_some() {
+            if self.hover_buttons != 0 {
+                self.hold_release_deferred = true;
+                self.chain_bind = None;
+                self.last_accepted = None;
+                self.cancel_hover();
+                self.pending_cursor = None;
+                return Vec::new();
+            }
+            if self.surface_config().is_some_and(|c| c.popup.keep_on_hold_release)
+                && self.last_cursor.is_some_and(|pt| self.over_popup_or_button(pt))
+            {
+                self.hold_lingered = true;
+                self.chain_bind = None;
+                self.last_accepted = None;
+                self.cancel_hover();
+                self.pending_cursor = None;
+                return Vec::new();
+            }
         }
         self.hold_lingered = false;
+        self.hold_release_deferred = false;
         self.chain_bind = None;
         self.last_accepted = None;
         self.cancel_hover();
@@ -2371,6 +2403,7 @@ impl Controller {
     fn hide(&mut self) -> Vec<Command> {
         let stop_dragging = self.surface.as_ref().is_some_and(|s| s.scroll_drag.is_some());
         self.hold_lingered = false;
+        self.hold_release_deferred = false;
         self.hover_buttons = 0;
         self.cancel_hover();
         self.chain_bind = None;
@@ -3652,6 +3685,13 @@ mod tests {
         assert!(lookups(&c.handle(Event::CursorMoved { pos: PhysPoint { x: 900, y: 900 } })));
 
         let out = bind_down(&mut c, "b", TriggerMode::Toggle, pos);
+        assert!(lookups(&out), "{out:?}");
+        assert!(c.latched());
+        assert!(c.is_latched_bind("b"));
+        c.handle(ready_id(c.latest, "\u{732B}", ANCHOR));
+        c.handle(placed(POPUP, 200, 200));
+
+        let out = bind_down(&mut c, "b", TriggerMode::Toggle, pos);
         assert!(out.contains(&Command::HidePopup), "{out:?}");
         assert!(!c.latched());
         assert!(!c.is_shown());
@@ -4129,6 +4169,52 @@ mod tests {
             }
             assert!(c.handle(Event::PopupEntered { depth: 0 })
                 .contains(&Command::RestorePopup { depth: 0 }));
+        }
+    }
+
+    #[test]
+    fn deferred_hold_release_re_evaluates_on_pointer_up() {
+        for keep in [false, true] {
+            let mut config = crate::config::Config::default();
+            let default_id = config.default_profile.clone();
+            let profile = config.profiles.iter_mut().find(|p| p.id == default_id).unwrap();
+            if let crate::config::ProfileData::Full { settings } = &mut profile.data {
+                settings.popup.keep_on_hold_release = keep;
+            }
+            let catalog = crate::config::ProfileCatalog::new(&config, &[]).unwrap();
+            let session = catalog.session(None).unwrap();
+            let mut c = Controller::new(ControllerConfig::for_profile(session.config()), session.clone());
+            let pos = PhysPoint { x: 110, y: 110 };
+            c.handle(Event::LookupBindDown {
+                bind_id: "hold".into(),
+                mode: TriggerMode::HoldKey,
+                session: session.clone(),
+                pos,
+            });
+            c.handle(ready_id(c.latest, "\u{732B}", ANCHOR));
+            c.handle(placed(POPUP, 200, 200));
+            c.handle(Event::CursorMoved { pos: PhysPoint { x: POPUP.x + 10, y: POPUP.y + 10 } });
+            c.handle(Event::PointerDown {
+                local: PhysPoint { x: 10, y: 10 },
+                button: Button::Primary,
+                hit: None,
+                text: None,
+            });
+            let up_out = bind_up(&mut c, "hold");
+            assert!(!up_out.contains(&Command::HidePopup), "keep={keep}: {up_out:?}");
+            assert!(c.is_shown(), "keep={keep}");
+
+            let release_out = c.handle(Event::PointerUp {
+                local: PhysPoint { x: 10, y: 10 },
+                button: Button::Primary,
+            });
+            if keep {
+                assert!(!release_out.contains(&Command::HidePopup), "{release_out:?}");
+                assert!(c.is_shown());
+            } else {
+                assert!(release_out.contains(&Command::HidePopup), "{release_out:?}");
+                assert!(!c.is_shown());
+            }
         }
     }
 
