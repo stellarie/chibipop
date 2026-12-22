@@ -219,6 +219,19 @@ pub fn resolve_plugin_command(m: &Manifest, dir: &Path) -> String {
             return configured;
         }
     }
+    if !m.command.is_empty() {
+        let rel = dir.join(&m.command);
+        if rel.is_file() {
+            return rel.to_string_lossy().into_owned();
+        }
+        #[cfg(windows)]
+        if Path::new(&m.command).extension().is_none() {
+            let with_exe = dir.join(format!("{}.exe", m.command));
+            if with_exe.is_file() {
+                return with_exe.to_string_lossy().into_owned();
+            }
+        }
+    }
     m.command.clone()
 }
 
@@ -476,6 +489,44 @@ mod tests {
             ..m
         };
         assert_eq!(resolve_plugin_command(&other, &dir), "node");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_plugin_command_resolves_relative_binary_in_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "chibipop-host-relbin-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let bin = root.join("little-ocr.exe");
+        std::fs::write(&bin, b"").unwrap();
+
+        let with_ext = Manifest {
+            name: "little-ocr".to_string(),
+            version: "0.1.0".to_string(),
+            protocol: 1,
+            roles: vec![],
+            command: "little-ocr.exe".to_string(),
+            args: vec![],
+            text_provider: None,
+            field_contributor: None,
+        };
+        assert_eq!(
+            resolve_plugin_command(&with_ext, &root),
+            bin.to_string_lossy()
+        );
+
+        let no_ext = Manifest {
+            command: "little-ocr".to_string(),
+            ..with_ext
+        };
+        assert_eq!(
+            resolve_plugin_command(&no_ext, &root),
+            bin.to_string_lossy()
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

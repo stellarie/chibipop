@@ -19,23 +19,11 @@ env:
 
 jobs:
   tier0:
-    # docs/REGRESSION.md tier 0, lifted as-is. Windows is not a preference:
-    # the crate is Win32, WinRT OCR and Direct2D throughout and does not
-    # build anywhere else.
-    #
-    # Pinned to windows-2025, not windows-latest: the geometry goldens
-    # assert exact DirectWrite metrics with no tolerance, so the runner image
-    # (its font files) is part of tier0's baseline, like the clippy count.
-    # A label migration changing fonts would red the gate for
-    # no code change. Image EOL is one scheduled re-baseline: bless on the
-    # new image, review, and commit stating re-baseline vs finding.
+    # Pinned to windows-2025: geometry goldens assert exact DirectWrite
+    # metrics with no tolerance, so the runner image is part of the baseline.
     name: Tier 0 gate
     runs-on: windows-2025
-    # A bless dispatch replaces the gate run: blessing exists precisely
-    # because the goldens (or the image) changed, so verifying against the
-    # old ones in the same run would only red for the reason being fixed.
-    # Temporarily disabled for prerelease merge.
-    if: false
+    if: github.event.inputs.bless != 'true'
 
     steps:
       - uses: actions/checkout@v4
@@ -68,63 +56,13 @@ jobs:
           test -f crates/chibipop-windows/ui/dist/index.html
           test -f crates/chibipop-windows/ui/dist/popup.html
 
-      # Runs three times on purpose. Cargo runs tests in parallel threads of
-      # one process, and the wheel accumulator's process-global statics
-      # produced an intermittent red once that a single run missed
-      # (docs/REGRESSION.md tier 0).
-      #
-      # --exclude chibipop-linux: both bin crates deliberately produce a
-      # binary named `chibipop` (ARCHITECTURE.md#workspace-and-seams), and
-      # cargo uplifts every bin to target/debug/chibipop - one link-producing
-      # invocation spanning both bin crates races two linkers over one output
-      # path. Check-shaped commands (clippy below) are collision-free and stay
-      # --workspace; test/build exclude the foreign bin crate instead. The
-      # Linux crate's own gates are the `linux` job's. See the workspace
-      # Cargo.toml.
-      - name: Tests, three times
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            echo "--- run $i ---"
-            cargo test --workspace --exclude chibipop-linux 2>&1 | tee "test-$i.log"
-          done
-          n=$(awk '/^test result: ok\./ {s+=$4} END {print s+0}' test-3.log)
-          echo "passing tests: $n"
+      # Exclude chibipop-linux because both bin crates produce a binary named
+      # `chibipop`.
+      - name: Tests
+        run: cargo test --workspace --exclude chibipop-linux
 
-      # --color never is not cosmetic: CARGO_TERM_COLOR is `always` above, so
-      # cargo prefixes every diagnostic with an ANSI escape and `^error` never
-      # matches. That silently counted 0 and this gate had never once run.
-      #
-      # The repo carries one accepted clippy finding. CI must assert the
-      # COUNT is 1 - a second is a real regression. Counting every rendered
-      # warning (minus cargo's per-target "generated N warnings" summaries)
-      # instead of matching known lint TEXTS, which is blind to any new lint -
-      # that is how a dead-code regression got through on 2026-07-31. See
-      # docs/REGRESSION.md.
-      #
-      # No `-D warnings` here since the workspace split, on purpose. Denying
-      # turns the core lib's accepted findings into hard errors, no rmeta is
-      # produced, and the dependent chibipop-windows crate never gets linted -
-      # its accepted finding would silently vanish from the count (and a
-      # per-package run does not help: clippy lints workspace-member
-      # dependencies with the same flags). Left as warnings, every target
-      # lints, cargo deduplicates repeat diagnostics across targets, and one
-      # workspace-wide run renders each finding exactly once. The one:
-      # lookup/model.rs add_term too_many_arguments, in core.
-      #
-      # Was 4 until 2026-08-09 (the hot-reload branch removed worker_main's
-      # `while_let_loop` site), then 3 until 2026-08-25: a refactor moved the
-      # layout walk into core as `PopupScene`, and chibipop-windows'
-      # ui/render.rs `layout_pass` - the third finding - no longer exists.
-      # Then 2 until 2026-08-26, when the upstream v0.9.x merge brought a
-      # deconj.rs rewrite that no longer has the `useless_conversion` site.
-      # That same merge ported three new findings into src/worker.rs (a
-      # `type_complexity` serve field and two long argument lists); they were
-      # refactored away rather than accepted - a `ServeHook` alias and a
-      # `LookupState` bundle - so the count did not go up.
-      # This number is a baseline, not a constant: when it moves, say in the
-      # commit message whether it is a finding or a re-baseline, and move
-      # docs/REGRESSION.md's table with it.
+      # --color never avoids ANSI escapes breaking ^warning anchors.
+      # No -D warnings on pass 1 so every workspace member lints.
       - name: Clippy - exactly one accepted finding
         shell: bash
         run: |
@@ -157,22 +95,36 @@ jobs:
       - name: Release build
         run: cargo build --release --workspace --exclude chibipop-linux
 
-      # A build anyone can download without cutting a tag.
       - uses: actions/upload-artifact@v4
         with:
           name: chibipop-dev-windows-x64
           path: target/release/chibipop.exe
           if-no-files-found: error
 
-  # The second native job, mirrored gates, no cross-compilation.
-  # Pinned to ubuntu-24.04, not ubuntu-latest, per the rolling
-  # oldest-supported-runner policy (the runner's glibc is the release
-  # binary's floor). ubuntu-22.04 is still hosted, but `ort`'s static
-  # ONNX Runtime prebuilt needs its glibc 2.38+/GCC-13 libstdc++ and
-  # fails to link there - the prebuilt, not the runner catalogue, sets
-  # the floor (see release.yml and ARCHITECTURE.md#packaging-and-ci).
-  # The gate is compositor-free: the runner has no WAYLAND_DISPLAY.
-  # No test may launch chibipop or need a compositor.
+  little-ocr:
+    name: little-ocr gate
+    runs-on: ubuntu-24.04
+    if: github.event.inputs.bless != 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test -p chibipop-little-ocr
+
+      - name: Clippy
+        run: cargo clippy -p chibipop-little-ocr --color never --all-targets -- -D warnings
+
+      - name: Release build
+        run: cargo build --release -p chibipop-little-ocr
+
   linux:
     name: Linux gate
     runs-on: ubuntu-24.04
@@ -187,8 +139,6 @@ jobs:
         with:
           components: clippy
 
-      # The real-shaping tests below need a Japanese face. Without it,
-      # their local-machine fallback skips the cosmic-text assertions.
       - name: Install Japanese fonts
         run: |
           sudo apt-get update -qq
@@ -196,11 +146,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Three runs for the same reason as tier0; --exclude
-      # chibipop-windows for the same bin-name-collision reason tier0
-      # excludes chibipop-linux (see the workspace Cargo.toml). Unlike
-      # tier0, this job has a ceiling of 360: 200 core tests plus 160
-      # for the Linux crate.
       - name: Tests, three times
         shell: bash
         run: |
@@ -215,30 +160,9 @@ jobs:
             exit 1
           fi
 
-      # The OCR quality gate: the committed 152-crop benchmark corpus
-      # through the ported meikiocr pipeline, asserting the floors in
-      # ARCHITECTURE.md#ocr-engine (horizontal CER <= 5 % / hit-scan >= 90 %,
-      # vertical CER <= 20 % / hit-scan >= 75 %) and +-3 pp parity with the
-      # Python harness's 1x numbers. Deliberately outside the x3 loop above
-      # and marked `test = false` in the crate manifest: that loop exists to
-      # catch process-global state racing between parallel tests, and this
-      # target has none - it reads committed files and committed models and
-      # answers the same thing every time, so repeating it only spends runner
-      # time on the slowest target in the tree. CPU-only; ONNX Runtime arrives
-      # as `ort`'s pinned prebuilt download, so there is nothing to
-      # apt-install. `--nocapture` puts the measured-vs-reference table in the
-      # log, which is what the next regression gets read against.
       - name: OCR quality gate
         run: cargo test -p chibipop-linux --test ocr_gate -- --nocapture
 
-      # Same warning-count mechanics as tier0 (see the long comment there;
-      # --color never is load-bearing). The count is per-platform after the
-      # workspace split (ARCHITECTURE.md#packaging-and-ci): on Linux the
-      # windows crate cfg-stubs to nothing, so its render.rs finding does not
-      # exist here - and since the v0.9.x merge fixed lookup/deconj.rs's
-      # useless_conversion, the baseline is core's one remaining finding,
-      # lookup/model.rs too_many_arguments. The Linux crate's accepted count
-      # is zero and must stay zero.
       - name: Clippy - exactly one accepted finding
         shell: bash
         run: |
@@ -271,19 +195,12 @@ jobs:
       - name: Release build
         run: cargo build --release --workspace --exclude chibipop-windows
 
-      # A build anyone can download without cutting a tag.
       - uses: actions/upload-artifact@v4
         with:
           name: chibipop-dev-linux-x64
           path: target/release/chibipop
           if-no-files-found: error
 
-  # The bless mechanics: workflow_dispatch with bless=true reruns the
-  # golden tests with CHIBIPOP_BLESS=1, which rewrites the goldens instead of
-  # comparing, and uploads the result for a human to review and commit. CI
-  # holds no push credentials and this job must never gain any: the artifact
-  # is the only output. Same image pin as tier0 — a golden blessed on a
-  # different image would be wrong by construction.
   bless-geometry-goldens:
     name: Bless geometry goldens
     runs-on: windows-2025

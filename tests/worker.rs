@@ -96,6 +96,7 @@ impl OcrEngine for FakeOcr {
                 words: vec![OcrWord {
                     text: t.clone(),
                     rect: PhysRect { x: (w - side) / 2, y: (h - side) / 2, w: w - (w - side) / 2, h: side },
+                    candidates: Vec::new(),
                 }],
             }],
         })

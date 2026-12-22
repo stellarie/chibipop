@@ -78,18 +78,16 @@ fn pitch_html(card: &Card) -> Option<String> {
             let marked: String = marked_morae(reading, &row.accent.position)
                 .into_iter()
                 .map(|mora| {
-                    let mut edges = Vec::new();
-                    if mora.high {
-                        edges.push("border-top:1px solid currentColor");
-                    }
-                    if mora.fall {
-                        edges.push("border-right:1px solid currentColor");
-                    }
+                    let style = match (mora.high, mora.fall) {
+                        (true, true) => Some("border-top:1px solid currentColor;border-right:1px solid currentColor"),
+                        (true, false) => Some("border-top:1px solid currentColor"),
+                        (false, true) => Some("border-right:1px solid currentColor"),
+                        (false, false) => None,
+                    };
                     let text = escape_html(mora.mora.text);
-                    if edges.is_empty() {
-                        text
-                    } else {
-                        format!("<span style=\"{}\">{text}</span>", edges.join(";"))
+                    match style {
+                        Some(s) => format!("<span style=\"{s}\">{text}</span>"),
+                        None => text,
                     }
                 })
                 .collect();
@@ -232,7 +230,8 @@ pub fn search_sentence(
     let present_cfg = cfg.present_config();
 
     let mut tokens = Vec::new();
-    let mut token_cards: Vec<Vec<SearchCardDto>> = Vec::new();
+    let mut selected_index: Option<usize> = None;
+    let mut cards: Vec<SearchCardDto> = Vec::new();
     let mut pos = 0;
 
     while pos < text.len() {
@@ -240,6 +239,7 @@ pub fn search_sentence(
         let Some(first_ch) = rest.chars().next() else {
             break;
         };
+        let idx = tokens.len();
         if is_separator(first_ch) {
             let end = pos + first_ch.len_utf8();
             tokens.push(SentenceTokenDto {
@@ -249,7 +249,6 @@ pub fn search_sentence(
                 has_hits: false,
                 reading: None,
             });
-            token_cards.push(Vec::new());
             pos = end;
             continue;
         }
@@ -267,8 +266,14 @@ pub fn search_sentence(
                 has_hits: true,
                 reading: top.reading.clone(),
             });
-            let cards = presentation.all_cards.iter().map(card_to_dto).collect();
-            token_cards.push(cards);
+            let want_cards = match token_index {
+                Some(target) => idx == target,
+                None => selected_index.is_none(),
+            };
+            if want_cards {
+                selected_index = Some(idx);
+                cards = presentation.all_cards.iter().map(card_to_dto).collect();
+            }
             pos = end;
         } else {
             let end = pos + first_ch.len_utf8();
@@ -279,19 +284,15 @@ pub fn search_sentence(
                 has_hits: false,
                 reading: None,
             });
-            token_cards.push(Vec::new());
             pos = end;
         }
     }
 
-    let selected_index = match token_index {
-        Some(idx) if idx < tokens.len() => Some(idx),
-        _ => tokens.iter().position(|t| t.has_hits),
-    };
-    let cards = selected_index
-        .and_then(|idx| token_cards.get(idx))
-        .cloned()
-        .unwrap_or_default();
+    if let Some(idx) = token_index {
+        if idx < tokens.len() {
+            selected_index = Some(idx);
+        }
+    }
 
     Ok(SentenceSearchDto {
         text,

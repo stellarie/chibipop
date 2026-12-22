@@ -5656,7 +5656,7 @@ mod tests {
                 .iter()
                 .any(|px| px[0] == 0xFF && px[1] == 0xFF && px[2] == 0xFF);
             note(&self.log, &format!("ocr masked={masked}"));
-            Ok(vec![OcrLine { words: vec![OcrWord { text: WORD.to_string(), rect: echo_word(w, h) }] }])
+            Ok(vec![OcrLine { words: vec![OcrWord { text: WORD.to_string(), rect: echo_word(w, h), candidates: Vec::new() }] }])
         }
 
         fn set_language(&mut self, _tag: &str) {}

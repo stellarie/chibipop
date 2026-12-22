@@ -25,6 +25,16 @@ Only plugins with the role `text-provider` do work today. The manifest also acce
 If the plugin cannot start, chibipop uses Windows OCR and writes the reason to its log. **Show live logs** on the **Debug** tab opens the log.
 
 The bundled [`plugins/meikiocr/`](../plugins/meikiocr/) plugin needs Python and extra setup. [Add meikiocr](#add-meikiocr) explains it.
+The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure-Rust `little-ocr` v2 engine with no Python and no ONNX Runtime. [Add little-ocr](#add-little-ocr) explains it.
+
+## Add little-ocr
+
+[`plugins/little-ocr/`](../plugins/little-ocr/) runs `little-ocr.exe` from `crates/chibipop-little-ocr/`. The pipeline runs `det_q8.ldet` line detection, `segment_line_crop` glyph segmentation, and `little-ocr` v2 classification. See [BENCHMARKS.md](BENCHMARKS.md) for accuracy, latency, and model footprint.
+
+1. Place `little-ocr.exe` beside `plugins/little-ocr/plugin.toml`. Release archives include this binary when built.
+2. Place a `.locr` model file and one or more `.q8pack` files in `plugins/little-ocr/models/`, or set `model_dir` in `plugins/little-ocr/config.toml`.
+3. Enable `little-ocr` on the **Extensions** tab and select it under **Text reader**.
+4. Test it with `.\chibipop.exe plugin test little-ocr --image sample.png`.
 
 ## Add meikiocr
 
@@ -121,7 +131,7 @@ The program can use any language. chibipop starts it with the plugin folder as t
 | `name` | The name of the plugin. Not empty. | required |
 | `version` | Your version text. | required |
 | `protocol` | The protocol number. It must be `1`. | required |
-| `command` | The program to run. chibipop finds it on `PATH`. | required |
+| `command` | The program to run. chibipop checks the plugin folder first, then `PATH`. | required |
 | `args` | The arguments for the program. | none |
 | `roles` | The roles of the plugin. Use `["text-provider"]`. | required |
 
@@ -208,6 +218,7 @@ The `result` holds the lines that the plugin read:
 ```
 
 - Each `rect` uses whole pixels. It is relative to the picture. The origin is the top-left corner. Do not add an offset.
+- A word can include an optional `candidates` array of alternative strings with the same character count as `text`. chibipop keeps at most two valid alternatives per word.
 - With `provides_geometry = true`, send `words` for each line. A line with text and no words cannot produce a hover match.
 - meikiocr sends one word for each character.
 - An empty `lines` list is a valid answer for a blank picture.

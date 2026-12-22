@@ -21,6 +21,13 @@ use crate::geom::{PhysPoint, PhysRect};
 use crate::text::layout::{OcrLine, TextGeom};
 use anyhow::Result;
 
+/// `OcrCandidates` stores alternative OCR strings at a character offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrCandidates {
+    pub start: usize,
+    pub alternatives: Vec<String>,
+}
+
 /// `TextSpan` stores text and the cursor position within that text.
 #[derive(Debug)]
 pub struct TextSpan {
@@ -32,6 +39,7 @@ pub struct TextSpan {
     pub anchor: PhysRect,
     /// `geom` stores word boxes. The list can be empty.
     pub geom: Vec<TextGeom>,
+    pub candidates: Vec<OcrCandidates>,
 }
 
 /// `Frame` stores pixels for one screen region and names the backend that produced them.

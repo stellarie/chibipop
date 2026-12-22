@@ -5,7 +5,6 @@ pub use crate::settings_ipc::{
 };
 
 use anyhow::{Context, Result};
-use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -98,9 +97,10 @@ impl IpcClient {
             .name("settings-ipc-reader".to_string())
             .spawn(move || {
                 let mut pending = Vec::<u8>::new();
+                let mut buf = Vec::<u8>::new();
                 let mut saw_shutdown = false;
                 loop {
-                    let chunk = {
+                    let read_len = {
                         let Ok(guard) = pipe.lock() else { break };
                         let mut avail = 0u32;
                         // SAFETY: Handle is valid; all out pointers are optional or stack-local.
@@ -111,9 +111,9 @@ impl IpcClient {
                             break;
                         }
                         if avail == 0 {
-                            None
+                            0
                         } else {
-                            let mut buf = vec![0u8; (avail as usize).min(65536)];
+                            buf.resize((avail as usize).min(65536), 0);
                             let mut read = 0u32;
                             // SAFETY: Handle is valid and `buf` is writable for its length.
                             let res = unsafe {
@@ -122,23 +122,22 @@ impl IpcClient {
                             if res.is_err() || read == 0 {
                                 break;
                             }
-                            buf.truncate(read as usize);
-                            Some(buf)
+                            read as usize
                         }
                     };
-                    let Some(bytes) = chunk else {
+                    if read_len == 0 {
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
-                    };
-                    let _ = pending.write_all(&bytes);
+                    }
+                    pending.extend_from_slice(&buf[..read_len]);
                     while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
-                        let line: Vec<u8> = pending.drain(..=pos).collect();
-                        if let Ok(msg) = serde_json::from_slice::<DaemonToClient>(&line) {
+                        if let Ok(msg) = serde_json::from_slice::<DaemonToClient>(&pending[..pos]) {
                             if matches!(msg, DaemonToClient::Shutdown) {
                                 saw_shutdown = true;
                             }
                             on_msg(msg);
                         }
+                        pending.drain(..=pos);
                     }
                 }
                 if !saw_shutdown {

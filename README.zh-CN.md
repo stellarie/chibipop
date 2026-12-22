@@ -42,7 +42,7 @@ chibipop 是日语弹窗词典。把指针指向屏幕上的日语单词，一�
 ## 你需要什么
 
 - Windows 10 或 11，或者使用 Wayland 桌面的 Linux（Hyprland、Sway 或 KDE Plasma）。
-- Windows：日语文字识别。在 Windows 设置的 Time & language 下安装日语及其 OCR 功能。
+- Windows：日语文字识别（在 Windows 设置的 Time & language 下安装日语及其 OCR 功能）、[little-ocr](https://github.com/stellarie/little-ocr)（纯 Rust、仅需 CPU 的插件，模型约 3.8 MiB，内存约 3.6 MB，无需 Python/PyTorch/ONNX，`vn_benchmark` 端到端准确率 93.85%）或 MeikiOCR。
 - Linux：一款日语字体（例如 Noto Sans CJK）、GNU C 库（glibc）2.39 或更新版本，以及提供 `GLIBCXX_3.4.31` 的 libstdc++。
 - 一个词典文件。chibipop 不包含词典。[Jitendex](https://jitendex.org/pages/downloads.html) 是免费的日英词典。下载 **Jitendex for Yomitan**。不要解压这个 `.zip` 文件。
 - 可选：安装了 [AnkiConnect](https://ankiweb.net/shared/info/2055492159) 插件的 Anki，用来制作记忆卡片。
@@ -121,7 +121,7 @@ bindr = ALT, F, exec, chibipop ctl bind-up my-lookup
 | 复制屏幕文字 | 把你选定区域中的文字复制到剪贴板。 |
 | 配置档案 | 为每种用途分别保存弹窗、文字读取器、词典和 Anki 设置。 |
 | 主题 | 改变弹窗的外观。[`themes/`](themes/) 中有四个主题。 |
-| OCR 插件 | 仅限 Windows。插件会替换文字读取器。 |
+| OCR 插件 | 仅限 Windows。插件可替换文字读取器，包括纯 Rust、仅需 CPU 的 [little-ocr](https://github.com/stellarie/little-ocr)（模型约 3.8 MiB，内存约 3.6 MB，无需 Python/PyTorch/ONNX，`vn_benchmark` 准确率 93.85%）与 MeikiOCR。参见 [插件](docs/PLUGINS.md) 和 [基准测试](docs/BENCHMARKS.md)。 |
 
 [指南](docs/GUIDE.md)会一步一步地说明每个功能。
 

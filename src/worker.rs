@@ -283,12 +283,16 @@ fn outcome_name(outcome: &LookupOutcome) -> &'static str {
     }
 }
 
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
 fn log_request_start(id: RequestId, kind: &str) {
     eprintln!("chibipop: worker request=start id={} kind={kind}", id.0);
 }
 
 fn log_request_complete(id: RequestId, kind: &str, outcome: &LookupOutcome, started: Instant) {
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let elapsed_ms = elapsed_ms(started);
     match outcome {
         LookupOutcome::Ready { presentation, scan, matched, .. } => eprintln!(
             "chibipop: worker request=complete id={} kind={kind} outcome=ready scan_rects={} cards={} matched={} elapsed_ms={elapsed_ms:.3}",
@@ -316,7 +320,7 @@ fn log_request_complete(id: RequestId, kind: &str, outcome: &LookupOutcome, star
 }
 
 fn log_state_complete(id: RequestId, kind: &str, outcome: &str, started: Instant) {
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let elapsed_ms = elapsed_ms(started);
     eprintln!(
         "chibipop: worker request=complete id={} kind={kind} outcome={outcome} elapsed_ms={elapsed_ms:.3}",
         id.0,
@@ -424,6 +428,33 @@ fn apply_profile_settings(source: &mut TextSource, profile: &ProfileRequestSetti
     source.set_profile_scope(&profile.session);
 }
 
+fn prepare_session<'a>(
+    state: &'a mut LookupState,
+    source: &mut TextSource,
+    serve: &mut Option<ServeHook>,
+    session: &ProfileSession,
+) -> &'a ProfileRequestSettings {
+    let profile = state.for_session(session);
+    apply_profile_settings(source, profile);
+    if let Some(hook) = serve {
+        hook(source, Some(session));
+    }
+    profile
+}
+
+type ReopenedDict = (Option<Box<dyn Dictionary>>, Vec<DictInfo>);
+
+fn reopen_with_identities(reopen: &ReopenDict) -> Result<ReopenedDict> {
+    let fresh = reopen()?;
+    let identities = fresh
+        .as_ref()
+        .map(|d| d.dicts())
+        .transpose()
+        .context("reading dictionary identities")?
+        .unwrap_or_default();
+    Ok((fresh, identities))
+}
+
 /// Apply one reload to the cache.
 /// If a reopen callback exists, use it to inspect the Dictionary file again.
 ///
@@ -442,11 +473,7 @@ fn take_reload(
     state.dicts = s.dicts;
     state.scan_display = s.scan_display;
     let Some(reopen) = reopen else { return };
-    match reopen().and_then(|fresh| {
-        let identities = fresh.as_ref().map(|d| d.dicts()).transpose()
-            .context("reading dictionary identities")?.unwrap_or_default();
-        Ok((fresh, identities))
-    }) {
+    match reopen_with_identities(reopen) {
         Ok((fresh, identities)) => {
             *dict = fresh;
             state.dicts = identities;
@@ -500,10 +527,10 @@ fn worker_main(
     if startup_tx.send(Ok(state.dicts.clone())).is_err() {
         return; // The main thread no longer waits. Nothing remains to do.
     }
-    let elapsed_ms = startup_started.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
-        "chibipop: worker startup=complete outcome=ready dicts={} elapsed_ms={elapsed_ms:.3}",
+        "chibipop: worker startup=complete outcome=ready dicts={} elapsed_ms={:.3}",
         state.dicts.len(),
+        elapsed_ms(startup_started),
     );
 
     // The sender dropped, so stop the Worker.
@@ -557,17 +584,7 @@ fn worker_main(
                     let result = reopen_dict
                         .as_ref()
                         .ok_or_else(|| anyhow::anyhow!("dictionary reopen is unavailable"))
-                        .and_then(|reopen| {
-                            reopen().and_then(|fresh| {
-                                let identities = fresh
-                                    .as_ref()
-                                    .map(|d| d.dicts())
-                                    .transpose()
-                                    .context("reading dictionary identities")?
-                                    .unwrap_or_default();
-                                Ok((fresh, identities))
-                            })
-                        })
+                        .and_then(reopen_with_identities)
                         .map_err(|error| format!("{error:#}"));
                     match result {
                         Ok((fresh, identities)) => {
@@ -599,13 +616,9 @@ fn worker_main(
                 Pre::Sentence(id, probe) => {
                     let started = Instant::now();
                     log_request_start(id, "sentence");
-                    let profile = state.for_session(&probe.session);
-                    apply_profile_settings(&mut source, profile);
-                    if let Some(hook) = &mut serve {
-                        hook(&source, Some(&probe.session));
-                    }
+                    prepare_session(&mut state, &mut source, &mut serve, &probe.session);
                     let outcome = resolve_sentence_safe(&mut source, probe);
-                    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let elapsed_ms = elapsed_ms(started);
                     eprintln!(
                         "chibipop: worker stage=sentence id={} outcome={} elapsed_ms={elapsed_ms:.3}",
                         id.0,
@@ -628,27 +641,16 @@ fn worker_main(
         let started = Instant::now();
         log_request_start(id, kind);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(dict) = dict.as_deref() else {
+                return LookupOutcome::Hide;
+            };
             match lookup {
                 Lookup::Hover(h) => {
-                    let Some(dict) = dict.as_deref() else {
-                        return LookupOutcome::Hide;
-                    };
-                    let profile = state.for_session(&h.session);
-                    apply_profile_settings(&mut source, profile);
-                    if let Some(hook) = &mut serve {
-                        hook(&source, Some(&h.session));
-                    }
+                    let profile = prepare_session(&mut state, &mut source, &mut serve, &h.session);
                     resolve_trigger(id, &mut source, dict, &engine, profile, *h)
                 }
                 Lookup::DrillDown { text, session } => {
-                    let Some(dict) = dict.as_deref() else {
-                        return LookupOutcome::Hide;
-                    };
-                    let profile = state.for_session(&session);
-                    apply_profile_settings(&mut source, profile);
-                    if let Some(hook) = &mut serve {
-                        hook(&source, Some(&session));
-                    }
+                    let profile = prepare_session(&mut state, &mut source, &mut serve, &session);
                     resolve_drilldown(
                         id,
                         dict,
@@ -839,7 +841,7 @@ fn present_lookup(
     let text = &resolved.span.text[resolved.span.cursor_byte_offset..];
     let lookup_started = Instant::now();
     let enabled = EnabledDictionary::new(dict, &state.dicts, state.session.present_config());
-    let hits = match engine.run(&enabled, text) {
+    let hits = match engine.run_ocr(&enabled, &resolved.span) {
         Ok(hits) => {
             if let Some(id) = log.request_id {
                 let elapsed_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
@@ -1352,6 +1354,7 @@ mod tests {
                 cursor_byte_offset: 0,
                 anchor: PhysRect { x: 0, y: 0, w: 10, h: 10 },
                 geom: Vec::new(),
+                candidates: Vec::new(),
             },
             orientation: Orientation::Horizontal,
         }
@@ -1382,6 +1385,46 @@ mod tests {
 
         let none_enabled = state_enabling(&all, &[]);
         assert!(matches!(hover_lookup(&dict, &none_enabled), LookupOutcome::Hide));
+
+        let ocr_resolved = Resolved {
+            span: crate::text::TextSpan {
+                text: "未".to_string(),
+                cursor_byte_offset: 0,
+                anchor: PhysRect { x: 0, y: 0, w: 10, h: 10 },
+                geom: Vec::new(),
+                candidates: vec![crate::text::OcrCandidates {
+                    start: 0,
+                    alternatives: vec!["食".to_string()],
+                }],
+            },
+            orientation: Orientation::Horizontal,
+        };
+        let LookupOutcome::Ready { presentation, .. } = present_lookup(
+            &dict,
+            &engine(),
+            &state,
+            &ocr_resolved,
+            String::new,
+            Vec::new(),
+            PresentLog { request_id: None, outline_match: false },
+        ) else {
+            panic!("OCR candidate recovery must use enabled Dictionary");
+        };
+        let top = presentation.top.as_ref().expect("recovered Card must be on top");
+        assert_eq!(top.written.as_deref(), Some("食"));
+        assert_eq!(presentation.all_cards.len(), 1);
+        assert!(matches!(
+            present_lookup(
+                &dict,
+                &engine(),
+                &none_enabled,
+                &ocr_resolved,
+                String::new,
+                Vec::new(),
+                PresentLog { request_id: None, outline_match: false },
+            ),
+            LookupOutcome::Hide
+        ));
     }
 
     #[test]

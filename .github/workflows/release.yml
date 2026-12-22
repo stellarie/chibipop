@@ -26,27 +26,44 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Tag must match Cargo.toml
+      - name: Validate version
         id: v
         shell: bash
         run: |
           crate=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          crate_base="${crate%%-*}"
+          prerelease="false"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            tag="${GITHUB_REF_NAME#v}"
-            echo "tag $tag, Cargo.toml $crate"
-            if [ "$tag" != "$crate" ]; then
-              echo "::error::tag v$tag does not match Cargo.toml version $crate"
+            if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::tag $GITHUB_REF_NAME must match vX.Y.Z or vX.Y.Z-<label>"
               exit 1
             fi
+            tag="${GITHUB_REF_NAME#v}"
+            tag_base="${tag%%-*}"
+            echo "tag $tag, Cargo.toml $crate"
+            if [ "$tag" != "$crate" ] && [ "$tag_base" != "$crate_base" ]; then
+              echo "::error::tag v$tag base version $tag_base does not match Cargo.toml base $crate_base"
+              exit 1
+            fi
+            if [[ "$tag" == *-* ]]; then
+              prerelease="true"
+            fi
+            version="v$tag"
           else
             # A dispatch runs off a branch, so there is no tag to disagree
             # with anything; Cargo.toml is the only version there is.
             echo "dispatch: packaging v$crate off $GITHUB_REF_NAME"
+            if [[ "$crate" == *-* ]]; then
+              prerelease="true"
+            fi
+            version="v$crate"
           fi
-          echo "version=v$crate" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
   # Pinned to windows-2025, matching ci.yml's tier0 job, and for its
   # reason: the Tests step below runs the geometry goldens, which assert
@@ -125,6 +142,9 @@ jobs:
           cp README.md                  "dist/$name/"
           cp LICENSE                    "dist/$name/"
           cp -r plugins                 "dist/$name/"
+          if [ -f target/release/little-ocr.exe ]; then
+            cp target/release/little-ocr.exe "dist/$name/plugins/little-ocr/little-ocr.exe"
+          fi
           find "dist/$name" -type f | sort
 
       - name: Zip
@@ -161,6 +181,8 @@ jobs:
     name: Build and package (Linux)
     runs-on: ubuntu-24.04
     needs: version
+    # Temporarily disabled until Linux UI parity is updated (matches ci.yml).
+    if: false
 
     steps:
       - uses: actions/checkout@v4
@@ -227,7 +249,7 @@ jobs:
   publish:
     name: Publish as a draft
     runs-on: ubuntu-latest
-    needs: [version, windows, linux]
+    needs: [version, windows]
     # Tags only. A dispatch is a rehearsal and stops at the artifacts.
     if: github.event_name == 'push'
 
@@ -241,12 +263,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           ls -l dist
-          gh release create "$GITHUB_REF_NAME" \
-            "dist/chibipop-$VERSION-windows-x64.zip" \
-            "dist/chibipop-$VERSION-linux-x64.tar.gz" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "chibipop $GITHUB_REF_NAME" \
-            --generate-notes \
-            --draft
+          assets=("dist/chibipop-$VERSION-windows-x64.zip")
+          if [ -f "dist/chibipop-$VERSION-linux-x64.tar.gz" ]; then
+            assets+=("dist/chibipop-$VERSION-linux-x64.tar.gz")
+          fi
+          flags=(--repo "$GITHUB_REPOSITORY" --title "chibipop $GITHUB_REF_NAME" --generate-notes --draft)
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${flags[@]}"

@@ -26,6 +26,8 @@ crates/chibipop-linux/src/    Linux bin: a calloop daemon.
   popup/                SCTK layer surface, tiny-skia, cosmic-text.
   settings/             The iced settings process and its rebuild path.
   tray/ lock.rs paths.rs  SNI tray, per-display flock, XDG paths.
+crates/chibipop-little-ocr/src/  Self-contained little-ocr v2 plugin (`little-ocr`).
+  locr.rs segment.rs    Pure-Rust `.locr`/`.q8pack` recogniser and segmenter.
 crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
   input/ action/ plugin/  Hooks, the actions they drive, the plugin host.
   ui/render/            Direct2D paint, DirectWrite TextMeasure adapter.
@@ -34,7 +36,7 @@ crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
 crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Settings, Popup, Search, Anki Editor, Update).
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
-themes/ plugins/ data/  CSS themes; bundled meikiocr; deconjugator.json.
+themes/ plugins/ data/  CSS themes; bundled meikiocr and little-ocr; deconjugator.json.
   data/ipadic/          Committed IPADIC model, digest pins, and license files.
 packaging/aur/ extras/  PKGBUILDs; desktop file, systemd unit, snippet.
 tools/ scripts/         Benchmarks and censuses; package-linux.sh.
@@ -42,7 +44,7 @@ tools/ scripts/         Benchmarks and censuses; package-linux.sh.
 
 ## Workspace and seams
 
-The workspace has three crates. Core owns the behavior, and a platform bin owns the OS.
+The workspace has four crates. Core owns the behavior, two platform bins own each OS, and `chibipop-little-ocr` builds the standalone `little-ocr` plugin binary.
 Both platform bins use `[[bin]] name = "chibipop"`. Therefore, one link command must
 never build both binaries.
 
@@ -271,13 +273,14 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   Controller owns the switch for both configured and fixed Toggle actions.
 - While the Toggle switch is on, the Controller follows the pointer as in Live
   mode: hover follows, the dwell re-check runs, per-character lookup follows its
-  option, and the outside-click rule is the same. A press of any Toggle Bind
-  while the switch is on turns it off and hides the popup. The switch is off at
+  option, and the outside-click rule is the same. A press of the same Toggle Bind
+  while the switch is on turns it off and hides the popup. A press of a different
+  Toggle Bind switches directly to that bind and its profile. The switch is off at
   start and is not saved. A press of a Screen lookup Bind that is not a Toggle
   Bind also turns it off. With the pointer on popup text, a press of any Screen
   lookup Bind, a Toggle Bind included, looks up that text instead, and the
-  switch stays on. On Windows, a Toggle Bind press while the switch is on is the
-  exception: it turns the switch off. A change to the dictionary or plugin
+  switch stays on. On Windows, a press of the same Toggle Bind while the switch is
+  on is the exception: it turns the switch off. A change to the dictionary or plugin
   settings also turns it off. A plain config reload and a selected-text lookup
   do not.
 - Hold mode shows the popup only while the key is down. Pointer moves during the
@@ -357,6 +360,7 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - A disabled selection and a failed plugin start use Windows OCR. A strike-disabled plugin
   shuts down its host before reporting unavailable, which closes its process tree.
 - The MeikiOCR adapter caps ONNX and OpenCV worker threads through `config.toml`.
+- `plugins/little-ocr/` ships the pure-Rust `little-ocr` v2 plugin from `crates/chibipop-little-ocr/`. It loads `.locr` and `.q8pack` files without Python or ONNX Runtime.
 - `scripts/measure_ocr_resources.ps1` reports parent, descendants, and process-tree totals
   for working set, private bytes, CPU, threads, and handles. The 100 MiB and 200 MiB goals
   remain measured targets, not guarantees.

@@ -40,7 +40,7 @@ On Windows, `chibipop.exe` is a single binary with an embedded Tauri v2 and Svel
 ## What you need
 
 - Windows 10 or 11, or Linux with a Wayland desktop (Hyprland, Sway, or KDE Plasma).
-- Windows: Japanese optical character recognition (OCR) in Windows Settings under Time & language, or MeikiOCR (1-click install inside chibipop).
+- Windows: Japanese optical character recognition (OCR) in Windows Settings under Time & language, [little-ocr](https://github.com/stellarie/little-ocr) (pure-Rust CPU-only plugin, ~3.8 MiB models, ~3.6 MB RAM, zero Python/PyTorch/ONNX, 93.85% `vn_benchmark` accuracy), or MeikiOCR (1-click install inside chibipop).
 - Linux: a Japanese font such as Noto Sans CJK, GNU C Library (glibc) 2.39 or newer, and `libstdc++` with `GLIBCXX_3.4.31`.
 - A dictionary archive. chibipop includes no dictionary. Download **Jitendex for Yomitan** from [Jitendex](https://jitendex.org/pages/downloads.html). Do not unzip the `.zip` file.
 - Optional: Anki with the [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on to create flashcards.
@@ -114,6 +114,7 @@ bindr = ALT, F, exec, chibipop ctl bind-up my-lookup
 | **Popup & Popup Studio** | WebView2 popup with real CSS3 and a contextual Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`, `Snip`, `Snip & Lookup`, `Back`, `×`). While checking Anki duplicates, one disabled `Checking...` button replaces `+ Add` and `Edit & Add`. `Snip & Lookup` snips a region, runs OCR, copies text to the clipboard, and opens Sentence Search. Customize with the 3-tab (`CSS \| HTML \| JS`) **Popup Studio** (live preview, `? Hints` overlay, default HTML reference, custom HTML templates, and Available Tags + Custom Tags & Preview modal). Four themes live in [`themes/`](themes/). |
 | **Anki & Mining** | Checks duplicates with `canAddNotesWithErrorDetail`. Supports `<br>` glossary newlines, kana-only pitch fallback (`pitch_positions` and `pitch_categories`), `main_definition` / `main_definition_html`, dynamic `{expression}[{reading}]` templates with live preview, `anki.edit_before_add` with the Anki Card Editor modal, and Auto-window mining screenshots (captures the window under the lookup anchor by default, with sticky window or crop override). |
 | **Search** | **Dictionary Search** looks up typed words. **Sentence Search** displays a plain clickable sentence with no automatic tokenization or furigana. |
+| **little-ocr Plugin** | Pure-Rust, CPU-only OCR plugin powered by [little-ocr](https://github.com/stellarie/little-ocr). Uses ~3.8 MiB of models and ~3.6 MB RAM with zero Python, PyTorch, or ONNX Runtime, reaching 93.85% end-to-end `vn_benchmark` accuracy. See [Plugins](docs/PLUGINS.md) and [Benchmarks](docs/BENCHMARKS.md). |
 | **1-Click MeikiOCR** | Windows only. Opt-in `Install meikiocr` button in its Extensions row. Uses 64-bit Python 3.10–3.13 or `uv`, creates a local `.venv`, pre-warms the Hugging Face cache, and syncs `ocr.engine`. |
 | **Updater & Diagnostics** | Full multi-file Windows self-updater that preserves user files and provides **Restart now**. Includes Live Logs and System Diagnostics (CPU, RAM, GPU, and Processes). |
 | **Extras** | Selected-text lookup, screen-area text copy, and per-use Profiles. |

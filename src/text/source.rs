@@ -901,7 +901,8 @@ impl TextSource {
         }
         // Reuse pass 1's kept tail. Do not read it again.
         let alnum = self.settings.scan_alphanumeric;
-        let Some((head, tail_start, orientation)) = head_and_tail(&lines, cursor, region, alnum)
+        let Some((head, mut candidates, tail_start, orientation)) =
+            head_and_tail(&lines, cursor, region, alnum)
         else {
             if collect {
                 scan.push(ScanRect { rect: wrapped_anchor, kind: ScanKind::Anchor });
@@ -924,7 +925,7 @@ impl TextSource {
         let max_tiles = usize::from(self.settings.max_passes - 1);
 
         let mut failed = false;
-        let tail = tile_forward(
+        let (tail, tail_candidates) = tile_forward(
             band,
             tail_start,
             orientation,
@@ -960,6 +961,10 @@ impl TextSource {
         if tail.is_empty() {
             return Ok((Some(wrapped.unwrap_or(pass_one)), scan, lines));
         }
+        candidates.extend(tail_candidates.into_iter().map(|mut c| {
+            c.start += head_chars;
+            c
+        }));
         let text = normalise(&format!("{head}{tail}"));
         Ok((
             Some(Resolved {
@@ -969,6 +974,7 @@ impl TextSource {
                     cursor_byte_offset: 0,
                     anchor,
                     geom: Vec::new(),
+                    candidates,
                 },
                 orientation,
             }),
@@ -1051,7 +1057,7 @@ fn to_desktop(
                     if mask.hides(rect) {
                         None
                     } else {
-                        Some(OcrWord { rect, text: word.text })
+                        Some(OcrWord { rect, text: word.text, candidates: word.candidates })
                     }
                 })
                 .collect(),
@@ -1210,7 +1216,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, rect)| OcrLine {
-                    words: vec![OcrWord { text: format!("w{i}"), rect: *rect }],
+                    words: vec![OcrWord { text: format!("w{i}"), rect: *rect, candidates: Vec::new() }],
                 })
                 .collect())
         }
@@ -1239,6 +1245,7 @@ mod tests {
                 words: vec![OcrWord {
                     text: "本".to_string(),
                     rect: PhysRect { x: 0, y: 0, w: 40, h: 40 },
+                    candidates: Vec::new(),
                 }],
             }])
         }

@@ -3,12 +3,13 @@
 
 use crate::geom::{PhysPoint, PhysRect};
 use crate::lookup::engine::runs_out;
-use crate::text::TextSpan;
+use crate::text::{OcrCandidates, TextSpan};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OcrWord {
     pub text: String,
     pub rect: PhysRect,
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,15 +521,17 @@ pub fn tile_forward<F>(
     max_chars: usize,
     bounds: PhysRect,
     mut read: F,
-) -> String
+) -> (String, Vec<OcrCandidates>)
 where
     F: FnMut(PhysRect) -> Vec<OcrWord>,
 {
     let mut out = String::new();
+    let mut candidates = Vec::new();
+    let mut out_chars = 0usize;
     let mut start = start;
 
     for _ in 0..max_tiles {
-        if out.chars().count() >= max_chars {
+        if out_chars >= max_chars {
             break;
         }
         let tile = tile_after(band, start, orientation, TILE_LEN);
@@ -542,7 +545,14 @@ where
         }
         let (kept, next) = split_at_clipped(&words, tile, orientation);
         for word in kept {
+            if !word.candidates.is_empty() {
+                candidates.push(OcrCandidates {
+                    start: out_chars,
+                    alternatives: word.candidates.clone(),
+                });
+            }
             out.push_str(&word.text);
+            out_chars += word.text.chars().count();
         }
         if next <= start {
             break;
@@ -550,7 +560,7 @@ where
         start = next;
     }
 
-    normalise(&out)
+    (normalise(&out), candidates)
 }
 
 /// A text geometry entry stores a character count and its box.
@@ -810,7 +820,7 @@ pub fn head_and_tail(
     cursor: PhysPoint,
     region: PhysRect,
     scan_alnum: bool,
-) -> Option<(String, i32, Orientation)> {
+) -> Option<(String, Vec<OcrCandidates>, i32, Orientation)> {
     let (li, wi) = hit_scan(lines, cursor, scan_alnum)?;
     let line = &lines[li];
     let orientation = orientation_of(line, box_orientation(region));
@@ -824,10 +834,19 @@ pub fn head_and_tail(
 
     let (kept, next) = split_at_clipped(&tail_words, region, orientation);
     let mut text = String::new();
+    let mut candidates = Vec::new();
+    let mut char_offset = 0usize;
     for w in &kept {
+        if !w.candidates.is_empty() {
+            candidates.push(OcrCandidates {
+                start: char_offset,
+                alternatives: w.candidates.clone(),
+            });
+        }
         text.push_str(&w.text);
+        char_offset += w.text.chars().count();
     }
-    Some((text, next, orientation))
+    Some((text, candidates, next, orientation))
 }
 
 /// Resolve the text under the hover. `region` is the capture box that `lines` came
@@ -909,12 +928,24 @@ fn resolve_wrapped(
         ordered.extend(tail);
     }
 
-    // Store geometry for each OCR word, not each text span.
+    // Store geometry and candidates for each OCR word.
+    let mut candidates = Vec::new();
+    let mut char_offset = 0usize;
     let geom: Vec<TextGeom> = ordered
         .iter()
-        .map(|w| TextGeom {
-            char_count: w.text.chars().count(),
-            rect: w.rect,
+        .map(|w| {
+            let char_count = w.text.chars().count();
+            if !w.candidates.is_empty() {
+                candidates.push(OcrCandidates {
+                    start: char_offset,
+                    alternatives: w.candidates.clone(),
+                });
+            }
+            char_offset += char_count;
+            TextGeom {
+                char_count,
+                rect: w.rect,
+            }
         })
         .collect();
 
@@ -929,6 +960,7 @@ fn resolve_wrapped(
                 cursor_byte_offset: prefix_len,
                 anchor: hit.rect,
                 geom,
+                candidates,
             },
             orientation,
         },
@@ -1115,7 +1147,7 @@ mod tests {
     }
 
     fn w(text: &str, x: i32, y: i32, ww: i32, h: i32) -> OcrWord {
-        OcrWord { text: text.to_string(), rect: PhysRect { x, y, w: ww, h } }
+        OcrWord { text: text.to_string(), rect: PhysRect { x, y, w: ww, h }, candidates: Vec::new() }
     }
     fn p(x: i32, y: i32) -> PhysPoint { PhysPoint { x, y } }
     /// A horizontal capture box that holds every fixture below.
@@ -1139,7 +1171,7 @@ mod tests {
     }
 
     fn hword(text: &str, x: i32, width: i32) -> OcrWord {
-        OcrWord { text: text.to_string(), rect: PhysRect { x, y: 100, w: width, h: 40 } }
+        OcrWord { text: text.to_string(), rect: PhysRect { x, y: 100, w: width, h: 40 }, candidates: Vec::new() }
     }
 
     /// This helper returns a large bound, so no clamp applies.
@@ -1153,12 +1185,24 @@ mod tests {
     fn tiling_concatenates_successive_tiles() {
         let band = PhysRect { x: 0, y: 90, w: 40, h: 60 };
         let mut calls = 0;
-        let text = tile_forward(band, 0, Orientation::Horizontal, 3, 25, unbounded(), |tile| {
+        let (text, candidates) = tile_forward(band, 0, Orientation::Horizontal, 3, 25, unbounded(), |tile| {
             calls += 1;
-            vec![hword("あ", tile.x + 10, 40), hword("い", tile.x + 60, 40)]
+            let mut second = hword("い", tile.x + 60, 40);
+            second.candidates = vec!["り".to_string()];
+            let mut clipped = hword("う", tile.x + TILE_LEN - 20, 40);
+            clipped.candidates = vec!["え".to_string()];
+            vec![hword("あ", tile.x + 10, 40), second, clipped]
         });
         assert_eq!(3, calls, "runs up to max_tiles");
         assert_eq!("あいあいあい", text);
+        assert_eq!(
+            vec![
+                OcrCandidates { start: 1, alternatives: vec!["り".to_string()] },
+                OcrCandidates { start: 3, alternatives: vec!["り".to_string()] },
+                OcrCandidates { start: 5, alternatives: vec!["り".to_string()] },
+            ],
+            candidates,
+        );
     }
 
     /// Start the highlight at the hover, not at the line start.
@@ -1237,8 +1281,18 @@ mod tests {
 
     #[test]
     fn resolve_appends_the_wrapped_next_line() {
-        let got = resolve(&wrapped_lines(), p(190, 110), wide_box(), true).unwrap();
+        let mut lines = wrapped_lines();
+        lines[0].words[3].candidates = vec!["胃".to_string()];
+        lines[1].words[0].candidates = vec!["姑".to_string()];
+        let got = resolve(&lines, p(190, 110), wide_box(), true).unwrap();
         assert_eq!("新しい冒険が始まる", got.span.text);
+        assert_eq!(
+            vec![
+                OcrCandidates { start: 3, alternatives: vec!["胃".to_string()] },
+                OcrCandidates { start: 6, alternatives: vec!["姑".to_string()] },
+            ],
+            got.span.candidates,
+        );
     }
 
     // -- the wrap probe --
@@ -1281,8 +1335,9 @@ mod tests {
             ],
         };
         let region = PhysRect { x: 50, y: 80, w: 500, h: 60 };
-        let (head, next, ori) = head_and_tail(&[line], p(165, 105), region, true).unwrap();
+        let (head, candidates, next, ori) = head_and_tail(&[line], p(165, 105), region, true).unwrap();
         assert_eq!("感想", head, "text before the hit word is not head");
+        assert!(candidates.is_empty());
         assert_eq!(Orientation::Horizontal, ori);
         assert_eq!(550, next, "region's own trailing edge: 50+500");
     }

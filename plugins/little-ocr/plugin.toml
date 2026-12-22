@@ -1,0 +1,12 @@
+name = "little-ocr"
+version = "0.1.0"
+description = "Self-contained little-ocr v2 Pan-CJK recogniser (zero PyTorch/ORT)."
+protocol = 1
+command = "little-ocr.exe"
+args = []
+roles = ["text-provider"]
+
+[text_provider]
+provides_geometry = true
+languages = ["ja"]
+timeout_ms = 1500
