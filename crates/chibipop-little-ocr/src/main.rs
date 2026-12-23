@@ -1,9 +1,11 @@
+mod context_adapter;
 mod ldet;
 mod locr;
 mod segment;
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
+use context_adapter::LineContextAdapter;
 use ldet::Detector;
 use locr::Recogniser;
 use segment::{CharCell, PhysRect, PixelFormat};
@@ -21,6 +23,7 @@ struct FileConfig {
     model_dir: Option<String>,
     locr_path: Option<String>,
     ldet_path: Option<String>,
+    context_adapter_path: Option<String>,
     q8pack_paths: Option<Vec<String>>,
     #[serde(default = "default_cache_size")]
     cache_size: usize,
@@ -38,6 +41,7 @@ impl Default for FileConfig {
             model_dir: None,
             locr_path: None,
             ldet_path: None,
+            context_adapter_path: None,
             q8pack_paths: None,
             cache_size: default_cache_size(),
             min_score: default_min_score(),
@@ -98,6 +102,7 @@ struct WireLine {
 struct RuntimeConfig {
     locr_path: PathBuf,
     ldet_path: Option<PathBuf>,
+    context_adapter_path: Option<PathBuf>,
     q8pack_paths: Vec<PathBuf>,
     cache_size: usize,
     min_score: f32,
@@ -152,6 +157,16 @@ fn find_ldet_in_dir(dir: &Path) -> Option<PathBuf> {
     }
     found.sort();
     found.into_iter().next()
+}
+
+fn find_context_adapter_in_dir(dir: &Path) -> Option<PathBuf> {
+    for preferred in ["context_adapter_v2.bin", "context_adapter.bin"] {
+        let cand = dir.join(preferred);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn find_q8packs_in_dir(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -214,6 +229,15 @@ fn load_runtime_config() -> Result<RuntimeConfig> {
         None => find_ldet_in_dir(&model_dir),
     };
 
+    let context_adapter_path = match cfg
+        .context_adapter_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(p) => Some(resolve_from(&base_dir, p)),
+        None => find_context_adapter_in_dir(&model_dir),
+    };
+
     let q8pack_paths = match cfg.q8pack_paths.as_ref().filter(|v| !v.is_empty()) {
         Some(list) => list.iter().map(|s| resolve_from(&base_dir, s)).collect(),
         None => find_q8packs_in_dir(&model_dir)?,
@@ -222,6 +246,7 @@ fn load_runtime_config() -> Result<RuntimeConfig> {
     Ok(RuntimeConfig {
         locr_path,
         ldet_path,
+        context_adapter_path,
         q8pack_paths,
         cache_size: cfg.cache_size,
         min_score: cfg.min_score,
@@ -342,6 +367,7 @@ fn decode_png_pixels(bytes: &[u8], out: &mut Vec<u8>) -> Result<(u32, u32, Pixel
 struct PluginState {
     rec: Recogniser,
     det: Option<Detector>,
+    context_adapter: Option<LineContextAdapter>,
     min_score: f32,
     max_chars: usize,
     threads: usize,
@@ -378,9 +404,30 @@ fn init_recogniser() -> Result<PluginState> {
     } else {
         None
     };
+    let context_adapter = if let Some(ca_path) = &cfg.context_adapter_path {
+        let ct0 = Instant::now();
+        let adapter = LineContextAdapter::load(ca_path)?;
+        if adapter.embed_dim() != rec.config().embed_dim {
+            bail!(
+                "context_adapter dim {} != model embed_dim {}",
+                adapter.embed_dim(),
+                rec.config().embed_dim
+            );
+        }
+        eprintln!(
+            "[little-ocr] loaded context_adapter {} in {:.1}ms weights={}B",
+            ca_path.display(),
+            ct0.elapsed().as_secs_f64() * 1000.0,
+            adapter.weight_bytes(),
+        );
+        Some(adapter)
+    } else {
+        None
+    };
     Ok(PluginState {
         rec,
         det,
+        context_adapter,
         min_score: cfg.min_score,
         max_chars: cfg.max_chars,
         threads: cfg.threads,
@@ -1179,37 +1226,92 @@ fn handle_recognise(
     let mut attempts = 0usize;
     let mut cursor = 0usize;
 
-    while cursor < flat.len() {
-        if char_count >= max_chars
-            || attempts >= max_attempts
-            || t0.elapsed().as_millis() as u64 >= budget_ms
-        {
-            break;
-        }
-        let remaining_attempts = max_attempts.saturating_sub(attempts);
-        let take_n = wave_size.min(remaining_attempts).min(flat.len() - cursor);
-        let end = cursor + take_n;
-        attempts += take_n;
-        let cell_refs: Vec<&[u8]> = flat[cursor..end]
+    if let Some(adapter) = &state.context_adapter {
+        let mut line_embs: Vec<Vec<(usize, Vec<f32>)>> = extracted_lines
             .iter()
-            .map(|(_, c)| c.cell.as_slice())
+            .map(|l| Vec::with_capacity(l.cells.len()))
             .collect();
-        let batch_preds = state.rec.predict_top5_batch(&cell_refs, threads)?;
-
-        for ((l_idx, ch_cell), preds) in flat[cursor..end].iter().zip(batch_preds) {
-            if let Some(top1) = preds.first() {
-                if top1.score >= min_score {
-                    char_count += 1;
-                }
+        while cursor < flat.len() {
+            if attempts >= max_attempts || t0.elapsed().as_millis() as u64 >= budget_ms {
+                break;
             }
-            line_scored[*l_idx].push(ScoredCell {
+            let remaining_attempts = max_attempts.saturating_sub(attempts);
+            let take_n = wave_size.min(remaining_attempts).min(flat.len() - cursor);
+            let end = cursor + take_n;
+            attempts += take_n;
+            let cell_refs: Vec<&[u8]> = flat[cursor..end]
+                .iter()
+                .map(|(_, c)| c.cell.as_slice())
+                .collect();
+            let batch_embs = state.rec.encode_batch(&cell_refs, threads)?;
+            for (flat_idx, emb) in (cursor..end).zip(batch_embs) {
+                let l_idx = flat[flat_idx].0;
+                line_embs[l_idx].push((flat_idx, emb));
+            }
+            cursor = end;
+        }
+
+        let d = state.rec.config().embed_dim;
+        let total_encoded: usize = line_embs.iter().map(|v| v.len()).sum();
+        let mut adapted_all = Vec::with_capacity(total_encoded * d);
+        let mut meta_order: Vec<(usize, usize)> = Vec::with_capacity(total_encoded);
+        for (l_idx, entries) in line_embs.iter().enumerate() {
+            if entries.is_empty() {
+                continue;
+            }
+            let mut line_x = Vec::with_capacity(entries.len() * d);
+            for (flat_idx, emb) in entries {
+                line_x.extend_from_slice(emb);
+                meta_order.push((l_idx, *flat_idx));
+            }
+            let adapted = adapter.forward(&line_x, entries.len());
+            adapted_all.extend_from_slice(&adapted);
+        }
+        let all_preds = state
+            .rec
+            .top5_from_embeddings(&adapted_all, meta_order.len(), threads)?;
+        for ((l_idx, flat_idx), preds) in meta_order.into_iter().zip(all_preds) {
+            let ch_cell = &flat[flat_idx].1;
+            line_scored[l_idx].push(ScoredCell {
                 rect: ch_cell.rect,
                 ink_h_ratio: ch_cell.ink_h_ratio,
                 ink_cy_offset: ch_cell.ink_cy_offset,
                 preds,
             });
         }
-        cursor = end;
+    } else {
+        while cursor < flat.len() {
+            if char_count >= max_chars
+                || attempts >= max_attempts
+                || t0.elapsed().as_millis() as u64 >= budget_ms
+            {
+                break;
+            }
+            let remaining_attempts = max_attempts.saturating_sub(attempts);
+            let take_n = wave_size.min(remaining_attempts).min(flat.len() - cursor);
+            let end = cursor + take_n;
+            attempts += take_n;
+            let cell_refs: Vec<&[u8]> = flat[cursor..end]
+                .iter()
+                .map(|(_, c)| c.cell.as_slice())
+                .collect();
+            let batch_preds = state.rec.predict_top5_batch(&cell_refs, threads)?;
+
+            for ((l_idx, ch_cell), preds) in flat[cursor..end].iter().zip(batch_preds) {
+                if let Some(top1) = preds.first() {
+                    if top1.score >= min_score {
+                        char_count += 1;
+                    }
+                }
+                line_scored[*l_idx].push(ScoredCell {
+                    rect: ch_cell.rect,
+                    ink_h_ratio: ch_cell.ink_h_ratio,
+                    ink_cy_offset: ch_cell.ink_cy_offset,
+                    preds,
+                });
+            }
+            cursor = end;
+        }
     }
     let truncated = cursor < flat.len();
     flat.clear();
