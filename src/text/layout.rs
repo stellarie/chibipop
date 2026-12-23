@@ -661,7 +661,8 @@ pub(crate) const WRAP_GAP_HALVES: i32 = 9;
 /// Return the center gap when `next` forms a continuation of `current`.
 ///
 /// The gap ranges from half to 4.5 thicknesses. The start of `next` is no more than
-/// half a thickness after `current`.
+/// half a thickness after `current`, or one thickness when `current` opens with a
+/// bracket. Dialogue hangs its bracket, so the next line starts one glyph after it.
 fn continuation_gap(current: &OcrLine, next: &OcrLine, orientation: Orientation) -> Option<i32> {
     if current.words.is_empty() || next.words.is_empty() {
         return None;
@@ -677,10 +678,22 @@ fn continuation_gap(current: &OcrLine, next: &OcrLine, orientation: Orientation)
     }
     let current_start = reading_start(current, orientation)?;
     let next_start = reading_start(next, orientation)?;
-    if next_start > current_start + line_h / 2 {
+    let slack = if opens_with_bracket(current, orientation) { line_h } else { line_h / 2 };
+    if next_start > current_start.saturating_add(slack) {
         return None;
     }
     Some(gap)
+}
+
+/// Return true when the first glyph of `line` is an opening bracket.
+fn opens_with_bracket(line: &OcrLine, orientation: Orientation) -> bool {
+    line.words
+        .iter()
+        .min_by_key(|word| orientation.lead(word.rect))
+        .is_some_and(|word| {
+            word.text
+                .starts_with(['「', '『', '（', '(', '【', '〈', '《', '“', '﹁', '﹃', '︵'])
+        })
 }
 
 /// Return the text that the wrap probe read.
@@ -1293,6 +1306,54 @@ mod tests {
             ],
             got.span.candidates,
         );
+    }
+
+    /// Two 40 px lines. The second line starts `indent` px after the first.
+    fn indented_wrap(first: &str, indent: i32) -> Option<String> {
+        let row = |text: &str, x: i32, y: i32| OcrLine {
+            words: text
+                .chars()
+                .enumerate()
+                .map(|(i, c)| w(&c.to_string(), x + 40 * i as i32, y, 40, 40))
+                .collect(),
+        };
+        let lines = vec![row(first, 100, 100), row("わせる", 100 + indent, 160)];
+        let last = 100 + 40 * first.chars().count() as i32 - 20;
+        resolve(&lines, p(last, 120), wide_box(), true)
+            .map(|r| r.span.text[r.span.cursor_byte_offset..].to_string())
+    }
+
+    #[test]
+    fn a_hanging_bracket_joins_the_indented_next_line() {
+        for first in ["「部分を合", "『部分を合", "（部分を合"] {
+            assert_eq!(Some("合わせる"), indented_wrap(first, 24).as_deref(), "{first}");
+            assert_eq!(Some("合わせる"), indented_wrap(first, 40).as_deref(), "{first}");
+        }
+    }
+
+    #[test]
+    fn an_indent_without_a_hanging_bracket_starts_a_new_line() {
+        assert_eq!(Some("合わせる"), indented_wrap("の部分を合", 20).as_deref());
+        assert_eq!(Some("合"), indented_wrap("の部分を合", 24).as_deref());
+        // A bracket inside the line does not hang.
+        assert_eq!(Some("合"), indented_wrap("の「分を合", 24).as_deref());
+        // Past one glyph, the next line does not belong to the dialogue.
+        assert_eq!(Some("合"), indented_wrap("「部分を合", 44).as_deref());
+    }
+
+    #[test]
+    fn a_hanging_bracket_joins_the_next_column() {
+        let column = |text: &str, x: i32, y: i32| OcrLine {
+            words: text
+                .chars()
+                .enumerate()
+                .map(|(i, c)| w(&c.to_string(), x, y + 40 * i as i32, 40, 40))
+                .collect(),
+        };
+        let lines = vec![column("「部分を合", 300, 20), column("わせる", 240, 50)];
+        let tall = PhysRect { x: 0, y: 0, w: 400, h: 1000 };
+        let got = resolve(&lines, p(320, 200), tall, true).unwrap();
+        assert_eq!("合わせる", &got.span.text[got.span.cursor_byte_offset..]);
     }
 
     // -- the wrap probe --
