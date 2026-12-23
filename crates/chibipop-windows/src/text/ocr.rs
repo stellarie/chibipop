@@ -244,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires desktop WinRT OCR runtime"]
     fn refused_language_change_reports_the_engine_language_that_remains_active() {
         // SAFETY: Initializes WinRT on this test thread before calling WinRT OCR APIs.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
