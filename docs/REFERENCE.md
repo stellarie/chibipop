@@ -914,7 +914,9 @@ line joins as the continuation only when its center lies from half a line
 through 4.5 lines on the cross axis.
 For horizontal text, the candidate lies below the hovered line. For vertical
 text, the candidate lies in the next column to the left. Its glyphs must also
-be about the same size.
+be about the same size. It must start no more than half a line after the start of
+the hovered line. The limit is one full line height when the hovered line opens
+with a bracket, because dialogue hangs the `「` and indents the lines below it.
 
 A probe stops at its first failed capture and keeps pass 1. With `max_ocr_passes` above 1,
 tile text found past the box replaces the joined wrap, so a hidden wrap is most reliable
