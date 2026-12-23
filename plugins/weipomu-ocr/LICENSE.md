@@ -3,7 +3,7 @@
 Copyright (c) 2026 weidotdot. All rights reserved, except as stated below.
 
 This license covers these files: `weipomu-ocr.exe`, `model.bin`,
-`detector.bin`, and `lm.bin` ("weipomu-ocr"). The other files in this folder
+`detector.bin`, `names.bin`, and `lm.bin` ("weipomu-ocr"). The other files in this folder
 and the rest of chibipop use chibipop's own license, GPL-3.0-or-later.
 
 "chibipop" means the program at <https://github.com/stellarie/chibipop> and
