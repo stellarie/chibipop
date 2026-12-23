@@ -357,6 +357,9 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - The Windows Worker owns the OCR engine. Apply queues engine and enablement changes through
   the existing Worker reload command, replaces the engine on that thread, and drops the old
   plugin host before publishing active status.
+- `Config::default()` selects weipomu-ocr on Windows. Only a new installation has this
+  configuration. A blank full profile uses weipomu-ocr when that plugin is enabled. A saved
+  file keeps its engine. A file without an engine key uses Windows OCR.
 - A disabled selection and a failed plugin start use Windows OCR. A strike-disabled plugin
   shuts down its host before reporting unavailable, which closes its process tree.
 - The MeikiOCR adapter caps ONNX and OpenCV worker threads through `config.toml`.

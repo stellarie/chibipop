@@ -80,9 +80,31 @@ impl<'de> Deserialize<'de> for Config {
     }
 }
 
+/// The text reader of a new Windows installation: a plugin that the release includes.
+const NEW_INSTALL_ENGINE: &str = "weipomu-ocr";
+
+impl ProfileSettings {
+    /// Default settings for a new full profile. It reads text with the bundled
+    /// Windows engine when that plugin is enabled, and with the built-in engine otherwise.
+    pub(crate) fn new_profile(plugins: &PluginsConfig) -> Self {
+        let mut settings = Self::default();
+        if cfg!(windows) && plugins.enabled.iter().any(|name| name == NEW_INSTALL_ENGINE) {
+            settings.ocr.engine = NEW_INSTALL_ENGINE.to_string();
+        }
+        settings
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
-        let settings = ProfileSettings::default();
+        let mut plugins = PluginsConfig::default();
+        // A new Windows installation reads text with the bundled engine.
+        // A saved configuration keeps its own engine. If the plugin cannot start,
+        // chibipop uses Windows OCR.
+        if cfg!(windows) {
+            plugins.enabled.push(NEW_INSTALL_ENGINE.to_string());
+        }
+        let settings = ProfileSettings::new_profile(&plugins);
         let mut lookup = Bind::new("lookup".to_string(), BindAction::Lookup);
         lookup.windows = "shift".to_string();
         lookup.linux = "ALT+F".to_string();
@@ -96,7 +118,7 @@ impl Default for Config {
             profiles: vec![Profile { id: "default".to_string(), name: "Default".to_string(),
                 data: ProfileData::Full { settings: Box::new(settings) } }],
             binds: vec![lookup, add], dictionaries: FrequencyConfig::default(),
-            application: ApplicationConfig::default(), plugins: PluginsConfig::default(),
+            application: ApplicationConfig::default(), plugins,
             debug: DebugConfig::default(), legacy_dictionaries: None,
         }
     }

@@ -1925,10 +1925,12 @@ directory. Do not create or hand-edit `chibipop.toml` first: the point is the
 true first-run path, before any config exists.
 
 1. `<folder>\chibipop.exe run` starts with no errors or plugin warnings. The
-   built-in engine remains selected, so discovery leaves saved enablement
-   unchanged without spawning a plugin. The stderr startup line reads
-   `chibipop: OCR engine: windows-ocr` (`WindowsOcr::name()` at
-   `src/text/ocr.rs:275`).
+   folder has no `chibipop.toml`, so this is a new installation and weipomu-ocr is
+   selected and enabled. The stderr startup line reads
+   `chibipop: OCR engine: weipomu-ocr`. Repeat with a saved `chibipop.toml` from an
+   older release: the startup line names the engine in that file. Repeat with
+   `plugins/weipomu-ocr/model.bin` renamed: chibipop starts on Windows OCR and the log
+   gives the reason.
 2. `chibipop.exe settings` opens the embedded Tauri v2 + Svelte 5 settings window
    with all sidebar categories visible (`Quick Setup` at the top, `Reading`, `Dictionaries & Anki`,
    `System`, `Search`, and `Update` at the bottom with no Simple/Advanced toggle).
@@ -1936,7 +1938,7 @@ true first-run path, before any config exists.
    **"little-ocr"**, **"meikiocr"**, and **"weipomu-ocr"** (built from `["builtin"]` plus every successfully parsed discovered text-provider).
 4. The **Extensions** tab does not say "No plugins found" here. `discover()` finds
    the bundled plugins and lists three rows: **"little-ocr 0.1.0"**, **"meikiocr 0.1.0"**, and
-   **"weipomu-ocr 1.0.0"**, each with the status **"Disabled"** and the **Enable** checkbox unchecked. The state comes from the
+   **"weipomu-ocr 1.1.0"**. Only weipomu-ocr is enabled. The state comes from the
    saved config and is not changed by discovery.
    "No plugins found in `<path>`." remains valid only when `plugins/` is empty
    or missing.
@@ -1974,7 +1976,7 @@ Fixture: `docs/fixtures/live/01-japanese-modern.html` ("01 — modern" in `docs/
 recognizer language `ja`. `m26` is the 26px baseline line — "学生は図書館で新しい辞書を借りました。",
 the fixture's own label calls it the same line and size as `ocr-corpus.html`'s J1.
 
-1. **Built-in.** `[ocr]` has no `engine` key, or `engine = "builtin"`. Start
+1. **Built-in.** A saved `[ocr]` has no `engine` key, or `engine = "builtin"`. Start
    (`chibipop.exe run`). Open page 01, hover `m26`, record the resolved word. Confirm the stderr
    startup line reads `chibipop: OCR engine: windows-ocr`.
 2. **meikiocr.** Set `engine = "meikiocr"` under `[ocr]`. Apply. Open page 01, hover the same spot

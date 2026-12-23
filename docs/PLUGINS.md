@@ -41,6 +41,8 @@ The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure
 
 weipomu-ocr is a Japanese OCR engine for visual novels. It needs no Python, no download, and no internet connection. It needs a CPU with AVX2 and FMA.
 
+A new Windows installation uses it. An update keeps the text reader that you already use. To turn it on after an update:
+
 1. On the **Extensions** tab, tick **Enable** beside **weipomu-ocr**.
 2. On the **Text recognition** tab, choose **weipomu-ocr** under **Text reader**.
 3. Click **Apply**.
