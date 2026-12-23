@@ -403,10 +403,8 @@ pub fn extract_release_zip(
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating dir for {}", rel.display()))?;
             }
-            if dst.exists() {
-                std::fs::remove_file(&dst)
-                    .with_context(|| format!("removing old {}", rel.display()))?;
-            }
+            clear_target(&dst)
+                .with_context(|| format!("removing old {}", rel.display()))?;
             std::fs::rename(&src, &dst)
                 .with_context(|| format!("installing {}", rel.display()))?;
         }
@@ -415,6 +413,24 @@ pub fn extract_release_zip(
 
     let _ = std::fs::remove_dir_all(&stage_dir);
     move_res
+}
+
+#[cfg(windows)]
+const ASIDE_EXT: &str = "chibipop-old";
+
+/// Removes a file. Renames it when a running plugin
+/// holds it, because Windows refuses the delete.
+#[cfg(windows)]
+fn clear_target(dst: &std::path::Path) -> std::io::Result<()> {
+    if !dst.exists() || std::fs::remove_file(dst).is_ok() {
+        return Ok(());
+    }
+    let mut name = dst.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(ASIDE_EXT);
+    let aside = dst.with_file_name(name);
+    let _ = std::fs::remove_file(&aside);
+    std::fs::rename(dst, &aside)
 }
 
 /// Replaces one running executable via a `.old` rename.
@@ -444,12 +460,20 @@ fn swap_exe(
     Ok(())
 }
 
-/// Removes stale `.old` executables.
+/// Removes stale `.old` executables and plugin files.
 #[cfg(windows)]
 pub fn cleanup_old() {
     if let Ok(exe) = std::env::current_exe() {
         for name in ["chibipop.old", "chibipop-settings.old"] {
             let _ = std::fs::remove_file(exe.with_file_name(name));
+        }
+        let plugins = exe.with_file_name("plugins");
+        for dir in std::fs::read_dir(plugins).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+                if file.path().extension().is_some_and(|e| e == ASIDE_EXT) {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
         }
     }
 }
@@ -598,6 +622,16 @@ mod tests {
         std::fs::write(install.join("chibipop-settings.exe"), b"old-settings").unwrap();
         std::fs::write(install.join("data/ipadic/NOTICE"), b"old-notice").unwrap();
         std::fs::write(install.join("plugins/meikiocr/adapter.py"), b"old-py").unwrap();
+        // A running plugin program. `sort` waits for its input.
+        let reader = install.join("plugins/reader/reader.exe");
+        std::fs::create_dir_all(reader.parent().unwrap()).unwrap();
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(system.join("System32/sort.exe"), &reader).unwrap();
+        let mut running = std::process::Command::new(&reader)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
 
         let zip_path = root.join("release.zip");
         write_test_zip(
@@ -607,10 +641,18 @@ mod tests {
                 ("chibipop-v0.9.9-windows-x64/chibipop-settings.exe", b"new-settings"),
                 ("chibipop-v0.9.9-windows-x64/data/ipadic/NOTICE", b"new-notice"),
                 ("chibipop-v0.9.9-windows-x64/plugins/meikiocr/adapter.py", b"new-py"),
+                ("chibipop-v0.9.9-windows-x64/plugins/reader/reader.exe", b"new-reader"),
             ],
         );
 
-        extract_release_zip(&zip_path, &install).unwrap();
+        let updated = extract_release_zip(&zip_path, &install);
+        let alive = running.try_wait().unwrap().is_none();
+        let _ = running.kill();
+        let _ = running.wait();
+        updated.unwrap();
+        assert!(alive);
+        assert_eq!(std::fs::read(&reader).unwrap(), b"new-reader");
+        assert!(reader.with_file_name("reader.exe.chibipop-old").exists());
 
         assert_eq!(std::fs::read(install.join("chibipop.exe")).unwrap(), b"new-exe");
         assert_eq!(std::fs::read(install.join("chibipop.old")).unwrap(), b"old-exe");
