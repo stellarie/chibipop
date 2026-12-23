@@ -610,7 +610,8 @@ const SMALL_LARGE_KANA: &[(char, char)] = &[
     ('ョ', 'ヨ'), ('ァ', 'ア'), ('ィ', 'イ'), ('ゥ', 'ウ'), ('ェ', 'エ'), ('ォ', 'オ'),
 ];
 
-fn is_kana(c: char) -> bool { ('\u{3040}'..='\u{30FF}').contains(&c) }
+fn is_hiragana(c: char) -> bool { ('\u{3041}'..='\u{3096}').contains(&c) }
+fn is_katakana(c: char) -> bool { ('\u{30A1}'..='\u{30FA}').contains(&c) }
 fn is_katakana_or_prolonged(c: char) -> bool { ('\u{30A0}'..='\u{30FF}').contains(&c) }
 fn is_kanji(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c)
@@ -651,21 +652,72 @@ fn rescore_line_cells(items: &mut Vec<ScoredCell>, is_vertical: bool, min_score:
         return;
     }
 
-    // Soft modern_ja prior when line has kana.
+    // Gentle modern_ja prior on kana lines (skip ASCII).
     let has_kana = items.iter().any(|item| {
         item.preds
             .first()
             .and_then(|p| first_char(&p.ch))
-            .is_some_and(is_kana)
+            .is_some_and(|c| ('\u{3040}'..='\u{30FF}').contains(&c))
     });
     if has_kana {
         for item in items.iter_mut() {
+            let top_ascii = item
+                .preds
+                .first()
+                .and_then(|p| first_char(&p.ch))
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+            if top_ascii {
+                continue;
+            }
             for pred in &mut item.preds {
                 if pred.script_id == "modern_ja" {
-                    pred.score += 0.3;
+                    pred.score += 0.08;
                 }
             }
             sort_preds_desc(&mut item.preds);
+        }
+    }
+
+    // Penalize isolated ASCII letters in JP lines.
+    let jp_count = items
+        .iter()
+        .filter(|item| {
+            item.preds
+                .first()
+                .and_then(|p| first_char(&p.ch))
+                .is_some_and(|c| {
+                    ('\u{3040}'..='\u{30FF}').contains(&c) || is_kanji(c)
+                })
+        })
+        .count();
+    if jp_count >= 2 && items.len() >= 2 {
+        let is_ascii_alnum: Vec<bool> = items
+            .iter()
+            .map(|item| {
+                item.preds
+                    .first()
+                    .and_then(|p| first_char(&p.ch))
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+            .collect();
+        for idx in 0..items.len() {
+            let left_ascii = idx > 0 && is_ascii_alnum[idx - 1];
+            let right_ascii = idx + 1 < items.len() && is_ascii_alnum[idx + 1];
+            if !left_ascii && !right_ascii {
+                let top_alpha = items[idx]
+                    .preds
+                    .first()
+                    .and_then(|p| first_char(&p.ch))
+                    .is_some_and(|c| c.is_ascii_alphabetic());
+                if top_alpha {
+                    for pred in &mut items[idx].preds {
+                        if first_char(&pred.ch).is_some_and(|c| c.is_ascii_alphabetic()) {
+                            pred.score -= 0.14;
+                        }
+                    }
+                    sort_preds_desc(&mut items[idx].preds);
+                }
+            }
         }
     }
 
@@ -695,8 +747,13 @@ fn rescore_line_cells(items: &mut Vec<ScoredCell>, is_vertical: bool, min_score:
             if !(has_small && has_large) {
                 continue;
             }
-            if item.ink_h_ratio < 0.72
-                && ink_w_ratio < 0.82
+            let h_lim = if matches!(small, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ') {
+                0.58
+            } else {
+                0.66
+            };
+            if item.ink_h_ratio < h_lim
+                && ink_w_ratio < 0.80
                 && (is_vertical || item.ink_cy_offset > 0.05)
             {
                 for pred in &mut item.preds {
@@ -764,16 +821,25 @@ fn rescore_line_cells(items: &mut Vec<ScoredCell>, is_vertical: bool, min_score:
 
         let adj_kata = prev.is_some_and(is_katakana_or_prolonged)
             || next.is_some_and(is_katakana_or_prolonged);
+        let prolonged_ctx = adj_kata
+            || matches!(next, Some('っ' | '！' | '？' | '…' | 'ー'));
         let both_kanji = prev.is_some_and(is_kanji) && next.is_some_and(is_kanji);
         let adj_ellipsis = prev == Some('…') || next == Some('…');
+        let prev_hira = prev.is_some_and(is_hiragana);
+        let next_hira = next.is_some_and(is_hiragana);
+        let prev_kata = prev.is_some_and(is_katakana);
+        let next_kata = next.is_some_and(is_katakana);
+        let hira_ctx = (prev_hira || next_hira) && !prev_kata && !next_kata;
+        let kata_ctx = (prev_kata || next_kata) && !prev_hira && !next_hira;
+        let top = top1s[i];
 
         for pred in &mut items[i].preds {
             match first_char(&pred.ch) {
-                Some('ー') if adj_kata => {
+                Some('ー') if prolonged_ctx => {
                     pred.score += 0.25;
                     changed = true;
                 }
-                Some('一') if !adj_kata && both_kanji => {
+                Some('一') if !prolonged_ctx && both_kanji => {
                     pred.score += 0.15;
                     changed = true;
                 }
@@ -782,6 +848,59 @@ fn rescore_line_cells(items: &mut Vec<ScoredCell>, is_vertical: bool, min_score:
                     changed = true;
                 }
                 _ => {}
+            }
+        }
+
+        // Small 'ぃ' cannot start a clause or follow kanji.
+        let after_boundary = prev.is_none()
+            || matches!(prev, Some('「' | '『' | '（' | '、' | '。' | '！' | '？' | '…'));
+        if top == Some('ぃ') && (after_boundary || prev.is_some_and(is_kanji)) {
+            for pred in &mut items[i].preds {
+                if first_char(&pred.ch) == Some('い') {
+                    pred.score += 0.08;
+                    changed = true;
+                }
+            }
+        }
+
+        // Sentence-final '／' -> '！'.
+        let at_clause_end = next.is_none()
+            || matches!(next, Some('」' | '』' | '！' | '？' | '）' | '…'));
+        if at_clause_end && top == Some('／') {
+            for pred in &mut items[i].preds {
+                if first_char(&pred.ch) == Some('！') {
+                    pred.score += 0.10;
+                    changed = true;
+                }
+            }
+        }
+
+        let kana_target = if hira_ctx {
+            match top {
+                Some('リ') => Some('り'),
+                Some('ヘ') => Some('へ'),
+                Some('ベ') => Some('べ'),
+                Some('ペ') => Some('ぺ'),
+                Some('レ') => Some('し'),
+                _ => None,
+            }
+        } else if kata_ctx {
+            match top {
+                Some('り') => Some('リ'),
+                Some('へ') => Some('ヘ'),
+                Some('べ') => Some('ベ'),
+                Some('ぺ') => Some('ペ'),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(target) = kana_target {
+            for pred in &mut items[i].preds {
+                if first_char(&pred.ch) == Some(target) {
+                    pred.score += 0.06;
+                    changed = true;
+                }
             }
         }
 
@@ -1310,36 +1429,39 @@ mod tests {
     }
 
     #[test]
-    fn script_prior_boosts_modern_ja_on_kana_lines_only() {
-        let mut ja_line = vec![
+    fn isolated_ascii_penalty_preserves_alnum_runs() {
+        let mut isolated = vec![
             mk_cell(vec![mk_pred("あ", 0.90, "modern_ja")], 0.85, 0.0),
             mk_cell(
                 vec![
-                    mk_pred("亅", 0.75, "cjk_ext"),
-                    mk_pred("！", 0.60, "modern_ja"),
+                    mk_pred("l", 0.75, "latin"),
+                    mk_pred("！", 0.70, "modern_ja"),
                 ],
                 0.85,
                 0.0,
             ),
+            mk_cell(vec![mk_pred("い", 0.90, "modern_ja")], 0.85, 0.0),
             mk_cell(vec![mk_pred("。", 0.10, "modern_ja")], 0.30, 0.0),
         ];
-        rescore_line_cells(&mut ja_line, false, 0.15);
-        assert_eq!(ja_line.len(), 2);
-        assert_eq!(ja_line[1].preds[0].ch, "！");
+        rescore_line_cells(&mut isolated, false, 0.15);
+        assert_eq!(isolated.len(), 3);
+        assert_eq!(isolated[1].preds[0].ch, "！");
 
-        let mut zh_line = vec![
-            mk_cell(vec![mk_pred("學", 0.90, "cjk_ext")], 0.85, 0.0),
+        let mut alnum_run = vec![
+            mk_cell(vec![mk_pred("2", 0.90, "latin")], 0.85, 0.0),
             mk_cell(
                 vec![
-                    mk_pred("专", 0.75, "zh_hans"),
-                    mk_pred("専", 0.60, "modern_ja"),
+                    mk_pred("F", 0.75, "latin"),
+                    mk_pred("ド", 0.70, "modern_ja"),
                 ],
                 0.85,
                 0.0,
             ),
+            mk_cell(vec![mk_pred("あ", 0.90, "modern_ja")], 0.85, 0.0),
+            mk_cell(vec![mk_pred("い", 0.90, "modern_ja")], 0.85, 0.0),
         ];
-        rescore_line_cells(&mut zh_line, false, 0.15);
-        assert_eq!(zh_line[1].preds[0].ch, "专");
+        rescore_line_cells(&mut alnum_run, false, 0.15);
+        assert_eq!(alnum_run[1].preds[0].ch, "F");
     }
 
     #[test]

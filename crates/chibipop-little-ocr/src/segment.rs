@@ -1542,7 +1542,35 @@ pub fn segment_line_crop(
         .iter()
         .map(|r| if is_vertical { r.w as f32 } else { r.h as f32 })
         .collect();
-    let em_p80 = percentile_f32(&mut dims, 0.80).max(1.0);
+    let mut em_p80 = percentile_f32(&mut dims, 0.80).max(1.0);
+    if boxes.len() >= 2 {
+        let em_side = em_p80 * (32.0 / 26.0);
+        let mut pitches = Vec::with_capacity(boxes.len() - 1);
+        for pair in boxes.windows(2) {
+            let (c0, c1) = if is_vertical {
+                (
+                    pair[0].y as f32 + pair[0].h as f32 * 0.5,
+                    pair[1].y as f32 + pair[1].h as f32 * 0.5,
+                )
+            } else {
+                (
+                    pair[0].x as f32 + pair[0].w as f32 * 0.5,
+                    pair[1].x as f32 + pair[1].w as f32 * 0.5,
+                )
+            };
+            let d = c1 - c0;
+            if d >= em_side * 0.5 && d <= em_side * 1.4 {
+                pitches.push(d);
+            }
+        }
+        if pitches.len() >= 2 {
+            let med_pitch = percentile_f32(&mut pitches, 0.50);
+            let pitch_em = (med_pitch - 1.0).max(1.0);
+            if pitch_em > em_p80 {
+                em_p80 = 0.5 * (em_p80 + pitch_em);
+            }
+        }
+    }
     let (mut starts, mut ends): (Vec<f32>, Vec<f32>) = if is_vertical {
         (
             boxes.iter().map(|r| r.x as f32).collect(),
