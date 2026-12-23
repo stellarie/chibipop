@@ -35,3 +35,4 @@ __pycache__/
 /plugins/little-ocr/models/*.locr
 /plugins/little-ocr/models/*.q8pack
 /plugins/little-ocr/models/*.ldet
+/plugins/little-ocr/models/*.bin

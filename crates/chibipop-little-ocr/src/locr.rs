@@ -2167,6 +2167,136 @@ impl Recogniser {
         }
         Ok(out)
     }
+
+    /// Encode a batch of cells into L2-normed embeddings.
+    pub fn encode_batch(
+        &mut self,
+        cells: &[&[u8]],
+        threads: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        if cells.is_empty() {
+            return Ok(Vec::new());
+        }
+        if cells.len() >= 2 && threads > 1 {
+            let n_workers = threads.clamp(1, 8).min(cells.len());
+            let chunk_size = cells.len().div_ceil(n_workers);
+            let rec: &Recogniser = &*self;
+            let parts: Result<Vec<Vec<Vec<f32>>>> = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(n_workers);
+                for chunk in cells.chunks(chunk_size) {
+                    handles.push(s.spawn(move || {
+                        let mut scratch = Scratch::new(
+                            &rec.cfg,
+                            rec.n_patches,
+                            rec.seq_len,
+                        );
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for &cell in chunk {
+                            rec.encode_with_scratch(cell, &mut scratch)?;
+                            local.push(scratch.emb.clone());
+                        }
+                        Ok::<_, anyhow::Error>(local)
+                    }));
+                }
+                let mut all = Vec::with_capacity(handles.len());
+                for h in handles {
+                    let part = h
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("worker thread panicked"))??;
+                    all.push(part);
+                }
+                Ok(all)
+            });
+            let mut out = Vec::with_capacity(cells.len());
+            for part in parts? {
+                out.extend(part);
+            }
+            return Ok(out);
+        }
+
+        let mut out = Vec::with_capacity(cells.len());
+        let mut scratch = std::mem::replace(&mut self.scratch, Scratch::empty());
+        let res = (|| {
+            for &cell in cells {
+                self.encode_with_scratch(cell, &mut scratch)?;
+                out.push(scratch.emb.clone());
+            }
+            Ok::<_, anyhow::Error>(())
+        })();
+        self.scratch = scratch;
+        res?;
+        Ok(out)
+    }
+
+    /// Lookup top-5 characters from `[count, embed_dim]` embs.
+    pub fn top5_from_embeddings(
+        &self,
+        embs: &[f32],
+        count: usize,
+        threads: usize,
+    ) -> Result<Vec<Vec<Prediction>>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let d = self.cfg.embed_dim;
+        ensure!(embs.len() == count * d, "embedding buffer mismatch");
+
+        let lookup_one = |emb: &[f32]| -> Vec<Prediction> {
+            let top = q8_top5_prototypes(
+                emb,
+                &self.wq,
+                &self.ws,
+                &self.entries,
+                d,
+            );
+            top.into_iter()
+                .flatten()
+                .map(|(score, _, idx)| self.prediction_from_entry(score, idx))
+                .collect()
+        };
+
+        if count >= 2 && threads > 1 {
+            let n_workers = threads.clamp(1, 8).min(count);
+            let chunk_size = count.div_ceil(n_workers);
+            let parts: Result<Vec<Vec<Vec<Prediction>>>> = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(n_workers);
+                for chunk_idx in 0..n_workers {
+                    let start = chunk_idx * chunk_size;
+                    if start >= count {
+                        break;
+                    }
+                    let end = (start + chunk_size).min(count);
+                    let slice = &embs[start * d..end * d];
+                    handles.push(s.spawn(move || {
+                        let mut local = Vec::with_capacity(end - start);
+                        for i in 0..(end - start) {
+                            local.push(lookup_one(&slice[i * d..(i + 1) * d]));
+                        }
+                        local
+                    }));
+                }
+                let mut all = Vec::with_capacity(handles.len());
+                for h in handles {
+                    let part = h
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("worker thread panicked"))?;
+                    all.push(part);
+                }
+                Ok(all)
+            });
+            let mut out = Vec::with_capacity(count);
+            for part in parts? {
+                out.extend(part);
+            }
+            return Ok(out);
+        }
+
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            out.push(lookup_one(&embs[i * d..(i + 1) * d]));
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
