@@ -962,6 +962,9 @@ sidebar categories are visible: `Quick Setup` at the top, followed by `Reading`,
 `Search`. Open `Update`, check for updates, and confirm that clicking update
 opens a confirmation modal showing GitHub release notes and changelog before
 applying the update.
+Select weipomu-ocr as the text reader, hover over text, and update again. The
+update must finish while the plugin runs. After a restart, no `*.chibipop-old`
+file remains in `plugins/`.
 
 ### 1.9 Settings apply without restarting
 
@@ -1917,7 +1920,7 @@ while the built-in engine remains selected.
 
 **Setup.** Seed a **scratch** folder — never `Documents\chibipop-latest`,
 `chibipop-nightly` or `chibipop-nightly-jp`. Copy `chibipop.exe`,
-`README.md`, `LICENSE` and the whole `plugins/meikiocr/` folder into an empty
+`README.md`, `LICENSE` and the whole `plugins/` folder into an empty
 directory. Do not create or hand-edit `chibipop.toml` first: the point is the
 true first-run path, before any config exists.
 
@@ -1929,11 +1932,11 @@ true first-run path, before any config exists.
 2. `chibipop.exe settings` opens the embedded Tauri v2 + Svelte 5 settings window
    with all sidebar categories visible (`Quick Setup` at the top, `Reading`, `Dictionaries & Anki`,
    `System`, `Search`, and `Update` at the bottom with no Simple/Advanced toggle).
-3. The **Text reader** dropdown lists **"Built-in (Windows OCR)"**
-   and **"meikiocr"** (built from `["builtin"]` plus every successfully parsed discovered text-provider).
+3. The **Text reader** dropdown lists **"Built-in (Windows OCR)"**,
+   **"little-ocr"**, **"meikiocr"**, and **"weipomu-ocr"** (built from `["builtin"]` plus every successfully parsed discovered text-provider).
 4. The **Extensions** tab does not say "No plugins found" here. `discover()` finds
-   `plugins/meikiocr` and lists one row: **"meikiocr 0.1.0"**, status
-   **"Disabled"**, with the **Enable** checkbox unchecked. The state comes from the
+   the bundled plugins and lists three rows: **"little-ocr 0.1.0"**, **"meikiocr 0.1.0"**, and
+   **"weipomu-ocr 1.0.0"**, each with the status **"Disabled"** and the **Enable** checkbox unchecked. The state comes from the
    saved config and is not changed by discovery.
    "No plugins found in `<path>`." remains valid only when `plugins/` is empty
    or missing.

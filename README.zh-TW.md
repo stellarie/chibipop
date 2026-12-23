@@ -167,4 +167,4 @@ cargo test --workspace --exclude chibipop-windows   # Linux
 
 GPL-3.0-or-later © stellarie. 以 ♡ 製作 (≧∀≦)
 
-Linux 版本內含 [meikiocr](https://github.com/rtr46/meikiocr) 模型，授權為 LGPL-3.0。請見 [`LICENSE.md`](crates/chibipop-linux/models/meiki/LICENSE.md)。兩個版本都內含用於日文分析的 IPADIC 模型。請見 [`COPYING`](data/ipadic/COPYING) 和 [`NOTICE`](data/ipadic/NOTICE)。chibipop 不附辭典。每本辭典有各自的授權。
+Linux 版本內含 [meikiocr](https://github.com/rtr46/meikiocr) 模型，授權為 LGPL-3.0。請見 [`LICENSE.md`](crates/chibipop-linux/models/meiki/LICENSE.md)。Windows 版本內含 [weipomu-ocr](plugins/weipomu-ocr/)。它是獨立程式，不採用 GPL 授權，作者只允許與 chibipop 一起使用。請見其 [`LICENSE.md`](plugins/weipomu-ocr/LICENSE.md)。兩個版本都內含用於日文分析的 IPADIC 模型。請見 [`COPYING`](data/ipadic/COPYING) 和 [`NOTICE`](data/ipadic/NOTICE)。chibipop 不附辭典。每本辭典有各自的授權。

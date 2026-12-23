@@ -1,0 +1,14 @@
+name = "weipomu-ocr"
+version = "1.0.0"
+protocol = 1
+command = "weipomu-ocr.exe"
+# The default is one thread per CPU core, at most 4.
+# To change it, use args = ["--threads", "6"]. The range is 1 to 8.
+args = []
+roles = ["text-provider"]
+
+[text_provider]
+provides_geometry = true
+languages = ["ja"]
+# The models load in the handshake. This budget covers one picture.
+timeout_ms = 3000

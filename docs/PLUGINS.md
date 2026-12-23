@@ -25,6 +25,7 @@ Only plugins with the role `text-provider` do work today. The manifest also acce
 If the plugin cannot start, chibipop uses Windows OCR and writes the reason to its log. **Show live logs** on the **Debug** tab opens the log.
 
 The bundled [`plugins/meikiocr/`](../plugins/meikiocr/) plugin needs Python and extra setup. [Add meikiocr](#add-meikiocr) explains it.
+The bundled [`plugins/weipomu-ocr/`](../plugins/weipomu-ocr/) plugin is ready to use. [Use weipomu-ocr](#use-weipomu-ocr) explains it.
 The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure-Rust `little-ocr` v2 engine with no Python and no ONNX Runtime. [Add little-ocr](#add-little-ocr) explains it.
 
 ## Add little-ocr
@@ -35,6 +36,18 @@ The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure
 2. Place a `.locr` model file and one or more `.q8pack` files in `plugins/little-ocr/models/`, or set `model_dir` in `plugins/little-ocr/config.toml`.
 3. Enable `little-ocr` on the **Extensions** tab and select it under **Text reader**.
 4. Test it with `.\chibipop.exe plugin test little-ocr --image sample.png`.
+
+## Use weipomu-ocr
+
+weipomu-ocr is a Japanese OCR engine for visual novels. It needs no Python, no download, and no internet connection. It needs a CPU with AVX2 and FMA.
+
+1. On the **Extensions** tab, tick **Enable** beside **weipomu-ocr**.
+2. On the **Text recognition** tab, choose **weipomu-ocr** under **Text reader**.
+3. Click **Apply**.
+
+The [plugin's README](../plugins/weipomu-ocr/README.md) lists its settings and limits.
+
+weipomu-ocr is not under the GPL. Its author allows its use with chibipop only. See its [`LICENSE.md`](../plugins/weipomu-ocr/LICENSE.md).
 
 ## Add meikiocr
 
@@ -299,6 +312,7 @@ for line in sys.stdin:
 
 ## Tips
 
+- A plugin can bundle its own program. Set `command` to the file name, such as `reader.exe`.
 - Flush standard output after every reply. A buffered reply looks like a missed time limit. In Python, use `python -u` and `flush()`.
 - Never print anything else to standard output. It carries the protocol.
 - Keep paths and thread counts for one machine in a config file beside the plugin. The meikiocr plugin does this in `config.toml`.
