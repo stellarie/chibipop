@@ -108,6 +108,8 @@ struct LayerWeights {
     out: QuantWeight,
     gate_up: QuantWeight,
     down: QuantWeight,
+    rel_pos_h: Option<Vec<f32>>,
+    rel_pos_w: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1531,8 +1533,32 @@ impl Recogniser {
         let norm_w = take_fp32(&mut fp32_map, "norm.weight")?;
         let embed_proj = fp32_map.remove("embed_proj.weight").map(|(_, d)| d);
 
+        let grid_size = (cfg.img_size + 2 * cfg.padding - cfg.patch_size) / cfg.stride + 1;
+        let rel_pos_expected = cfg.n_heads * (2 * grid_size - 1);
         let mut layers = Vec::with_capacity(cfg.n_layers);
         for i in 0..cfg.n_layers {
+            let rel_h_key = format!("blocks.{i}.attn.rel_pos_h");
+            let rel_w_key = format!("blocks.{i}.attn.rel_pos_w");
+            let rel_pos_h = if let Some((_, v)) = fp32_map.remove(&rel_h_key) {
+                ensure!(
+                    v.len() == rel_pos_expected,
+                    "{rel_h_key} len {} != expected {rel_pos_expected}",
+                    v.len()
+                );
+                Some(v)
+            } else {
+                None
+            };
+            let rel_pos_w = if let Some((_, v)) = fp32_map.remove(&rel_w_key) {
+                ensure!(
+                    v.len() == rel_pos_expected,
+                    "{rel_w_key} len {} != expected {rel_pos_expected}",
+                    v.len()
+                );
+                Some(v)
+            } else {
+                None
+            };
             layers.push(LayerWeights {
                 n1: take_fp32(&mut fp32_map, &format!("blocks.{i}.n1.weight"))?,
                 n2: take_fp32(&mut fp32_map, &format!("blocks.{i}.n2.weight"))?,
@@ -1540,10 +1566,11 @@ impl Recogniser {
                 out: take_quant(&mut quant_map, &format!("blocks.{i}.attn.out.weight"))?,
                 gate_up: take_quant(&mut quant_map, &format!("blocks.{i}.mlp.gate_up.weight"))?,
                 down: take_quant(&mut quant_map, &format!("blocks.{i}.mlp.down.weight"))?,
+                rel_pos_h,
+                rel_pos_w,
             });
         }
 
-        let grid_size = (cfg.img_size + 2 * cfg.padding - cfg.patch_size) / cfg.stride + 1;
         let n_patches = grid_size * grid_size;
         let seq_len = n_patches + 1;
         let head_dim = cfg.hidden / cfg.n_heads;
@@ -1662,7 +1689,11 @@ impl Recogniser {
         let mut backbone_t2_bytes = 0usize;
         let mut backbone_q8_bytes = 0usize;
         for layer in &self.layers {
-            backbone_fp32_bytes += (layer.n1.len() + layer.n2.len()) * size_of::<f32>();
+            backbone_fp32_bytes += (layer.n1.len()
+                + layer.n2.len()
+                + layer.rel_pos_h.as_ref().map_or(0, |v| v.len())
+                + layer.rel_pos_w.as_ref().map_or(0, |v| v.len()))
+                * size_of::<f32>();
             for t in [&layer.qkv, &layer.out, &layer.gate_up, &layer.down] {
                 match t {
                     QuantWeight::T2(w) => {
@@ -1891,6 +1922,9 @@ impl Recogniser {
                     qkv,
                 );
 
+                let grid = self.grid_size;
+                let rel_len = 2 * grid - 1;
+                let rel_pos = layer.rel_pos_h.as_deref().zip(layer.rel_pos_w.as_deref());
                 let attn_all = &mut scratch.xn[..seq * h];
                 for qi in 0..seq {
                     for head in 0..nh {
@@ -1901,7 +1935,17 @@ impl Recogniser {
                             for d in 0..hd {
                                 dot += q_h[d] * k_h[d];
                             }
-                            scratch.attn_scores[ki] = dot * attn_scale;
+                            let mut val = dot * attn_scale;
+                            if let Some((rh, rw)) = rel_pos {
+                                if qi >= 1 && ki >= 1 {
+                                    let q_idx = qi - 1;
+                                    let k_idx = ki - 1;
+                                    let dy = (q_idx / grid) + (grid - 1) - (k_idx / grid);
+                                    let dx = (q_idx % grid) + (grid - 1) - (k_idx % grid);
+                                    val += rh[head * rel_len + dy] + rw[head * rel_len + dx];
+                                }
+                            }
+                            scratch.attn_scores[ki] = val;
                         }
                         softmax_inplace(&mut scratch.attn_scores[..seq]);
                         let out_h = &mut attn_all[qi * h + head * hd..qi * h + (head + 1) * hd];
@@ -2193,6 +2237,14 @@ mod tests {
     }
 
     fn build_synthetic_locr(cfg: &ModelConfig, seed: u32) -> (Vec<u8>, HashMap<String, Vec<f32>>) {
+        build_synthetic_locr_opts(cfg, seed, None)
+    }
+
+    fn build_synthetic_locr_opts(
+        cfg: &ModelConfig,
+        seed: u32,
+        rel_pos_scale: Option<f32>,
+    ) -> (Vec<u8>, HashMap<String, Vec<f32>>) {
         let mut state = seed.max(1);
         let mut next_f32 = || -> f32 {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -2234,6 +2286,30 @@ mod tests {
         for i in 0..cfg.n_layers {
             add_fp32(&format!("blocks.{i}.n1.weight"), vec![cfg.hidden], true);
             add_fp32(&format!("blocks.{i}.n2.weight"), vec![cfg.hidden], true);
+        }
+        if let Some(scale) = rel_pos_scale {
+            let rel_len = 2 * grid - 1;
+            let shape = vec![cfg.n_heads, rel_len];
+            for i in 0..cfg.n_layers {
+                for suffix in ["rel_pos_h", "rel_pos_w"] {
+                    let name = format!("blocks.{i}.attn.{suffix}");
+                    let n = cfg.n_heads * rel_len;
+                    let data: Vec<f32> = (0..n).map(|k| scale * ((k as f32) - (n as f32) * 0.5)).collect();
+                    let offset = payload.len();
+                    for &v in &data {
+                        payload.extend_from_slice(&v.to_le_bytes());
+                    }
+                    let nbytes = payload.len() - offset;
+                    entries.push(serde_json::json!({
+                        "name": name,
+                        "format": "fp32",
+                        "shape": shape,
+                        "offset": offset,
+                        "nbytes": nbytes,
+                    }));
+                    ref_weights.insert(name, data);
+                }
+            }
         }
 
         let mut add_t2 = |name: &str, out_f: usize, in_f: usize| {
@@ -2657,5 +2733,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rel_pos_bias_zero_matches_none_and_nonzero_changes_embedding() {
+        let cfg = ModelConfig {
+            img_size: 16,
+            patch_size: 4,
+            stride: 4,
+            padding: 0,
+            hidden: 32,
+            n_heads: 2,
+            n_layers: 2,
+            ffn: 64,
+            embed_dim: 32,
+            eps: 1e-6,
+            ternary: true,
+            final_cls_only: true,
+        };
+        let (locr_none, _) = build_synthetic_locr_opts(&cfg, 11, None);
+        let (locr_zero, _) = build_synthetic_locr_opts(&cfg, 11, Some(0.0));
+        let (locr_bias, _) = build_synthetic_locr_opts(&cfg, 11, Some(0.5));
+        let p_zero = vec![0.1f32; 32];
+        let (q8, _) = build_synthetic_q8pack(32, &[("仮", 0, &p_zero)]);
+        let probe: Vec<u8> = (0..256).map(|i| ((i * 13 + 7) & 0xFF) as u8).collect();
+
+        let mut rec_none = Recogniser::from_raw_parts(&locr_none, &[&q8], 2).unwrap();
+        let mut rec_zero = Recogniser::from_raw_parts(&locr_zero, &[&q8], 2).unwrap();
+        let mut rec_bias = Recogniser::from_raw_parts(&locr_bias, &[&q8], 2).unwrap();
+
+        let emb_none = rec_none.encode_uncached(&probe).unwrap();
+        let emb_zero = rec_zero.encode_uncached(&probe).unwrap();
+        let emb_bias = rec_bias.encode_uncached(&probe).unwrap();
+
+        for (a, b) in emb_none.iter().zip(emb_zero.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+        let max_diff = emb_none
+            .iter()
+            .zip(emb_bias.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff > 1e-4, "expected rel_pos bias to change embedding");
+
+        let fp_none = rec_none.memory_footprint_bytes();
+        let fp_bias = rec_bias.memory_footprint_bytes();
+        let expected_extra = cfg.n_layers * 2 * cfg.n_heads * (2 * 4 - 1) * size_of::<f32>();
+        assert_eq!(fp_bias.backbone_fp32_bytes - fp_none.backbone_fp32_bytes, expected_extra);
     }
 }
