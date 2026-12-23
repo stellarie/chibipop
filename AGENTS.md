@@ -93,6 +93,7 @@ crates/chibipop-windows/             Win32 bin, Tauri v2 host, DirectWrite measu
 crates/chibipop-windows/src/settings_ui/  Tauri v2 IPC commands and WebView2 popup/settings host
 crates/chibipop-windows/ui/          Svelte 5 + Vite UI (Settings with Quick Setup and Update, Popup Studio, Search, Card Editor)
 docs/                                GUIDE, PLUGINS, BENCHMARKS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
+plugins/                             Bundled Windows text readers: meikiocr (adapter), little-ocr (manifest), weipomu-ocr (prebuilt)
 ```
 
 `ARCHITECTURE.md` contains the control flow and the rules. `CONTEXT.md`
@@ -196,6 +197,9 @@ reviewer reads the diff, the tests, and the gate output, not an agent's prose.
     `COPYING` and `NOTICE`. (`#japanese-analysis`)
 15. Never build `Check` elements or highlights when `SceneRequest::selection` is `None`.
     (`#selection`)
+16. Never edit, rebuild, or reuse a file in `plugins/weipomu-ocr/`, and never ship the folder
+    without its `LICENSE.md`. It is not under the GPL. Its author supplies the whole folder.
+    (`#ocr-engine`)
 
 Never commit a secret. Never edit a vendored or generated directory by hand.
 You must change the generator instead.

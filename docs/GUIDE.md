@@ -32,8 +32,8 @@ Anki export, themes, and OCR plugins.
   The next section explains how to get one.
 
 Linux needs the [system packages listed below](#10-linux).
-The optional Windows meikiocr plugin needs Python. See
-[Changing the OCR engine](#9-changing-the-ocr-engine).
+The optional Windows meikiocr plugin needs Python. The weipomu-ocr plugin does
+not. See [Changing the OCR engine](#9-changing-the-ocr-engine).
 
 ---
 
@@ -645,6 +645,16 @@ it an image. For hover lookup, the plugin must return each word's text and
 position in that image. Text-only lines cannot produce a hover match.
 chibipop handles dictionary lookup, the popup, and the highlight.
 
+### Use weipomu-ocr
+
+weipomu-ocr is an OCR engine for Japanese visual novels. The Windows download
+includes it in `plugins/weipomu-ocr/`. It needs no Python and no download.
+
+1. On the **Extensions** tab, tick **Enable** beside **weipomu-ocr**.
+2. On the **Text recognition** tab, choose **weipomu-ocr** under
+   **Text reader**.
+3. Click **Apply**.
+
 ### Configure meikiocr
 
 [meikiocr](https://github.com/rtr46/meikiocr) is an OCR engine for Japanese
@@ -960,6 +970,11 @@ weights are **LGPL-3.0**, included unchanged as data files, and ONNX
 Runtime is MIT. Both are compatible with the GPL. The details and the
 original sources are in
 [`models/meiki/LICENSE.md`](../crates/chibipop-linux/models/meiki/LICENSE.md).
+
+The Windows build includes weipomu-ocr (`plugins/weipomu-ocr/`). It is a
+separate program and is **not** under the GPL. Its author allows its use with
+chibipop only. Its license and credits are in
+[`plugins/weipomu-ocr/LICENSE.md`](../plugins/weipomu-ocr/LICENSE.md).
 
 Both builds include the IPADIC model for Japanese analysis
 (`data/ipadic/`). Its license is in

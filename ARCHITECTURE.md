@@ -36,7 +36,7 @@ crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
 crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Settings, Popup, Search, Anki Editor, Update).
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
-themes/ plugins/ data/  CSS themes; bundled meikiocr and little-ocr; deconjugator.json.
+themes/ plugins/ data/  CSS themes; bundled meikiocr, little-ocr, and weipomu-ocr; deconjugator.json.
   data/ipadic/          Committed IPADIC model, digest pins, and license files.
 packaging/aur/ extras/  PKGBUILDs; desktop file, systemd unit, snippet.
 tools/ scripts/         Benchmarks and censuses; package-linux.sh.
@@ -360,6 +360,10 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - A disabled selection and a failed plugin start use Windows OCR. A strike-disabled plugin
   shuts down its host before reporting unavailable, which closes its process tree.
 - The MeikiOCR adapter caps ONNX and OpenCV worker threads through `config.toml`.
+- weipomu-ocr is a prebuilt program with committed models and hashes in
+  `plugins/weipomu-ocr/`. It is not under the GPL. It uses at most four threads by default.
+- The updater renames a plugin file that a running plugin holds to `*.chibipop-old`. The
+  next start removes the renamed file.
 - `plugins/little-ocr/` ships the pure-Rust `little-ocr` v2 plugin from `crates/chibipop-little-ocr/`. It loads `.locr` and `.q8pack` files without Python or ONNX Runtime.
 - `scripts/measure_ocr_resources.ps1` reports parent, descendants, and process-tree totals
   for working set, private bytes, CPU, threads, and handles. The 100 MiB and 200 MiB goals
