@@ -30,6 +30,14 @@ chibipop-vX.Y.Z-windows-x64/
   plugins/meikiocr/plugin.toml
   plugins/meikiocr/adapter.py
   plugins/meikiocr/config.toml
+  plugins/weipomu-ocr/         the weipomu-ocr engine and models, ~24 MiB
+    weipomu-ocr.exe
+    model.bin  detector.bin  lm.bin
+    plugin.toml
+    SHA256SUMS.txt
+    README.md
+    LICENSE.md                 not GPL; shipping the engine without this
+                               would be a licence violation
 ```
 
 Both binaries embed the default deconjugation rules. Neither release asset needs an external rules file.
@@ -47,6 +55,10 @@ text-provider plugin. Discovery adds it to the in-memory
 enabled list when its manifest parses successfully. `config.toml` holds the
 machine-specific meikiocr install path, the HF cache directory, and the ONNX
 thread cap — the user edits that file, never `adapter.py` or `plugin.toml`.
+
+**`plugins/weipomu-ocr/` is a prebuilt third-party engine.** Its author supplies
+the whole folder. Never edit a file in it. To update the engine, replace the
+folder and check it with `sha256sum -c SHA256SUMS.txt`.
 
 ### The Linux tarball
 

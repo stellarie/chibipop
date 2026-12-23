@@ -417,6 +417,9 @@ Copy-Item "$src\plugins\meikiocr\adapter.py" "$dst\plugins\meikiocr\adapter.py" 
 if ($cfg) { Set-Content "$dst\plugins\meikiocr\config.toml" $cfg -NoNewline }
 ```
 
+`plugins/weipomu-ocr/` changes only when its author supplies a new version. Copy
+the whole folder then.
+
 Then verify: `& "$dst\chibipop.exe" --version`.
 
 **Never touch these**, in any install. Each one is the user's, not the
