@@ -526,7 +526,9 @@ impl SettingsForm {
         let id = self.catalog.next_profile_id();
         let data = match parent {
             Some(parent) => ProfileData::Derived { parent: parent.to_string(), overrides: BTreeMap::new() },
-            None => ProfileData::Full { settings: Box::new(ProfileSettings::default()) },
+            None => ProfileData::Full {
+                settings: Box::new(ProfileSettings::new_profile(&self.catalog.plugins)),
+            },
         };
         self.catalog.profiles.push(Profile { id: id.clone(), name, data });
         self.load_profile(&id, Some(dicts))?;

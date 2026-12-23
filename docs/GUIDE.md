@@ -26,8 +26,10 @@ Anki export, themes, and OCR plugins.
 
 - **A computer with Windows 10 or 11**, or **Linux with a Wayland
   desktop**. See [Linux](#10-linux) if you are not sure what that means.
-- **On Windows: Japanese OCR language support.** Install Japanese through
-  Windows Settings > Time & language. Make sure the OCR feature is installed.
+- **On Windows: nothing to install for OCR.** A new installation reads the
+  screen with weipomu-ocr, which comes with chibipop. It needs a CPU with AVX2
+  and FMA. Most PCs since 2015 have them. On an older CPU, chibipop uses Windows
+  OCR. Install Japanese for it through Windows Settings > Time & language.
 - **At least one definition dictionary.** chibipop does not include one.
   The next section explains how to get one.
 
@@ -145,7 +147,7 @@ This table shows the differences that matter before you start.
 | | Windows | Linux |
 |---|---|---|
 | **Lookup modes** | **Follow pointer**, **While held**, **Turn on / off**, and **Once per press**. chibipop reads the lookup key itself. | The same four modes, but your desktop must send the lookup key to chibipop. |
-| **Default OCR engine** | Windows OCR, built into Windows | **meikiocr**, bundled with chibipop |
+| **Default OCR engine** | **weipomu-ocr**, bundled with chibipop | **meikiocr**, bundled with chibipop |
 | **OCR languages** | languages supported by the selected engine. Windows OCR needs an installed OCR language pack. | Japanese |
 | **Other OCR engines** | yes, through plugins | not currently |
 | **Dictionary changes** | **Apply** edits the database in place | **Rebuild** reads every archive again |
@@ -161,7 +163,7 @@ says otherwise.
 
 Use the settings window to change your preferences. Click **Apply** to
 save. While chibipop runs, most changes take effect at once, including
-switching the Windows OCR engine.
+switching the OCR engine on Windows.
 
 On Windows, the Settings sidebar shows all categories at all times with no
 Simple/Advanced view toggle:
@@ -632,10 +634,11 @@ style.
 
 ## 9. Changing the OCR engine
 
-**Windows only.** By default, chibipop reads the screen with Windows OCR,
-the engine that is built into Windows. You can replace it with a different
-engine. The settings window calls the engine the **Text reader**, and it
-calls a replacement an extension.
+**Windows only.** A new installation reads the screen with weipomu-ocr, an
+engine that comes with chibipop. An update keeps the engine that you already
+use. You can choose Windows OCR, the engine that is built into Windows, or a
+different engine. The settings window calls the engine the **Text reader**, and
+it calls an added engine an extension.
 
 On Linux, there is nothing to change. The Linux build always uses
 **meikiocr**, which comes with it. See [`docs/LINUX.md`](LINUX.md).
@@ -649,6 +652,7 @@ chibipop handles dictionary lookup, the popup, and the highlight.
 
 weipomu-ocr is an OCR engine for Japanese visual novels. The Windows download
 includes it in `plugins/weipomu-ocr/`. It needs no Python and no download.
+A new installation uses it. After an update from an older version, turn it on:
 
 1. On the **Extensions** tab, tick **Enable** beside **weipomu-ocr**.
 2. On the **Text recognition** tab, choose **weipomu-ocr** under

@@ -30,9 +30,9 @@ chibipop-vX.Y.Z-windows-x64/
   plugins/meikiocr/plugin.toml
   plugins/meikiocr/adapter.py
   plugins/meikiocr/config.toml
-  plugins/weipomu-ocr/         the weipomu-ocr engine and models, ~24 MiB
+  plugins/weipomu-ocr/         the weipomu-ocr engine and models, ~26 MiB
     weipomu-ocr.exe
-    model.bin  detector.bin  lm.bin
+    model.bin  detector.bin  names.bin  lm.bin
     plugin.toml
     SHA256SUMS.txt
     README.md

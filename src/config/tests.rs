@@ -176,6 +176,20 @@ fn missing_and_malformed_files_have_distinct_results() {
     let _ = std::fs::remove_file(&path);
     let created = load_or_create(&path).unwrap();
     assert_eq!(created, load_or_create(&path).unwrap());
+    // Only a new Windows installation selects the bundled engine.
+    let new = created.resolved(None).unwrap();
+    if cfg!(windows) {
+        assert_eq!(EngineChoice::Plugin("weipomu-ocr".into()), resolve_engine(&new.ocr.engine, &new.plugins.enabled));
+    } else {
+        assert_eq!(EngineChoice::Builtin, resolve_engine(&new.ocr.engine, &new.plugins.enabled));
+    }
+    // A saved file without an engine key keeps the built-in engine.
+    let saved: Config = toml::from_str("version = 1\nnext_id = 1\ndefault_profile = \"default\"\nlive_lookup = true\n\
+        [[profiles]]\nid = \"default\"\nname = \"Default\"\nkind = \"full\"\n[profiles.settings]\n").unwrap();
+    assert_eq!("builtin", saved.resolved(None).unwrap().ocr.engine);
+    assert!(saved.plugins.enabled.is_empty());
+    assert_eq!("builtin", ProfileSettings::new_profile(&saved.plugins).ocr.engine);
+    assert_eq!(new.ocr.engine, ProfileSettings::new_profile(&new.plugins).ocr.engine);
     std::fs::write(&path, "this is not = = valid toml [[[").unwrap();
     let error = load_or_create(&path).unwrap_err();
     assert!(format!("{error:#}").contains(path.to_str().unwrap()));
