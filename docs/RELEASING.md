@@ -71,8 +71,9 @@ The latest release can carry a detector that regresses chibipop. The
 `det_v5` detector in little-ocr v1.5.1 scored 70.67% on kanken (v1.3:
 91.59%) and 30% stress CER (v1.3: 6%).
 
-The job runs `sha256sum -c SHA256SUMS.txt` on the download. It then
-checks `det_q8.ldet` against `LITTLE_OCR_DET_SHA256`, the pinned detector
+The job checks the zip against `SHA256SUMS.txt`. It unzips the models
+and checks every file that the sums file lists. It then checks
+`det_q8.ldet` against `LITTLE_OCR_DET_SHA256`, the pinned detector
 hash. A mismatch fails the job before any asset exists.
 
 To move the pin:
