@@ -1038,6 +1038,8 @@ meaningless without the PID beside it.
 - Repeat with Hold and Toggle. Keep the source window focused. Test custom CSS, HTML, and JS.
 - Enable capture exclusion. Check a capture for popup pixels. Dismiss while a lookup is pending.
   A late measurement must leave the popup hidden.
+- Turn on screenshot-on-add. Point at the popup and add a card. Move the cursor off the popup while
+  it is hidden. The next lookup key must look up screen text, and an outside click must hide the popup.
 
 ### 1.12 The scan overlay can be switched on live
 

@@ -173,6 +173,9 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Parent hover preserves a child while the cursor crosses its source-word-to-popup sticky region.
 - Returning to a parent retires its descendants. Root dismissal hides the complete popup chain.
 - Popup-entry events control parent navigation. Screen cursor samples do not retire descendants.
+- On Windows, a hidden popup page reports no pointer leave. Each dispatch tick drops a hover mark
+  when its popup is gone or the cursor is outside the popup rectangle. A stale mark would send each
+  lookup Bind to the popup and block outside-click dismissal.
 - Hover and shortcut lookups ignore stale results after navigation or a capture hide. Selection drags do not open child popups.
 
 - `TextMeasure` takes an ordered list of styled spans and a wrap width. It returns

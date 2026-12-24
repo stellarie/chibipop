@@ -1284,6 +1284,18 @@ pub fn run(
                 }
             }
             let cursor_pos = cursor_now();
+            // A hidden popup page reports no leave.
+            let hover_ended = prune_stale_hover(
+                &mut tauri_over_depths.borrow_mut(),
+                &controller,
+                cursor_pos,
+            );
+            if hover_ended {
+                tauri_hover_targets.borrow_mut().clear();
+                *tauri_last_hover_depth.borrow_mut() = None;
+                drive!(Event::PopupEntered { depth: usize::MAX });
+                drive!(Event::PopupHover { local: PhysPoint { x: 0, y: 0 }, query: None });
+            }
             for edge in Hooks::take_configured_binds() {
                 if edge.action == crate::config::BindAction::Lookup {
                     if edge.down && !search_focused {
@@ -2925,6 +2937,29 @@ fn suspend_for_screenshot(
         placement.suspend(ipc);
         Ok(())
     }
+}
+
+/// Drops hover marks that the cursor disproves.
+/// Returns true when it removes the last mark.
+fn prune_stale_hover(
+    over: &mut HashSet<usize>,
+    controller: &Controller,
+    cursor: PhysPoint,
+) -> bool {
+    if over.is_empty() {
+        return false;
+    }
+    let top = controller.popup_depth();
+    over.retain(|&depth| {
+        let view = if depth == top {
+            controller.popup()
+        } else {
+            controller.parent_popup(depth)
+        };
+        // A popup without a rectangle keeps its mark.
+        view.map_or(depth == top && controller.is_shown(), |view| view.popup.contains(cursor))
+    });
+    over.is_empty()
 }
 
 /// Disarms hooks for a pump.
@@ -4914,6 +4949,32 @@ mod tests {
         assert!(commands.contains(&Command::HidePopup));
         assert_eq!(None, controller.active_bind_id());
         assert!(screenshot_restore_view(&controller).is_none());
+    }
+
+    #[test]
+    fn a_popup_hidden_for_a_screenshot_releases_the_lookup_key() {
+        let controller = selection_popup(crate::config::TriggerMode::HoldKey);
+        let inside = PhysPoint { x: 150, y: 200 };
+        let outside = PhysPoint { x: 900, y: 900 };
+        let mut over = HashSet::from([0]);
+        assert!(!prune_stale_hover(&mut over, &controller, inside));
+        assert_eq!(HashSet::from([0]), over);
+        // The page reports no leave when it hides.
+        assert!(prune_stale_hover(&mut over, &controller, outside));
+        assert!(over.is_empty());
+        assert!(!prune_stale_hover(&mut over, &controller, outside));
+    }
+
+    #[test]
+    fn a_late_hover_report_cannot_outlive_its_popup() {
+        let mut controller = selection_popup(crate::config::TriggerMode::HoldKey);
+        let inside = PhysPoint { x: 150, y: 200 };
+        let mut over = HashSet::from([0, 1]);
+        assert!(!prune_stale_hover(&mut over, &controller, inside));
+        assert_eq!(HashSet::from([0]), over, "no child popup exists");
+        controller.handle(Event::DismissRequested);
+        assert!(prune_stale_hover(&mut over, &controller, inside));
+        assert!(over.is_empty());
     }
 
     #[test]
