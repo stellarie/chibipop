@@ -28,7 +28,10 @@ update restores the default.
 
 ## Limits
 
-- The longest side of a picture is 5120 pixels.
+- weipomu-ocr reads at most 5120 pixels on each side. From a larger picture, it
+  reads the middle.
+- The time limit is 3 seconds. When a page has too much text for this limit,
+  weipomu-ocr reads the lines nearest to the middle and leaves out the rest.
 - Handwriting and stylized logo text are not reliable.
 
 ## Files
