@@ -258,7 +258,6 @@ fn load_runtime_config() -> Result<RuntimeConfig> {
 const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 const SHRINK_TARGET_BYTES: usize = 4 * 1024 * 1024;
 const LINE_CACHE_CAP: usize = 16;
-const LDET_MAX_DIM: usize = 640;
 
 struct FrameCache {
     hash: u64,
@@ -592,45 +591,6 @@ fn hash_line_crop(
     mix(&deskew_rad.to_bits().to_le_bytes());
     mix(rgb);
     hash
-}
-
-fn downscale_rgb_bilinear(rgb: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Vec<u8> {
-    let mut out = vec![0u8; dw * dh * 3];
-    let sx_scale = w as f32 / dw as f32;
-    let sy_scale = h as f32 / dh as f32;
-    let max_x = (w - 1) as f32;
-    let max_y = (h - 1) as f32;
-    for dy in 0..dh {
-        let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, max_y);
-        let y0 = fy.floor() as usize;
-        let y1 = (y0 + 1).min(h - 1);
-        let wy = fy - y0 as f32;
-        let wy0 = 1.0 - wy;
-        for dx in 0..dw {
-            let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, max_x);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(w - 1);
-            let wx = fx - x0 as f32;
-            let wx0 = 1.0 - wx;
-            let w00 = wy0 * wx0;
-            let w01 = wy0 * wx;
-            let w10 = wy * wx0;
-            let w11 = wy * wx;
-            let i00 = (y0 * w + x0) * 3;
-            let i01 = (y0 * w + x1) * 3;
-            let i10 = (y1 * w + x0) * 3;
-            let i11 = (y1 * w + x1) * 3;
-            let di = (dy * dw + dx) * 3;
-            for c in 0..3 {
-                let v = w00 * rgb[i00 + c] as f32
-                    + w01 * rgb[i01 + c] as f32
-                    + w10 * rgb[i10 + c] as f32
-                    + w11 * rgb[i11 + c] as f32;
-                out[di + c] = v.round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    out
 }
 
 struct ExtractedLine {
@@ -994,31 +954,22 @@ fn extract_cells_with_detector(
         return Vec::new();
     }
     let rgb = pixels_to_rgb8(pixels, w, h, format);
-    let (det_out, scale_x, scale_y) = if w.max(h) > LDET_MAX_DIM {
-        let scale = LDET_MAX_DIM as f32 / w.max(h) as f32;
-        let dw = (((w as f32 * scale).round() as usize) & !1).max(2);
-        let dh = (((h as f32 * scale).round() as usize) & !1).max(2);
-        let det_rgb = downscale_rgb_bilinear(&rgb, w, h, dw, dh);
-        let out = det.predict_and_extract(&det_rgb, dw, dh, threads);
-        (out, w as f32 / dw as f32, h as f32 / dh as f32)
-    } else {
-        (det.predict_and_extract(&rgb, w, h, threads), 1.0, 1.0)
-    };
+    let det_out = det.detect_tiled(&rgb, w, h, threads);
     if det_out.regions.is_empty() {
         return Vec::new();
     }
 
     const MARGIN: i32 = 10;
     const MASK_THRESH: f32 = 0.35;
-    let stride_x = det_out.out_stride as f32 * scale_x;
-    let stride_y = det_out.out_stride as f32 * scale_y;
+    let stride_x = det_out.out_stride as f32;
+    let stride_y = det_out.out_stride as f32;
     let mut lines_out = Vec::with_capacity(det_out.regions.len());
 
     for reg in &det_out.regions {
-        let bx0 = ((reg.bbox_xyxy[0] as f32) * scale_x).floor() as i32;
-        let by0 = ((reg.bbox_xyxy[1] as f32) * scale_y).floor() as i32;
-        let bx1 = ((reg.bbox_xyxy[2] as f32) * scale_x).ceil() as i32;
-        let by1 = ((reg.bbox_xyxy[3] as f32) * scale_y).ceil() as i32;
+        let bx0 = reg.bbox_xyxy[0];
+        let by0 = reg.bbox_xyxy[1];
+        let bx1 = reg.bbox_xyxy[2];
+        let by1 = reg.bbox_xyxy[3];
         let bw = bx1 - bx0;
         let bh = by1 - by0;
         if bw.max(bh) < 18 || bw.min(bh) < 10 || (bw * bh) < 220 {

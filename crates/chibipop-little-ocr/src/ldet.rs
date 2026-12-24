@@ -2,6 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const LDET_MAGIC: &[u8; 4] = b"LDET";
 const LDET_VERSION: u32 = 1;
@@ -9,6 +10,9 @@ const BLOCK_Q8: usize = 32;
 const BLOCK_T2: usize = 128;
 const QMAX: f32 = 127.0;
 const PARALLEL_MIN_PX: usize = 4096;
+const TILE_SIZE: usize = 768;
+const TILE_OVERLAP: usize = 128;
+const MAX_ASPECT_RATIO: f32 = 80.0;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LdetConfig {
@@ -524,6 +528,207 @@ impl Detector {
             map_w,
             map_h,
             out_stride: self.cfg.out_stride,
+        }
+    }
+
+    // 1:1 overlapping tiled detection for large images.
+    pub fn detect_tiled(
+        &self,
+        rgb: &[u8],
+        w: usize,
+        h: usize,
+        threads: usize,
+    ) -> DetectOutput {
+        if w <= TILE_SIZE && h <= TILE_SIZE {
+            return self.predict_and_extract(rgb, w, h, threads);
+        }
+
+        enum TileTask {
+            Global { gw: usize, gh: usize },
+            Crop { x0: usize, y0: usize, tw: usize, th: usize },
+        }
+
+        let xs = sliding_window_starts(w, TILE_SIZE, TILE_OVERLAP);
+        let ys = sliding_window_starts(h, TILE_SIZE, TILE_OVERLAP);
+        let mut tasks = Vec::with_capacity(xs.len() * ys.len() + 1);
+
+        for &y0 in &ys {
+            let th = TILE_SIZE.min(h - y0);
+            if th == 0 {
+                continue;
+            }
+            for &x0 in &xs {
+                let tw = TILE_SIZE.min(w - x0);
+                if tw == 0 {
+                    continue;
+                }
+                if tile_has_contrast(rgb, w, x0, y0, tw, th) {
+                    tasks.push(TileTask::Crop { x0, y0, tw, th });
+                }
+            }
+        }
+
+        let out_stride = self.cfg.out_stride;
+        let map_w = w.div_ceil(out_stride);
+        let map_h = h.div_ceil(out_stride);
+        if tasks.is_empty() {
+            return DetectOutput {
+                regions: Vec::new(),
+                text_prob: vec![0.0; map_w * map_h],
+                map_w,
+                map_h,
+                out_stride,
+            };
+        }
+
+        // Coarse global pass catches giant headlines.
+        let g_scale = TILE_SIZE as f32 / w.max(h) as f32;
+        let gw = ((w as f32 * g_scale).round() as usize).max(16);
+        let gh = ((h as f32 * g_scale).round() as usize).max(16);
+        tasks.push(TileTask::Global { gw, gh });
+
+        struct TileResult {
+            regions: Vec<DetectedLineRegion>,
+            text_prob: Vec<f32>,
+            mw: usize,
+            mh: usize,
+            is_global: bool,
+            x0: usize,
+            y0: usize,
+        }
+
+        let run_task = |task: &TileTask, inner_threads: usize| -> TileResult {
+            match *task {
+                TileTask::Global { gw, gh } => {
+                    let gbuf = resize_bilinear_rgb(rgb, w, h, gw, gh);
+                    let out = self.predict_and_extract(&gbuf, gw, gh, inner_threads);
+                    let sx = w as f32 / gw as f32;
+                    let sy = h as f32 / gh as f32;
+                    let regions = out
+                        .regions
+                        .into_iter()
+                        .map(|r| map_region_to_global(r, 0, 0, sx, sy, w as i32, h as i32))
+                        .collect();
+                    TileResult {
+                        regions,
+                        text_prob: out.text_prob,
+                        mw: out.map_w,
+                        mh: out.map_h,
+                        is_global: true,
+                        x0: 0,
+                        y0: 0,
+                    }
+                }
+                TileTask::Crop { x0, y0, tw, th } => {
+                    let crop = crop_rgb(rgb, w, x0, y0, tw, th);
+                    let out = self.predict_and_extract(&crop, tw, th, inner_threads);
+                    let regions = out
+                        .regions
+                        .into_iter()
+                        .map(|r| {
+                            map_region_to_global(
+                                r,
+                                x0 as i32,
+                                y0 as i32,
+                                1.0,
+                                1.0,
+                                w as i32,
+                                h as i32,
+                            )
+                        })
+                        .collect();
+                    TileResult {
+                        regions,
+                        text_prob: out.text_prob,
+                        mw: out.map_w,
+                        mh: out.map_h,
+                        is_global: false,
+                        x0,
+                        y0,
+                    }
+                }
+            }
+        };
+
+        let results: Vec<TileResult> = if tasks.len() == 1 || threads <= 1 {
+            tasks
+                .iter()
+                .map(|t| run_task(t, if tasks.len() == 1 { threads } else { 1 }))
+                .collect()
+        } else {
+            let n_workers = threads.min(tasks.len());
+            let next_idx = AtomicUsize::new(0);
+            let mut slot_out: Vec<Option<TileResult>> =
+                (0..tasks.len()).map(|_| None).collect();
+            let slot_mutex = std::sync::Mutex::new(&mut slot_out);
+            std::thread::scope(|s| {
+                for _ in 0..n_workers {
+                    s.spawn(|| loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= tasks.len() {
+                            break;
+                        }
+                        let res = run_task(&tasks[idx], 1);
+                        if let Ok(mut guard) = slot_mutex.lock() {
+                            guard[idx] = Some(res);
+                        }
+                    });
+                }
+            });
+            slot_out.into_iter().flatten().collect()
+        };
+
+        let mut all_regions = Vec::new();
+        let mut text_prob = vec![0.0f32; map_w * map_h];
+
+        for tr in results {
+            all_regions.extend(tr.regions);
+            if tr.is_global {
+                if tr.mw > 0 && tr.mh > 0 {
+                    let sx = tr.mw as f32 / map_w as f32;
+                    let sy = tr.mh as f32 / map_h as f32;
+                    for dy in 0..map_h {
+                        let gy = ((dy as f32 + 0.5) * sy).floor() as usize;
+                        let gy = gy.min(tr.mh - 1);
+                        let src_row = &tr.text_prob[gy * tr.mw..(gy + 1) * tr.mw];
+                        let dst_row = &mut text_prob[dy * map_w..(dy + 1) * map_w];
+                        for (dx, dst_v) in dst_row.iter_mut().enumerate() {
+                            let gx = (((dx as f32 + 0.5) * sx).floor() as usize).min(tr.mw - 1);
+                            let v = src_row[gx];
+                            if v > *dst_v {
+                                *dst_v = v;
+                            }
+                        }
+                    }
+                }
+            } else {
+                let ox = tr.x0 / out_stride;
+                let oy = tr.y0 / out_stride;
+                for ty in 0..tr.mh {
+                    let dy = oy + ty;
+                    if dy >= map_h {
+                        break;
+                    }
+                    let src_row = &tr.text_prob[ty * tr.mw..(ty + 1) * tr.mw];
+                    let dst_row = &mut text_prob[dy * map_w..(dy + 1) * map_w];
+                    let copy_w = tr.mw.min(map_w.saturating_sub(ox));
+                    for tx in 0..copy_w {
+                        let v = src_row[tx];
+                        if v > dst_row[ox + tx] {
+                            dst_row[ox + tx] = v;
+                        }
+                    }
+                }
+            }
+        }
+
+        let regions = merge_tiled_regions(all_regions, 0.8, 0.5);
+        DetectOutput {
+            regions,
+            text_prob,
+            map_w,
+            map_h,
+            out_stride,
         }
     }
 }
@@ -1637,6 +1842,13 @@ pub fn extract_lines(
         let y0 = min_y[gi] as i32 * stride;
         let x1 = (max_x[gi] as i32 + 1) * stride;
         let y1 = (max_y[gi] as i32 + 1) * stride;
+        let bw = x1 - x0;
+        let bh = y1 - y0;
+        let min_side = bw.min(bh);
+        let max_side = bw.max(bh);
+        if min_side < 2 || (max_side as f32 / min_side.max(1) as f32) > MAX_ASPECT_RATIO {
+            continue;
+        }
         let center_xy = (0.5 * (x0 + x1) as f32, 0.5 * (y0 + y1) as f32);
         let score = (w_sum[gi] / k_cnt[gi].max(1) as f64) as f32;
         let area_px = exp_cnt[gi] * out_stride * out_stride;
@@ -1653,13 +1865,340 @@ pub fn extract_lines(
         });
     }
 
+    sort_regions(&mut regions);
+    regions
+}
+
+fn sort_regions(regions: &mut Vec<DetectedLineRegion>) {
     let n_vertical = regions.iter().filter(|r| r.is_vertical).count();
     if n_vertical * 2 > regions.len() {
-        sort_vertical_regions(&mut regions);
+        sort_vertical_regions(regions);
     } else {
-        sort_horizontal_regions(&mut regions);
+        sort_horizontal_regions(regions);
     }
-    regions
+}
+
+fn sliding_window_starts(dim: usize, tile: usize, overlap: usize) -> Vec<usize> {
+    if dim <= tile {
+        return vec![0];
+    }
+    let stride = tile.saturating_sub(overlap).max(1);
+    let mut starts = Vec::new();
+    let mut pos = 0usize;
+    while pos + tile < dim {
+        starts.push(pos);
+        pos += stride;
+    }
+    let last = dim - tile;
+    if starts.last().copied() != Some(last) {
+        starts.push(last);
+    }
+    starts
+}
+
+// Fast strided luma check to skip blank tiles.
+fn tile_has_contrast(
+    rgb: &[u8],
+    src_w: usize,
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+) -> bool {
+    const STEP: usize = 8;
+    const MIN_LUMA_RANGE: u8 = 12;
+    let mut min_luma = u8::MAX;
+    let mut max_luma = u8::MIN;
+    let mut y = 0usize;
+    while y < th {
+        let row_base = (y0 + y) * src_w + x0;
+        let mut x = 0usize;
+        while x < tw {
+            let idx = (row_base + x) * 3;
+            let luma = ((77u32 * rgb[idx] as u32
+                + 150u32 * rgb[idx + 1] as u32
+                + 29u32 * rgb[idx + 2] as u32)
+                >> 8) as u8;
+            if luma < min_luma {
+                min_luma = luma;
+            }
+            if luma > max_luma {
+                max_luma = luma;
+            }
+            if max_luma.saturating_sub(min_luma) >= MIN_LUMA_RANGE {
+                return true;
+            }
+            x += STEP;
+        }
+        y += STEP;
+    }
+    false
+}
+
+fn crop_rgb(rgb: &[u8], src_w: usize, x0: usize, y0: usize, cw: usize, ch: usize) -> Vec<u8> {
+    let mut out = vec![0u8; cw * ch * 3];
+    let row_bytes = cw * 3;
+    for y in 0..ch {
+        let src_off = ((y0 + y) * src_w + x0) * 3;
+        let dst_off = y * row_bytes;
+        out[dst_off..dst_off + row_bytes].copy_from_slice(&rgb[src_off..src_off + row_bytes]);
+    }
+    out
+}
+
+fn resize_bilinear_rgb(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<u8> {
+    let mut out = vec![0u8; dst_w * dst_h * 3];
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    for dy in 0..dst_h {
+        let sy = ((dy as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (src_h - 1) as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let fy = sy - y0 as f32;
+        for dx in 0..dst_w {
+            let sx = ((dx as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (src_w - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let fx = sx - x0 as f32;
+            let dst_base = (dy * dst_w + dx) * 3;
+            for ch in 0..3 {
+                let p00 = src[(y0 * src_w + x0) * 3 + ch] as f32;
+                let p01 = src[(y0 * src_w + x1) * 3 + ch] as f32;
+                let p10 = src[(y1 * src_w + x0) * 3 + ch] as f32;
+                let p11 = src[(y1 * src_w + x1) * 3 + ch] as f32;
+                let top = p00 + fx * (p01 - p00);
+                let bot = p10 + fx * (p11 - p10);
+                out[dst_base + ch] = (top + fy * (bot - top)).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn map_region_to_global(
+    mut reg: DetectedLineRegion,
+    offset_x: i32,
+    offset_y: i32,
+    scale_x: f32,
+    scale_y: f32,
+    img_w: i32,
+    img_h: i32,
+) -> DetectedLineRegion {
+    let x0 = ((reg.bbox_xyxy[0] as f32 * scale_x).round() as i32 + offset_x).clamp(0, img_w);
+    let y0 = ((reg.bbox_xyxy[1] as f32 * scale_y).round() as i32 + offset_y).clamp(0, img_h);
+    let x1 = ((reg.bbox_xyxy[2] as f32 * scale_x).round() as i32 + offset_x).clamp(0, img_w);
+    let y1 = ((reg.bbox_xyxy[3] as f32 * scale_y).round() as i32 + offset_y).clamp(0, img_h);
+    reg.bbox_xyxy = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+    reg.center_xy = (
+        0.5 * (reg.bbox_xyxy[0] + reg.bbox_xyxy[2]) as f32,
+        0.5 * (reg.bbox_xyxy[1] + reg.bbox_xyxy[3]) as f32,
+    );
+    reg.area_px = ((reg.area_px as f32) * scale_x * scale_y).round().max(1.0) as usize;
+    reg
+}
+
+#[inline]
+fn box_area(b: [i32; 4]) -> f32 {
+    ((b[2] - b[0]).max(0) as f32) * ((b[3] - b[1]).max(0) as f32)
+}
+
+#[inline]
+fn box_inter_area(a: [i32; 4], b: [i32; 4]) -> f32 {
+    let ix0 = a[0].max(b[0]);
+    let iy0 = a[1].max(b[1]);
+    let ix1 = a[2].min(b[2]);
+    let iy1 = a[3].min(b[3]);
+    ((ix1 - ix0).max(0) as f32) * ((iy1 - iy0).max(0) as f32)
+}
+
+fn box_iou(a: [i32; 4], b: [i32; 4]) -> f32 {
+    let inter = box_inter_area(a, b);
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let union = box_area(a) + box_area(b) - inter;
+    if union <= 0.0 { 0.0 } else { inter / union }
+}
+
+// Merge line boxes split across tile seams.
+pub fn stitch_split_lines(mut boxes: Vec<DetectedLineRegion>) -> Vec<DetectedLineRegion> {
+    if boxes.len() <= 1 {
+        return boxes;
+    }
+
+    fn should_stitch(a: &DetectedLineRegion, b: &DetectedLineRegion) -> bool {
+        if a.is_vertical != b.is_vertical {
+            return false;
+        }
+        let ba = a.bbox_xyxy;
+        let bb = b.bbox_xyxy;
+        if !a.is_vertical {
+            let h1 = (ba[3] - ba[1]).max(1) as f32;
+            let h2 = (bb[3] - bb[1]).max(1) as f32;
+            let min_h = h1.min(h2);
+            let max_h = h1.max(h2);
+            let inter_y = (ba[3].min(bb[3]) - ba[1].max(bb[1])).max(0) as f32;
+            if inter_y / min_h < 0.6 || max_h / min_h > 1.6 {
+                return false;
+            }
+            let gap_x = (ba[0].max(bb[0]) - ba[2].min(bb[2])) as f32;
+            gap_x <= 0.5 * min_h
+        } else {
+            let w1 = (ba[2] - ba[0]).max(1) as f32;
+            let w2 = (bb[2] - bb[0]).max(1) as f32;
+            let min_w = w1.min(w2);
+            let max_w = w1.max(w2);
+            let inter_x = (ba[2].min(bb[2]) - ba[0].max(bb[0])).max(0) as f32;
+            if inter_x / min_w < 0.6 || max_w / min_w > 1.6 {
+                return false;
+            }
+            let gap_y = (ba[1].max(bb[1]) - ba[3].min(bb[3])) as f32;
+            gap_y <= 0.5 * min_w
+        }
+    }
+
+    fn combine(a: &DetectedLineRegion, b: &DetectedLineRegion) -> DetectedLineRegion {
+        let ba = a.bbox_xyxy;
+        let bb = b.bbox_xyxy;
+        let x0 = ba[0].min(bb[0]);
+        let y0 = ba[1].min(bb[1]);
+        let x1 = ba[2].max(bb[2]);
+        let y1 = ba[3].max(bb[3]);
+        let primary = if a.area_px >= b.area_px { a } else { b };
+        let bbox_area = ((x1 - x0).max(0) as usize) * ((y1 - y0).max(0) as usize);
+        DetectedLineRegion {
+            bbox_xyxy: [x0, y0, x1, y1],
+            center_xy: (0.5 * (x0 + x1) as f32, 0.5 * (y0 + y1) as f32),
+            angle_rad: primary.angle_rad,
+            angle_deg: primary.angle_deg,
+            is_vertical: primary.is_vertical,
+            deskew_deg: primary.deskew_deg,
+            score: a.score.max(b.score),
+            area_px: (a.area_px + b.area_px).min(bbox_area.max(1)),
+        }
+    }
+
+    loop {
+        let mut merged_any = false;
+        let mut i = 0;
+        while i < boxes.len() {
+            let mut j = i + 1;
+            while j < boxes.len() {
+                if should_stitch(&boxes[i], &boxes[j]) {
+                    let combined = combine(&boxes[i], &boxes[j]);
+                    boxes[i] = combined;
+                    boxes.swap_remove(j);
+                    merged_any = true;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        if !merged_any {
+            break;
+        }
+    }
+
+    sort_regions(&mut boxes);
+    boxes
+}
+
+fn dedup_contained_boxes(
+    boxes: Vec<DetectedLineRegion>,
+    contain_thresh: f32,
+) -> Vec<DetectedLineRegion> {
+    let n = boxes.len();
+    if n <= 1 {
+        return boxes;
+    }
+    let areas: Vec<f32> = boxes.iter().map(|b| box_area(b.bbox_xyxy)).collect();
+    let mut keep = vec![true; n];
+
+    for i in 0..n {
+        if !keep[i] {
+            continue;
+        }
+        for j in (i + 1)..n {
+            if !keep[j] {
+                continue;
+            }
+            let inter = box_inter_area(boxes[i].bbox_xyxy, boxes[j].bbox_xyxy);
+            if inter <= 0.0 {
+                continue;
+            }
+            let (inner, outer) = if areas[i] <= areas[j] { (i, j) } else { (j, i) };
+            let inner_area = areas[inner];
+            if inner_area <= 0.0 {
+                keep[inner] = false;
+                continue;
+            }
+            if inter / inner_area >= contain_thresh {
+                let iou = box_iou(boxes[inner].bbox_xyxy, boxes[outer].bbox_xyxy);
+                let inner_higher = boxes[inner].score > boxes[outer].score + 0.05;
+                if inner_higher && iou < 0.7 {
+                    // Keep distinct higher-scoring inner box.
+                } else if boxes[inner].score > boxes[outer].score && iou >= 0.7 {
+                    keep[outer] = false;
+                } else {
+                    keep[inner] = false;
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<DetectedLineRegion> = boxes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, b)| keep[i].then_some(b))
+        .collect();
+    sort_regions(&mut out);
+    out
+}
+
+fn nms_boxes(boxes: Vec<DetectedLineRegion>, iou_thresh: f32) -> Vec<DetectedLineRegion> {
+    if boxes.len() <= 1 {
+        return boxes;
+    }
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|&a, &b| boxes[b].score.total_cmp(&boxes[a].score));
+
+    let mut keep = vec![true; boxes.len()];
+    for idx_i in 0..order.len() {
+        let i = order[idx_i];
+        if !keep[i] {
+            continue;
+        }
+        for &j in &order[(idx_i + 1)..] {
+            if keep[j] && box_iou(boxes[i].bbox_xyxy, boxes[j].bbox_xyxy) >= iou_thresh {
+                keep[j] = false;
+            }
+        }
+    }
+
+    let mut out: Vec<DetectedLineRegion> = boxes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, b)| keep[i].then_some(b))
+        .collect();
+    sort_regions(&mut out);
+    out
+}
+
+fn merge_tiled_regions(
+    regions: Vec<DetectedLineRegion>,
+    contain_thresh: f32,
+    nms_iou_thresh: f32,
+) -> Vec<DetectedLineRegion> {
+    let stitched = stitch_split_lines(regions);
+    let deduped = dedup_contained_boxes(stitched, contain_thresh);
+    nms_boxes(deduped, nms_iou_thresh)
 }
 
 fn sort_horizontal_regions(regions: &mut Vec<DetectedLineRegion>) {
@@ -1899,6 +2438,75 @@ mod tests {
         assert!(regions[0].center_xy.1 < regions[1].center_xy.1);
         assert!(regions[0].center_xy.0 > regions[2].center_xy.0);
         assert!(regions[1].center_xy.0 > regions[2].center_xy.0);
+    }
+
+    fn make_test_region(bbox: [i32; 4], is_vertical: bool, score: f32) -> DetectedLineRegion {
+        let area = ((bbox[2] - bbox[0]).max(0) as usize) * ((bbox[3] - bbox[1]).max(0) as usize);
+        DetectedLineRegion {
+            bbox_xyxy: bbox,
+            center_xy: (
+                0.5 * (bbox[0] + bbox[2]) as f32,
+                0.5 * (bbox[1] + bbox[3]) as f32,
+            ),
+            angle_rad: 0.0,
+            angle_deg: 0.0,
+            is_vertical,
+            deskew_deg: 0.0,
+            score,
+            area_px: area,
+        }
+    }
+
+    #[test]
+    fn stitch_split_lines_merges_horizontal_and_vertical_seams() {
+        let h_boxes = vec![
+            make_test_region([100, 40, 760, 72], false, 0.9),
+            make_test_region([750, 41, 1400, 73], false, 0.85),
+            make_test_region([100, 120, 400, 152], false, 0.95),
+        ];
+        let merged_h = stitch_split_lines(h_boxes);
+        assert_eq!(merged_h.len(), 2);
+        assert_eq!(merged_h[0].bbox_xyxy, [100, 40, 1400, 73]);
+        assert_eq!(merged_h[1].bbox_xyxy, [100, 120, 400, 152]);
+
+        let v_boxes = vec![
+            make_test_region([50, 100, 82, 760], true, 0.9),
+            make_test_region([51, 755, 83, 1400], true, 0.88),
+        ];
+        let merged_v = stitch_split_lines(v_boxes);
+        assert_eq!(merged_v.len(), 1);
+        assert_eq!(merged_v[0].bbox_xyxy, [50, 100, 83, 1400]);
+    }
+
+    #[test]
+    fn merge_tiled_regions_unions_overlapping_wide_line() {
+        let boxes = vec![
+            make_test_region([30, 40, 768, 72], false, 0.92),
+            make_test_region([132, 41, 870, 73], false, 0.88),
+        ];
+        let merged = merge_tiled_regions(boxes, 0.8, 0.5);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].bbox_xyxy, [30, 40, 870, 73]);
+    }
+
+    #[test]
+    fn tile_has_contrast_skips_blank_and_detects_text() {
+        let (w, h) = (128usize, 128usize);
+        let mut rgb = vec![240u8; w * h * 3];
+        assert!(!tile_has_contrast(&rgb, w, 0, 0, w, h));
+        // Add low-variance noise (< 12 luma range).
+        for i in (0..rgb.len()).step_by(3) {
+            rgb[i] = 245;
+            rgb[i + 1] = 245;
+            rgb[i + 2] = 245;
+        }
+        assert!(!tile_has_contrast(&rgb, w, 0, 0, w, h));
+        // Paint a dark glyph stroke at a sampled pixel.
+        let idx = (16 * w + 16) * 3;
+        rgb[idx] = 20;
+        rgb[idx + 1] = 20;
+        rgb[idx + 2] = 20;
+        assert!(tile_has_contrast(&rgb, w, 0, 0, w, h));
     }
 
     #[cfg(target_arch = "x86_64")]
