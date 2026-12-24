@@ -32,7 +32,7 @@ The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure
 
 [`plugins/little-ocr/`](../plugins/little-ocr/) runs `little-ocr.exe` from `crates/chibipop-little-ocr/`. The pipeline runs `det_q8.ldet` line detection, `segment_line_crop` glyph segmentation, and `little-ocr` v2 classification. See [BENCHMARKS.md](BENCHMARKS.md) for accuracy, latency, and model footprint.
 
-1. Place `little-ocr.exe` beside `plugins/little-ocr/plugin.toml`. Release archives include this binary when built.
+1. Place `little-ocr.exe` beside `plugins/little-ocr/plugin.toml`. Release archives include this binary when built. They also include the models from one pinned little-ocr release. The pin is `LITTLE_OCR_TAG` in `.github/workflows/release.yml` (see [RELEASING.md](RELEASING.md#the-little-ocr-pin)).
 2. Place a `.locr` model file and one or more `.q8pack` files in `plugins/little-ocr/models/`, or set `model_dir` in `plugins/little-ocr/config.toml`.
 3. Enable `little-ocr` on the **Extensions** tab and select it under **Text reader**.
 4. Test it with `.\chibipop.exe plugin test little-ocr --image sample.png`.

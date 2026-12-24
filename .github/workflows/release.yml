@@ -15,6 +15,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The little-ocr release that the zip ships. Bump both lines after a
+  # new little-ocr bundle is benchmarked in chibipop.
+  LITTLE_OCR_TAG: v1.3
+  # SHA-256 of det_q8.ldet in that bundle.
+  LITTLE_OCR_DET_SHA256: d9f748af5827ccfb35115694d72d94875f6375e18ce540934526f799e320c77f
 
 jobs:
   # One grep, before either build runner spins up. A tag that disagrees
@@ -132,11 +137,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p little-ocr-models
-          gh release download --repo stellarie/little-ocr \
+          gh release download "$LITTLE_OCR_TAG" --repo stellarie/little-ocr \
             --dir little-ocr-models \
             --pattern "little-ocr-models*.zip" \
             --pattern "SHA256SUMS.txt"
           (cd little-ocr-models && sha256sum -c SHA256SUMS.txt)
+          unzip -p little-ocr-models/little-ocr-models*.zip det_q8.ldet > det_q8.check
+          echo "$LITTLE_OCR_DET_SHA256  det_q8.check" | sha256sum -c -
+          rm det_q8.check
 
       # Everything the binary needs at runtime. The database is ~232 MiB and
       # is not ours to redistribute, so the user builds it from their own
