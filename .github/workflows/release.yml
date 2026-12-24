@@ -145,14 +145,14 @@ jobs:
           # the zip, so the zip line and the file lines are checked apart.
           sums=$(tr -d '\r' < little-ocr-models/SHA256SUMS.txt)
           (cd little-ocr-models && echo "$sums" | grep '\.zip$' | sha256sum -c -)
-          mkdir little-ocr-check
-          unzip -q little-ocr-models/little-ocr-models*.zip -d little-ocr-check
+          mkdir little-ocr-extracted
+          zip=$(ls little-ocr-models/little-ocr-models*.zip)
+          pwsh -NoProfile -Command "Expand-Archive -Path '$zip' -DestinationPath little-ocr-extracted"
           files=$(echo "$sums" | { grep -E '^[0-9a-fA-F]{64} ' || true; } | { grep -v '\.zip$' || true; })
           if [ -n "$files" ]; then
-            (cd little-ocr-check && echo "$files" | sha256sum -c -)
+            (cd little-ocr-extracted && echo "$files" | sha256sum -c -)
           fi
-          echo "$LITTLE_OCR_DET_SHA256  little-ocr-check/det_q8.ldet" | sha256sum -c -
-          rm -rf little-ocr-check
+          echo "$LITTLE_OCR_DET_SHA256  little-ocr-extracted/det_q8.ldet" | sha256sum -c -
 
       # Everything the binary needs at runtime. The database is ~232 MiB and
       # is not ours to redistribute, so the user builds it from their own
@@ -178,7 +178,7 @@ jobs:
           cp plugins/little-ocr/plugin.toml  "dist/$name/plugins/little-ocr/plugin.toml"
           cp plugins/little-ocr/config.toml  "dist/$name/plugins/little-ocr/config.toml"
           cp plugins/little-ocr/README.md    "dist/$name/plugins/little-ocr/README.md"
-          unzip -o little-ocr-models/little-ocr-models*.zip -d "dist/$name/plugins/little-ocr/models/"
+          cp little-ocr-extracted/* "dist/$name/plugins/little-ocr/models/"
           find "dist/$name" -type f | sort
 
       - name: Zip
