@@ -12,11 +12,14 @@ use base64::Engine;
 use std::cell::RefCell;
 use std::time::Duration;
 
-fn sanitize_candidates(text: &str, raw: Vec<String>) -> Vec<String> {
-    let expected_chars = text.chars().count();
-    if raw.is_empty() || expected_chars == 0 {
-        return Vec::new();
+/// Keep an empty list. Return `None` for a list with
+/// no valid alternative.
+fn sanitize_candidates(text: &str, raw: Option<Vec<String>>) -> Option<Vec<String>> {
+    let raw = raw?;
+    if raw.is_empty() {
+        return Some(raw);
     }
+    let expected_chars = text.chars().count();
     let mut out = Vec::with_capacity(2);
     for alt in raw {
         if out.len() == 2 {
@@ -32,7 +35,7 @@ fn sanitize_candidates(text: &str, raw: Vec<String>) -> Vec<String> {
         }
         out.push(alt);
     }
-    out
+    (!out.is_empty()).then_some(out)
 }
 
 /// Map wire rectangles to OCR words. Do not add an offset.
@@ -209,8 +212,10 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].words.len(), 2);
         assert_eq!(lines[0].words[1].rect.x, 28);
-        assert!(lines[0].words[0].candidates.is_empty());
-        assert_eq!(lines[0].words[1].candidates, vec!["合", "食"]);
+        assert_eq!(lines[0].words[0].candidates, None);
+        assert_eq!(lines[0].words[1].candidates, Some(vec!["合".into(), "食".into()]));
+        assert_eq!(sanitize_candidates("ゆ", Some(Vec::new())), Some(Vec::new()));
+        assert_eq!(sanitize_candidates("ゆ", Some(vec!["ゆう".into()])), None);
 
         let r = RecogniseResult {
             lines: vec![Line {
@@ -218,12 +223,12 @@ mod tests {
                 words: Some(vec![Word {
                     text: "宿".into(),
                     rect: Rect { x: 0, y: 0, w: 28, h: 30 },
-                    candidates: vec!["縮".into()],
+                    candidates: Some(vec!["縮".into()]),
                 }]),
             }],
         };
         let lines = to_ocr_lines(r);
-        assert_eq!(lines[0].words[0].candidates, vec!["縮"]);
+        assert_eq!(lines[0].words[0].candidates, Some(vec!["縮".into()]));
     }
 
     #[test]

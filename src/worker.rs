@@ -1394,6 +1394,7 @@ mod tests {
                 geom: Vec::new(),
                 candidates: vec![crate::text::OcrCandidates {
                     start: 0,
+                    char_count: 1,
                     alternatives: vec!["食".to_string()],
                 }],
             },
