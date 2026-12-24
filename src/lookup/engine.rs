@@ -58,19 +58,33 @@ fn small_kana_for(c: char) -> Option<char> {
         'ヤ' => Some('ャ'),
         'ユ' => Some('ュ'),
         'ヨ' => Some('ョ'),
+        'あ' => Some('ぁ'),
+        'い' => Some('ぃ'),
+        'う' => Some('ぅ'),
+        'え' => Some('ぇ'),
+        'お' => Some('ぉ'),
+        'ア' => Some('ァ'),
+        'イ' => Some('ィ'),
+        'ウ' => Some('ゥ'),
+        'エ' => Some('ェ'),
+        'オ' => Some('ォ'),
         _ => None,
     }
 }
 
-/// Return true when no OCR list covers `pos`, or
-/// when the list offers `small` there.
+/// Return true for small kana that need no OCR list.
+/// A small vowel needs one.
+fn small_kana_by_default(small: char) -> bool {
+    !matches!(small, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ')
+}
+
+/// Return true when the OCR list at `pos` offers
+/// `small`. Without a list, use the default.
 fn ocr_allows(candidates: &[crate::text::OcrCandidates], pos: usize, small: char) -> bool {
-    candidates
-        .iter()
-        .find(|c| (c.start..c.start + c.char_count).contains(&pos))
-        .is_none_or(|c| {
-            c.alternatives.iter().any(|alt| alt.chars().nth(pos - c.start) == Some(small))
-        })
+    match candidates.iter().find(|c| (c.start..c.start + c.char_count).contains(&pos)) {
+        Some(c) => c.alternatives.iter().any(|alt| alt.chars().nth(pos - c.start) == Some(small)),
+        None => small_kana_by_default(small),
+    }
 }
 
 /// Build 1- and 2-edit small-kana variants.
@@ -231,7 +245,7 @@ impl LookupEngine {
     }
 
     pub fn run<D: Dictionary + ?Sized>(&self, dict: &D, text: &str) -> Result<Vec<Hit>> {
-        self.run_with_small_kana(dict, text, &|_, _| true)
+        self.run_with_small_kana(dict, text, &|_, small| small_kana_by_default(small))
     }
 
     pub fn run_ocr<D: Dictionary + ?Sized>(
@@ -818,6 +832,10 @@ mod tests {
         d.add_entry(1, 1, &glossary("memoir", ""));
         d.add_term("し", Some("死"), Some("し"), "", Some(500), 2, 1);
         d.add_entry(2, 1, &glossary("death", ""));
+        d.add_term("デイ", None, Some("デイ"), "", Some(500), 3, 1);
+        d.add_entry(3, 1, &glossary("day", ""));
+        d.add_term("ディープ", None, Some("ディープ"), "", Some(9000), 4, 1);
+        d.add_entry(4, 1, &glossary("deep", ""));
         let top = |alternatives: Option<&[&str]>, start: usize, text: &str| {
             let candidates = alternatives
                 .map(|a| crate::text::OcrCandidates {
@@ -829,7 +847,7 @@ mod tests {
                 .collect();
             let span = crate::text::TextSpan {
                 text: text.to_string(),
-                cursor_byte_offset: text.find('し').unwrap(),
+                cursor_byte_offset: text.find(['し', 'デ']).unwrap(),
                 anchor: crate::geom::PhysRect { x: 0, y: 0, w: 10, h: 10 },
                 geom: Vec::new(),
                 candidates,
@@ -844,6 +862,10 @@ mod tests {
         // Offsets before the cursor count too.
         assert_eq!(top(Some(&[]), 2, "あしゆき"), 1);
         assert_eq!(top(Some(&[]), 1, "あしゆき"), 3);
+        // A small vowel needs an OCR list.
+        assert_eq!(top(None, 0, "デイープ"), 2);
+        assert_eq!(top(Some(&["ィ"]), 1, "デイープ"), 4);
+        assert_eq!(top(Some(&[]), 1, "デイープ"), 2);
     }
 
     #[test]

@@ -539,6 +539,7 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - Exact plain matches rank ahead of small-kana fallback matches.
 - When the OCR gives a `candidates` list for a character, the small-kana fallback and the
   static confusion pairs use only that list. An empty list turns both off for the character.
+  Small vowels (`イ` as `ィ`) are tried only when a list offers them.
 
 ## Verification
 

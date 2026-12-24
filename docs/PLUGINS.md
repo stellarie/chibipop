@@ -234,7 +234,7 @@ The `result` holds the lines that the plugin read:
 
 - Each `rect` uses whole pixels. It is relative to the picture. The origin is the top-left corner. Do not add an offset.
 - A word can include an optional `candidates` array of alternative strings with the same character count as `text`. chibipop keeps at most two valid alternatives per word.
-- Send an empty `candidates` array when the plugin has no doubt about the word. chibipop then keeps the word as it is. Without the array, chibipop also tries small kana (`ゆ` as `ゅ`) and similar characters (`力` as `カ`).
+- Send an empty `candidates` array when the plugin has no doubt about the word. chibipop then keeps the word as it is. Without the array, chibipop also tries small kana (`ゆ` as `ゅ`) and similar characters (`力` as `カ`). chibipop tries a small vowel (`イ` as `ィ`) only when the array offers it.
 - With `provides_geometry = true`, send `words` for each line. A line with text and no words cannot produce a hover match.
 - meikiocr sends one word for each character.
 - An empty `lines` list is a valid answer for a blank picture.
