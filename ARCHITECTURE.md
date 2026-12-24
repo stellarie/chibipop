@@ -534,6 +534,8 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - `LookupEngine` tries 1 or 2 large-to-small kana substitutions per prefix span (`つやゆよ`
   and `ツヤユヨ`) as plain candidates.
 - Exact plain matches rank ahead of small-kana fallback matches.
+- When the OCR gives a `candidates` list for a character, the small-kana fallback and the
+  static confusion pairs use only that list. An empty list turns both off for the character.
 
 ## Verification
 

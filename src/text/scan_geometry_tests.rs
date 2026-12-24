@@ -187,7 +187,7 @@ fn page_lines(page: &Page, seen: PhysRect) -> Vec<OcrLine> {
     for glyph in &page.glyphs {
         let Some(parts) = glyph.split else {
             if let Some(rect) = visible(glyph.rect) {
-                lines[glyph.line].words.push(OcrWord { text: glyph.ch.to_string(), rect, candidates: Vec::new() });
+                lines[glyph.line].words.push(OcrWord { text: glyph.ch.to_string(), rect, candidates: None });
             }
             continue;
         };
@@ -201,7 +201,7 @@ fn page_lines(page: &Page, seen: PhysRect) -> Vec<OcrLine> {
                     w: part.w * quarter,
                     h: part.h * quarter,
                 };
-                visible(rect).map(|rect| OcrWord { text: part.text.to_string(), rect, candidates: Vec::new() })
+                visible(rect).map(|rect| OcrWord { text: part.text.to_string(), rect, candidates: None })
             })
             .collect();
         lines.push(OcrLine { words });
