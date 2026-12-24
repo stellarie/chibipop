@@ -1216,7 +1216,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, rect)| OcrLine {
-                    words: vec![OcrWord { text: format!("w{i}"), rect: *rect, candidates: Vec::new() }],
+                    words: vec![OcrWord { text: format!("w{i}"), rect: *rect, candidates: None }],
                 })
                 .collect())
         }
@@ -1245,7 +1245,7 @@ mod tests {
                 words: vec![OcrWord {
                     text: "本".to_string(),
                     rect: PhysRect { x: 0, y: 0, w: 40, h: 40 },
-                    candidates: Vec::new(),
+                    candidates: None,
                 }],
             }])
         }

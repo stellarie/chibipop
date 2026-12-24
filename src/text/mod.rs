@@ -25,6 +25,8 @@ use anyhow::Result;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OcrCandidates {
     pub start: usize,
+    pub char_count: usize,
+    /// Empty means that the OCR has no doubt.
     pub alternatives: Vec<String>,
 }
 

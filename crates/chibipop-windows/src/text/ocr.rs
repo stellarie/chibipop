@@ -66,7 +66,7 @@ pub fn recognise(engine: &OcrEngine, buf: &[u8], w: i32, h: i32) -> Result<Vec<O
             words.push(OcrWord {
                 text: word.Text()?.to_string(),
                 rect: word_rect_to_input(r.X, r.Y, r.Width, r.Height),
-                candidates: Vec::new(),
+                candidates: None,
             });
         }
         if !words.is_empty() {

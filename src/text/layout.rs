@@ -9,7 +9,8 @@ use crate::text::{OcrCandidates, TextSpan};
 pub struct OcrWord {
     pub text: String,
     pub rect: PhysRect,
-    pub candidates: Vec<String>,
+    /// `None` means that the OCR gave no list.
+    pub candidates: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,10 +546,11 @@ where
         }
         let (kept, next) = split_at_clipped(&words, tile, orientation);
         for word in kept {
-            if !word.candidates.is_empty() {
+            if let Some(alternatives) = word.candidates.clone() {
                 candidates.push(OcrCandidates {
                     start: out_chars,
-                    alternatives: word.candidates.clone(),
+                    char_count: word.text.chars().count(),
+                    alternatives,
                 });
             }
             out.push_str(&word.text);
@@ -850,10 +852,11 @@ pub fn head_and_tail(
     let mut candidates = Vec::new();
     let mut char_offset = 0usize;
     for w in &kept {
-        if !w.candidates.is_empty() {
+        if let Some(alternatives) = w.candidates.clone() {
             candidates.push(OcrCandidates {
                 start: char_offset,
-                alternatives: w.candidates.clone(),
+                char_count: w.text.chars().count(),
+                alternatives,
             });
         }
         text.push_str(&w.text);
@@ -948,10 +951,11 @@ fn resolve_wrapped(
         .iter()
         .map(|w| {
             let char_count = w.text.chars().count();
-            if !w.candidates.is_empty() {
+            if let Some(alternatives) = w.candidates.clone() {
                 candidates.push(OcrCandidates {
                     start: char_offset,
-                    alternatives: w.candidates.clone(),
+                    char_count,
+                    alternatives,
                 });
             }
             char_offset += char_count;
@@ -1160,7 +1164,7 @@ mod tests {
     }
 
     fn w(text: &str, x: i32, y: i32, ww: i32, h: i32) -> OcrWord {
-        OcrWord { text: text.to_string(), rect: PhysRect { x, y, w: ww, h }, candidates: Vec::new() }
+        OcrWord { text: text.to_string(), rect: PhysRect { x, y, w: ww, h }, candidates: None }
     }
     fn p(x: i32, y: i32) -> PhysPoint { PhysPoint { x, y } }
     /// A horizontal capture box that holds every fixture below.
@@ -1184,7 +1188,7 @@ mod tests {
     }
 
     fn hword(text: &str, x: i32, width: i32) -> OcrWord {
-        OcrWord { text: text.to_string(), rect: PhysRect { x, y: 100, w: width, h: 40 }, candidates: Vec::new() }
+        OcrWord { text: text.to_string(), rect: PhysRect { x, y: 100, w: width, h: 40 }, candidates: None }
     }
 
     /// This helper returns a large bound, so no clamp applies.
@@ -1201,18 +1205,18 @@ mod tests {
         let (text, candidates) = tile_forward(band, 0, Orientation::Horizontal, 3, 25, unbounded(), |tile| {
             calls += 1;
             let mut second = hword("い", tile.x + 60, 40);
-            second.candidates = vec!["り".to_string()];
+            second.candidates = Some(vec!["り".to_string()]);
             let mut clipped = hword("う", tile.x + TILE_LEN - 20, 40);
-            clipped.candidates = vec!["え".to_string()];
+            clipped.candidates = Some(vec!["え".to_string()]);
             vec![hword("あ", tile.x + 10, 40), second, clipped]
         });
         assert_eq!(3, calls, "runs up to max_tiles");
         assert_eq!("あいあいあい", text);
         assert_eq!(
             vec![
-                OcrCandidates { start: 1, alternatives: vec!["り".to_string()] },
-                OcrCandidates { start: 3, alternatives: vec!["り".to_string()] },
-                OcrCandidates { start: 5, alternatives: vec!["り".to_string()] },
+                OcrCandidates { start: 1, char_count: 1, alternatives: vec!["り".to_string()] },
+                OcrCandidates { start: 3, char_count: 1, alternatives: vec!["り".to_string()] },
+                OcrCandidates { start: 5, char_count: 1, alternatives: vec!["り".to_string()] },
             ],
             candidates,
         );
@@ -1295,14 +1299,14 @@ mod tests {
     #[test]
     fn resolve_appends_the_wrapped_next_line() {
         let mut lines = wrapped_lines();
-        lines[0].words[3].candidates = vec!["胃".to_string()];
-        lines[1].words[0].candidates = vec!["姑".to_string()];
+        lines[0].words[3].candidates = Some(vec!["胃".to_string()]);
+        lines[1].words[0].candidates = Some(vec!["姑".to_string()]);
         let got = resolve(&lines, p(190, 110), wide_box(), true).unwrap();
         assert_eq!("新しい冒険が始まる", got.span.text);
         assert_eq!(
             vec![
-                OcrCandidates { start: 3, alternatives: vec!["胃".to_string()] },
-                OcrCandidates { start: 6, alternatives: vec!["姑".to_string()] },
+                OcrCandidates { start: 3, char_count: 1, alternatives: vec!["胃".to_string()] },
+                OcrCandidates { start: 6, char_count: 1, alternatives: vec!["姑".to_string()] },
             ],
             got.span.candidates,
         );

@@ -60,7 +60,7 @@ pub struct Word {
     pub text: String,
     pub rect: Rect,
     #[serde(default)]
-    pub candidates: Vec<String>,
+    pub candidates: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
