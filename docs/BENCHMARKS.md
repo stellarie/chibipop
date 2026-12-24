@@ -4,7 +4,7 @@ This document records end-to-end OCR accuracy and latency for `chibipop-little-o
 
 ## Test Configuration
 
-- **Binary**: `crates/chibipop-little-ocr` (`v0.10.2`, `cargo build --release -p chibipop-little-ocr`)
+- **Binary**: `crates/chibipop-little-ocr` (`v0.11.0`, `cargo build --release -p chibipop-little-ocr`)
 - **Platform**: Windows x86_64 (CPU-only, AVX2 enabled, no Python, no ONNX Runtime)
 - **Models**: little-ocr release `v1.3`, the release pin (see [RELEASING.md](RELEASING.md#the-little-ocr-pin))
 - **Pipeline**: `det_nano_q8_v3` line detector (`det_q8.ldet`) -> `segment::segment_line_crop` -> `v3_vn_climb_r4` (`little_ocr_v2_nano_wide.locr`) + `pan_cjk_10k.q8pack`
