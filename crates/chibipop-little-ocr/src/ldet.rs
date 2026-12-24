@@ -13,6 +13,7 @@ const PARALLEL_MIN_PX: usize = 4096;
 const TILE_SIZE: usize = 768;
 const TILE_OVERLAP: usize = 128;
 const MAX_ASPECT_RATIO: f32 = 80.0;
+const BAND_BYTES: usize = 2 << 20;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LdetConfig {
@@ -444,10 +445,13 @@ impl Detector {
 
     // Forward pass: RGB u8 [H,W,3] -> [4, H_out, W_out].
     pub fn forward(&self, rgb: &[u8], w: usize, h: usize, threads: usize) -> (Vec<f32>, usize, usize) {
+        if w == 0 || h == 0 || rgb.len() != w.saturating_mul(h).saturating_mul(3) {
+            return (Vec::new(), 0, 0);
+        }
         let th = threads.max(1);
         let s0_h = h.div_ceil(2);
         let s0_w = w.div_ceil(2);
-        let mut s0 = stem_conv_norm_silu(
+        let s0 = stem_conv_norm_silu(
             rgb,
             (w, h),
             &self.stem_w,
@@ -480,24 +484,33 @@ impl Detector {
         drop(lat1);
 
         let (feat, out_h, out_w) = if let Some(skip_w) = &self.stem_skip {
-            let mut skip = conv1x1(&s0, s0_h, s0_w, skip_w, None, None, th);
-            s0.clear();
+            let mut skip = if skip_w.c_in == skip_w.c_out {
+                let mut s0 = s0;
+                conv1x1_inplace(&mut s0, skip_w, th);
+                s0
+            } else {
+                conv1x1(&s0, s0_h, s0_w, skip_w, None, None, th)
+            };
             bilinear_upsample_add(&p1, (s1_h, s1_w), fpn_c, &mut skip, (s0_h, s0_w), th);
             (skip, s0_h, s0_w)
         } else {
-            s0.clear();
+            drop(s0);
             (p1, s1_h, s1_w)
         };
 
-        let head = dw_conv2d_3x3(
-            &feat,
-            (out_h, out_w),
-            &self.head_dw,
-            (1, 1),
-            Some((&self.head_norm, self.cfg.eps, true)),
-            th,
-        );
-        let out_hwc = conv1x1(&head, out_h, out_w, &self.head_pw, Some(&self.head_bias), None, th);
+        let head_dw = DwStep {
+            w: &self.head_dw,
+            stride: 1,
+            dilation: 1,
+            norm: Some((&self.head_norm, self.cfg.eps, true)),
+        };
+        let head_pw = PwStep {
+            conv: &self.head_pw,
+            bias: Some(&self.head_bias),
+            norm: None,
+        };
+        let out_hwc = dw_block_fused(&feat, (out_h, out_w), None, head_dw, head_pw, th);
+        drop(feat);
 
         let n_px = out_h * out_w;
         let mut out_chw = vec![0.0f32; 4 * n_px];
@@ -518,10 +531,22 @@ impl Detector {
         h: usize,
         threads: usize,
     ) -> DetectOutput {
+        if w == 0 || h == 0 || rgb.len() != w.saturating_mul(h).saturating_mul(3) {
+            return DetectOutput {
+                regions: Vec::new(),
+                text_prob: Vec::new(),
+                map_w: 0,
+                map_h: 0,
+                out_stride: self.cfg.out_stride,
+            };
+        }
         let (pred, map_w, map_h) = self.forward(rgb, w, h, threads);
         let n_px = map_w * map_h;
         let text_prob: Vec<f32> = pred[..n_px].iter().map(|&v| sigmoid(v)).collect();
-        let regions = extract_lines(&pred, map_w, map_h, self.cfg.out_stride, 0.5, 0.5, 4);
+        let mut regions = extract_lines(&pred, map_w, map_h, self.cfg.out_stride, 0.5, 0.5, 4);
+        for r in &mut regions {
+            tighten_box_vertical(r, rgb, w, h);
+        }
         DetectOutput {
             regions,
             text_prob,
@@ -539,6 +564,15 @@ impl Detector {
         h: usize,
         threads: usize,
     ) -> DetectOutput {
+        if w == 0 || h == 0 || rgb.len() != w.saturating_mul(h).saturating_mul(3) {
+            return DetectOutput {
+                regions: Vec::new(),
+                text_prob: Vec::new(),
+                map_w: 0,
+                map_h: 0,
+                out_stride: self.cfg.out_stride,
+            };
+        }
         if w <= TILE_SIZE && h <= TILE_SIZE {
             return self.predict_and_extract(rgb, w, h, threads);
         }
@@ -722,7 +756,10 @@ impl Detector {
             }
         }
 
-        let regions = merge_tiled_regions(all_regions, 0.8, 0.5);
+        let mut regions = merge_tiled_regions(all_regions, 0.8, 0.5);
+        for r in &mut regions {
+            tighten_box_vertical(r, rgb, w, h);
+        }
         DetectOutput {
             regions,
             text_prob,
@@ -740,7 +777,13 @@ fn silu(x: f32) -> f32 {
 
 #[inline(always)]
 fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x.clamp(-60.0, 60.0)).exp())
+    let t = (-x).clamp(-60.0, 60.0);
+    let z = t * std::f32::consts::LOG2_E;
+    let k = z.floor();
+    let f = z - k;
+    let p = 1.0 + f * (std::f32::consts::LN_2 + f * (0.2402265 + f * (0.05550411 + f * 0.009618129)));
+    let exp_t = p * f32::from_bits(((k as i32 + 127) as u32) << 23);
+    1.0 / (1.0 + exp_t)
 }
 
 #[inline(always)]
@@ -1092,7 +1135,7 @@ unsafe fn dw_conv2d_rows_avx2(
     wk_slices: &[&[f32]; 9],
     c: usize,
     (stride, dilation): (usize, usize),
-    (out_w, y_start): (usize, usize),
+    (out_w, y_start, row0): (usize, usize, usize),
     out_slice: &mut [f32],
 ) {
     let pad = dilation as isize;
@@ -1106,9 +1149,9 @@ unsafe fn dw_conv2d_rows_avx2(
             let ix_base = (ox * stride) as isize - pad;
             let dst = &mut out_slice[(dy * out_w + ox) * c..(dy * out_w + ox + 1) * c];
             if y_inside && ix_base >= 0 && ix_base + 2 * dil < w as isize {
-                let r0 = iy_base as usize * w;
-                let r1 = (iy_base + dil) as usize * w;
-                let r2 = (iy_base + 2 * dil) as usize * w;
+                let r0 = (iy_base as usize - row0) * w;
+                let r1 = ((iy_base + dil) as usize - row0) * w;
+                let r2 = ((iy_base + 2 * dil) as usize - row0) * w;
                 let x0 = ix_base as usize;
                 let x1 = (ix_base + dil) as usize;
                 let x2 = (ix_base + 2 * dil) as usize;
@@ -1133,7 +1176,7 @@ unsafe fn dw_conv2d_rows_avx2(
                     if iy < 0 || iy >= h as isize {
                         continue;
                     }
-                    let row_off = iy as usize * w;
+                    let row_off = (iy as usize - row0) * w;
                     for kw in 0..3isize {
                         let ix = ix_base + kw * dil;
                         if ix < 0 || ix >= w as isize {
@@ -1330,6 +1373,50 @@ fn rmsnorm_silu_chunk_scalar(
     }
 }
 
+fn conv1x1_rows(
+    x_chunk: &[f32],
+    out_chunk: &mut [f32],
+    conv: &Conv1x1W,
+    bias: Option<&[f32]>,
+    norm: Option<(&[f32], f32, bool)>,
+) {
+    let c_in = conv.c_in;
+    let c_out = conv.c_out;
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: has_avx2_fma() verified AVX2 and FMA support.
+        unsafe {
+            conv1x1_chunk_avx2(x_chunk, out_chunk, conv, bias);
+            if let Some((nw, eps, apply_silu)) = norm {
+                rmsnorm_silu_chunk_avx2(out_chunk, c_out, nw, eps, apply_silu);
+            }
+        }
+        return;
+    }
+    let mut qbuf = if conv.quantize_act {
+        vec![0.0f32; c_in]
+    } else {
+        Vec::new()
+    };
+    for (src, dst) in x_chunk.chunks_exact(c_in).zip(out_chunk.chunks_exact_mut(c_out)) {
+        let inp = if conv.quantize_act {
+            let amax = src.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            let inv_s = if amax > 0.0 { QMAX / amax } else { 1.0 };
+            let scale = amax / QMAX;
+            for i in 0..c_in {
+                qbuf[i] = (src[i] * inv_s).round().clamp(-QMAX, QMAX) * scale;
+            }
+            qbuf.as_slice()
+        } else {
+            src
+        };
+        matvec_t_pixel_scalar(inp, &conv.w, bias, dst);
+    }
+    if let Some((nw, eps, apply_silu)) = norm {
+        rmsnorm_silu_chunk_scalar(out_chunk, c_out, nw, eps, apply_silu);
+    }
+}
+
 fn conv1x1(
     x: &[f32],
     h: usize,
@@ -1343,156 +1430,205 @@ fn conv1x1(
     let c_in = conv.c_in;
     let c_out = conv.c_out;
     let mut out = vec![0.0f32; n_px * c_out];
-    let use_avx2 = has_avx2_fma();
-
-    let run_chunk = |x_chunk: &[f32], out_chunk: &mut [f32]| {
-        #[cfg(target_arch = "x86_64")]
-        if use_avx2 {
-            // SAFETY: has_avx2_fma() verified AVX2 and FMA support.
-            unsafe {
-                conv1x1_chunk_avx2(x_chunk, out_chunk, conv, bias);
-                if let Some((nw, eps, apply_silu)) = norm {
-                    rmsnorm_silu_chunk_avx2(out_chunk, c_out, nw, eps, apply_silu);
-                }
-            }
-            return;
-        }
-        let _ = use_avx2;
-        let mut qbuf = if conv.quantize_act {
-            vec![0.0f32; c_in]
-        } else {
-            Vec::new()
-        };
-        for (src, dst) in x_chunk.chunks_exact(c_in).zip(out_chunk.chunks_exact_mut(c_out)) {
-            let inp = if conv.quantize_act {
-                let amax = src.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-                let inv_s = if amax > 0.0 { QMAX / amax } else { 1.0 };
-                let scale = amax / QMAX;
-                for i in 0..c_in {
-                    qbuf[i] = (src[i] * inv_s).round().clamp(-QMAX, QMAX) * scale;
-                }
-                qbuf.as_slice()
-            } else {
-                src
-            };
-            matvec_t_pixel_scalar(inp, &conv.w, bias, dst);
-        }
-        if let Some((nw, eps, apply_silu)) = norm {
-            rmsnorm_silu_chunk_scalar(out_chunk, c_out, nw, eps, apply_silu);
-        }
-    };
-
     if threads > 1 && n_px >= PARALLEL_MIN_PX {
         let px_per = n_px.div_ceil(threads);
         std::thread::scope(|s| {
             for (xc, oc) in x.chunks(px_per * c_in).zip(out.chunks_mut(px_per * c_out)) {
-                s.spawn(move || run_chunk(xc, oc));
+                s.spawn(move || conv1x1_rows(xc, oc, conv, bias, norm));
             }
         });
     } else {
-        run_chunk(x, &mut out);
+        conv1x1_rows(x, &mut out, conv, bias, norm);
     }
     out
 }
 
-fn dw_conv2d_3x3(
-    x: &[f32],
+// Square pointwise conv that reuses the input.
+fn conv1x1_inplace(x: &mut [f32], conv: &Conv1x1W, threads: usize) {
+    const PX_BLOCK: usize = 64;
+    let c = conv.c_in;
+    let run = |chunk: &mut [f32]| {
+        let mut tmp = vec![0.0f32; PX_BLOCK * c];
+        for blk in chunk.chunks_mut(PX_BLOCK * c) {
+            let src = &mut tmp[..blk.len()];
+            src.copy_from_slice(blk);
+            conv1x1_rows(src, blk, conv, None, None);
+        }
+    };
+    let n_px = x.len() / c;
+    if threads > 1 && n_px >= PARALLEL_MIN_PX {
+        let px_per = n_px.div_ceil(threads);
+        std::thread::scope(|s| {
+            for chunk in x.chunks_mut(px_per * c) {
+                s.spawn(move || run(chunk));
+            }
+        });
+    } else {
+        run(x);
+    }
+}
+
+// Depthwise 3x3 rows; x starts at image row row0.
+fn dw_rows(
+    (x, row0): (&[f32], usize),
     (h, w): (usize, usize),
-    dw: &Dw3x3W,
+    (wk_slices, c): (&[&[f32]; 9], usize),
     (stride, dilation): (usize, usize),
+    (out_w, y_start): (usize, usize),
+    out_slice: &mut [f32],
     norm: Option<(&[f32], f32, bool)>,
-    threads: usize,
-) -> Vec<f32> {
-    let c = dw.c;
-    let out_h = h.div_ceil(stride);
-    let out_w = w.div_ceil(stride);
-    let mut out = vec![0.0f32; out_h * out_w * c];
+) {
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: has_avx2_fma() verified AVX2 and FMA support.
+        unsafe {
+            dw_conv2d_rows_avx2(
+                x,
+                (h, w),
+                wk_slices,
+                c,
+                (stride, dilation),
+                (out_w, y_start, row0),
+                out_slice,
+            );
+            if let Some((nw, eps, apply_silu)) = norm {
+                rmsnorm_silu_chunk_avx2(out_slice, c, nw, eps, apply_silu);
+            }
+        }
+        return;
+    }
     let pad = dilation as isize;
     let dil = dilation as isize;
-    let use_avx2 = has_avx2_fma();
-    let wk_slices: [&[f32]; 9] = std::array::from_fn(|k| &dw.w[k * c..(k + 1) * c]);
-
-    let run_rows = |y_start: usize, out_slice: &mut [f32]| {
-        #[cfg(target_arch = "x86_64")]
-        if use_avx2 {
-            // SAFETY: has_avx2_fma() verified AVX2 and FMA support.
-            unsafe {
-                dw_conv2d_rows_avx2(
-                    x,
-                    (h, w),
-                    &wk_slices,
-                    c,
-                    (stride, dilation),
-                    (out_w, y_start),
-                    out_slice,
-                );
-                if let Some((nw, eps, apply_silu)) = norm {
-                    rmsnorm_silu_chunk_avx2(out_slice, c, nw, eps, apply_silu);
-                }
-            }
-            return;
-        }
-        let _ = use_avx2;
-        let n_rows = out_slice.len() / (out_w * c);
-        for dy in 0..n_rows {
-            let oy = y_start + dy;
-            let iy_base = (oy * stride) as isize - pad;
-            let y_inside = iy_base >= 0 && iy_base + 2 * dil < h as isize;
-            for ox in 0..out_w {
-                let ix_base = (ox * stride) as isize - pad;
-                let dst = &mut out_slice[(dy * out_w + ox) * c..(dy * out_w + ox + 1) * c];
-                if y_inside && ix_base >= 0 && ix_base + 2 * dil < w as isize {
-                    let r0 = iy_base as usize * w;
-                    let r1 = (iy_base + dil) as usize * w;
-                    let r2 = (iy_base + 2 * dil) as usize * w;
-                    let x0 = ix_base as usize;
-                    let x1 = (ix_base + dil) as usize;
-                    let x2 = (ix_base + 2 * dil) as usize;
-                    let taps = [
-                        (wk_slices[0], &x[(r0 + x0) * c..(r0 + x0 + 1) * c]),
-                        (wk_slices[1], &x[(r0 + x1) * c..(r0 + x1 + 1) * c]),
-                        (wk_slices[2], &x[(r0 + x2) * c..(r0 + x2 + 1) * c]),
-                        (wk_slices[3], &x[(r1 + x0) * c..(r1 + x0 + 1) * c]),
-                        (wk_slices[4], &x[(r1 + x1) * c..(r1 + x1 + 1) * c]),
-                        (wk_slices[5], &x[(r1 + x2) * c..(r1 + x2 + 1) * c]),
-                        (wk_slices[6], &x[(r2 + x0) * c..(r2 + x0 + 1) * c]),
-                        (wk_slices[7], &x[(r2 + x1) * c..(r2 + x1 + 1) * c]),
-                        (wk_slices[8], &x[(r2 + x2) * c..(r2 + x2 + 1) * c]),
-                    ];
-                    dw_taps_scalar(&taps, dst);
-                } else {
-                    let mut taps: [(&[f32], &[f32]); 9] = [(&[], &[]); 9];
-                    let mut n_taps = 0usize;
-                    for kh in 0..3isize {
-                        let iy = iy_base + kh * dil;
-                        if iy < 0 || iy >= h as isize {
+    let n_rows = out_slice.len() / (out_w * c);
+    for dy in 0..n_rows {
+        let oy = y_start + dy;
+        let iy_base = (oy * stride) as isize - pad;
+        let y_inside = iy_base >= 0 && iy_base + 2 * dil < h as isize;
+        for ox in 0..out_w {
+            let ix_base = (ox * stride) as isize - pad;
+            let dst = &mut out_slice[(dy * out_w + ox) * c..(dy * out_w + ox + 1) * c];
+            if y_inside && ix_base >= 0 && ix_base + 2 * dil < w as isize {
+                let r0 = (iy_base as usize - row0) * w;
+                let r1 = ((iy_base + dil) as usize - row0) * w;
+                let r2 = ((iy_base + 2 * dil) as usize - row0) * w;
+                let x0 = ix_base as usize;
+                let x1 = (ix_base + dil) as usize;
+                let x2 = (ix_base + 2 * dil) as usize;
+                let taps = [
+                    (wk_slices[0], &x[(r0 + x0) * c..(r0 + x0 + 1) * c]),
+                    (wk_slices[1], &x[(r0 + x1) * c..(r0 + x1 + 1) * c]),
+                    (wk_slices[2], &x[(r0 + x2) * c..(r0 + x2 + 1) * c]),
+                    (wk_slices[3], &x[(r1 + x0) * c..(r1 + x0 + 1) * c]),
+                    (wk_slices[4], &x[(r1 + x1) * c..(r1 + x1 + 1) * c]),
+                    (wk_slices[5], &x[(r1 + x2) * c..(r1 + x2 + 1) * c]),
+                    (wk_slices[6], &x[(r2 + x0) * c..(r2 + x0 + 1) * c]),
+                    (wk_slices[7], &x[(r2 + x1) * c..(r2 + x1 + 1) * c]),
+                    (wk_slices[8], &x[(r2 + x2) * c..(r2 + x2 + 1) * c]),
+                ];
+                dw_taps_scalar(&taps, dst);
+            } else {
+                let mut taps: [(&[f32], &[f32]); 9] = [(&[], &[]); 9];
+                let mut n_taps = 0usize;
+                for kh in 0..3isize {
+                    let iy = iy_base + kh * dil;
+                    if iy < 0 || iy >= h as isize {
+                        continue;
+                    }
+                    let row_off = (iy as usize - row0) * w;
+                    for kw in 0..3isize {
+                        let ix = ix_base + kw * dil;
+                        if ix < 0 || ix >= w as isize {
                             continue;
                         }
-                        let row_off = iy as usize * w;
-                        for kw in 0..3isize {
-                            let ix = ix_base + kw * dil;
-                            if ix < 0 || ix >= w as isize {
-                                continue;
-                            }
-                            let k = (kh * 3 + kw) as usize;
-                            let idx = (row_off + ix as usize) * c;
-                            taps[n_taps] = (wk_slices[k], &x[idx..idx + c]);
-                            n_taps += 1;
-                        }
+                        let k = (kh * 3 + kw) as usize;
+                        let idx = (row_off + ix as usize) * c;
+                        taps[n_taps] = (wk_slices[k], &x[idx..idx + c]);
+                        n_taps += 1;
                     }
-                    dw_taps_scalar(&taps[..n_taps], dst);
                 }
+                dw_taps_scalar(&taps[..n_taps], dst);
             }
         }
-        if let Some((nw, eps, apply_silu)) = norm {
-            rmsnorm_silu_chunk_scalar(out_slice, c, nw, eps, apply_silu);
+    }
+    if let Some((nw, eps, apply_silu)) = norm {
+        rmsnorm_silu_chunk_scalar(out_slice, c, nw, eps, apply_silu);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PwStep<'a> {
+    conv: &'a Conv1x1W,
+    bias: Option<&'a [f32]>,
+    norm: Option<(&'a [f32], f32, bool)>,
+}
+
+#[derive(Clone, Copy)]
+struct DwStep<'a> {
+    w: &'a Dw3x3W,
+    stride: usize,
+    dilation: usize,
+    norm: Option<(&'a [f32], f32, bool)>,
+}
+
+// Expand, depthwise, then pointwise per row band.
+// Only one band of mid tensors stays live.
+fn dw_block_fused(
+    x: &[f32],
+    (h, w): (usize, usize),
+    expand: Option<PwStep>,
+    dw: DwStep,
+    post: PwStep,
+    threads: usize,
+) -> Vec<f32> {
+    let c_mid = dw.w.c;
+    let c_in = expand.map_or(c_mid, |e| e.conv.c_in);
+    let c_out = post.conv.c_out;
+    let (stride, dilation) = (dw.stride, dw.dilation);
+    let out_h = h.div_ceil(stride);
+    let out_w = w.div_ceil(stride);
+    let mut out = vec![0.0f32; out_h * out_w * c_out];
+    let wk_slices: [&[f32]; 9] = std::array::from_fn(|k| &dw.w.w[k * c_mid..(k + 1) * c_mid]);
+    let row_bytes = w * c_mid * size_of::<f32>() * stride;
+    let band = (BAND_BYTES / row_bytes.max(1)).max(4);
+
+    let run_rows = |y_start: usize, out_slice: &mut [f32]| {
+        let n_rows = out_slice.len() / (out_w * c_out);
+        let mut exp_buf = Vec::new();
+        let mut dw_buf = Vec::new();
+        let mut ys = 0;
+        while ys < n_rows {
+            let ye = (ys + band).min(n_rows);
+            let (oy0, oy1) = (y_start + ys, y_start + ye);
+            let (src, row0): (&[f32], usize) = if let Some(e) = expand {
+                let first = (oy0 * stride).saturating_sub(dilation);
+                let last = ((oy1 - 1) * stride + dilation + 1).min(h);
+                exp_buf.resize((last - first) * w * c_mid, 0.0);
+                let x_band = &x[first * w * c_in..last * w * c_in];
+                conv1x1_rows(x_band, &mut exp_buf, e.conv, e.bias, e.norm);
+                (&exp_buf, first)
+            } else {
+                (x, 0)
+            };
+            dw_buf.resize((ye - ys) * out_w * c_mid, 0.0);
+            dw_rows(
+                (src, row0),
+                (h, w),
+                (&wk_slices, c_mid),
+                (stride, dilation),
+                (out_w, oy0),
+                &mut dw_buf,
+                dw.norm,
+            );
+            let dst = &mut out_slice[ys * out_w * c_out..ye * out_w * c_out];
+            conv1x1_rows(&dw_buf, dst, post.conv, post.bias, post.norm);
+            ys = ye;
         }
     };
 
     if threads > 1 && out_h * out_w >= PARALLEL_MIN_PX && out_h >= threads * 2 {
         let rows_per = out_h.div_ceil(threads);
         std::thread::scope(|s| {
-            for (t, chunk) in out.chunks_mut(rows_per * out_w * c).enumerate() {
+            for (t, chunk) in out.chunks_mut(rows_per * out_w * c_out).enumerate() {
                 let y_start = t * rows_per;
                 s.spawn(move || run_rows(y_start, chunk));
             }
@@ -1514,41 +1650,34 @@ fn run_stage(
     let mut cur: Vec<f32> = Vec::new();
     for (idx, blk) in blocks.iter().enumerate() {
         let inp: &[f32] = if idx == 0 { x } else { &cur };
-        let feat = if let (Some(ew), Some(en)) = (&blk.expand_w, &blk.expand_norm) {
-            conv1x1(inp, h, w, ew, None, Some((en, eps, true)), threads)
-        } else {
-            inp.to_vec()
+        let expand = match (&blk.expand_w, &blk.expand_norm) {
+            (Some(ew), Some(en)) => Some(PwStep {
+                conv: ew,
+                bias: None,
+                norm: Some((en, eps, true)),
+            }),
+            _ => None,
         };
-
-        let out_h = h.div_ceil(blk.stride);
-        let out_w = w.div_ceil(blk.stride);
-        let dw_out = dw_conv2d_3x3(
-            &feat,
-            (h, w),
-            &blk.dw_w,
-            (blk.stride, blk.dilation),
-            Some((&blk.dw_norm, eps, true)),
-            threads,
-        );
-        drop(feat);
-
-        let mut proj = conv1x1(
-            &dw_out,
-            out_h,
-            out_w,
-            &blk.proj_w,
-            None,
-            Some((&blk.proj_norm, eps, false)),
-            threads,
-        );
+        let dw = DwStep {
+            w: &blk.dw_w,
+            stride: blk.stride,
+            dilation: blk.dilation,
+            norm: Some((&blk.dw_norm, eps, true)),
+        };
+        let post = PwStep {
+            conv: &blk.proj_w,
+            bias: None,
+            norm: Some((&blk.proj_norm, eps, false)),
+        };
+        let mut proj = dw_block_fused(inp, (h, w), expand, dw, post, threads);
         if blk.use_residual {
             for (p, &r) in proj.iter_mut().zip(inp.iter()) {
                 *p += r;
             }
         }
         cur = proj;
-        h = out_h;
-        w = out_w;
+        h = h.div_ceil(blk.stride);
+        w = w.div_ceil(blk.stride);
     }
     (cur, h, w)
 }
@@ -1561,8 +1690,18 @@ fn run_fpn_fuse(
     eps: f32,
     threads: usize,
 ) -> Vec<f32> {
-    let dw = dw_conv2d_3x3(x, (h, w), &fuse.dw_w, (1, 1), None, threads);
-    conv1x1(&dw, h, w, &fuse.pw_w, None, Some((&fuse.norm, eps, true)), threads)
+    let dw = DwStep {
+        w: &fuse.dw_w,
+        stride: 1,
+        dilation: 1,
+        norm: None,
+    };
+    let post = PwStep {
+        conv: &fuse.pw_w,
+        bias: None,
+        norm: Some((&fuse.norm, eps, true)),
+    };
+    dw_block_fused(x, (h, w), None, dw, post, threads)
 }
 
 // Bilinear upsample (align_corners=False) + add.
@@ -1990,17 +2129,113 @@ fn map_region_to_global(
     img_w: i32,
     img_h: i32,
 ) -> DetectedLineRegion {
-    let x0 = ((reg.bbox_xyxy[0] as f32 * scale_x).round() as i32 + offset_x).clamp(0, img_w);
-    let y0 = ((reg.bbox_xyxy[1] as f32 * scale_y).round() as i32 + offset_y).clamp(0, img_h);
-    let x1 = ((reg.bbox_xyxy[2] as f32 * scale_x).round() as i32 + offset_x).clamp(0, img_w);
-    let y1 = ((reg.bbox_xyxy[3] as f32 * scale_y).round() as i32 + offset_y).clamp(0, img_h);
+    let map = |v: i32, scale: f32, offset: i32, limit: i32| {
+        ((v as f32 * scale).round() as i32)
+            .saturating_add(offset)
+            .clamp(0, limit)
+    };
+    let [x0, y0, x1, y1] = reg.bbox_xyxy;
+    let x0 = map(x0, scale_x, offset_x, img_w);
+    let x1 = map(x1, scale_x, offset_x, img_w);
+    let y0 = map(y0, scale_y, offset_y, img_h);
+    let y1 = map(y1, scale_y, offset_y, img_h);
     reg.bbox_xyxy = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
     reg.center_xy = (
         0.5 * (reg.bbox_xyxy[0] + reg.bbox_xyxy[2]) as f32,
         0.5 * (reg.bbox_xyxy[1] + reg.bbox_xyxy[3]) as f32,
     );
+    if scale_x != scale_y {
+        let (sin, cos) = reg.angle_rad.sin_cos();
+        reg.angle_rad = (sin * scale_y).atan2(cos * scale_x);
+        reg.angle_deg = reg.angle_rad.to_degrees();
+        reg.is_vertical = reg.angle_deg.abs() > 45.0;
+        reg.deskew_deg = compute_deskew_deg(reg.angle_deg, reg.is_vertical);
+    }
     reg.area_px = ((reg.area_px as f32) * scale_x * scale_y).round().max(1.0) as usize;
     reg
+}
+
+// Tighten horizontal box vertically by gradient.
+fn tighten_box_vertical(
+    region: &mut DetectedLineRegion,
+    rgb: &[u8],
+    img_w: usize,
+    img_h: usize,
+) {
+    if region.is_vertical
+        || !region.angle_rad.is_finite()
+        || !(-15.0..=15.0).contains(&region.angle_deg)
+        || img_w > i32::MAX as usize
+        || img_h > i32::MAX as usize
+        || img_w
+            .checked_mul(img_h)
+            .and_then(|n| n.checked_mul(3))
+            != Some(rgb.len())
+    {
+        return;
+    }
+    let x0 = region.bbox_xyxy[0].clamp(0, img_w as i32) as usize;
+    let y0 = region.bbox_xyxy[1].clamp(0, img_h as i32) as usize;
+    let x1 = region.bbox_xyxy[2].clamp(0, img_w as i32) as usize;
+    let y1 = region.bbox_xyxy[3].clamp(0, img_h as i32) as usize;
+    if x1 <= x0 + 2 || y1 <= y0 + 12 {
+        return;
+    }
+    let bw = x1 - x0;
+    let bh = y1 - y0;
+
+    let luma_at = |x: usize, y: usize| -> i32 {
+        let idx = (y * img_w + x) * 3;
+        (rgb[idx] as i32 * 77 + rgb[idx + 1] as i32 * 150 + rgb[idx + 2] as i32 * 29) >> 8
+    };
+
+    let mut row_energy = vec![0.0f32; bh];
+    let inv_w = 1.0 / (bw - 1) as f32;
+    let mut peak = 0.0f32;
+    for (r, energy) in row_energy.iter_mut().enumerate() {
+        let y = y0 + r;
+        let mut prev = luma_at(x0, y);
+        let mut acc = 0i64;
+        for x in (x0 + 1)..x1 {
+            let cur = luma_at(x, y);
+            acc += i64::from((cur - prev).abs());
+            prev = cur;
+        }
+        let e = acc as f32 * inv_w;
+        *energy = e;
+        if e > peak {
+            peak = e;
+        }
+    }
+
+    let mut sorted = row_energy.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let floor = sorted[(bh as f32 * 0.15) as usize];
+    if peak - floor < 4.0 {
+        return;
+    }
+    let thr = floor + 0.22 * (peak - floor);
+
+    let Some(r_top) = row_energy.iter().position(|&e| e >= thr) else {
+        return;
+    };
+    let Some(r_bot) = row_energy.iter().rposition(|&e| e >= thr) else {
+        return;
+    };
+    if r_bot <= r_top + 4 {
+        return;
+    }
+
+    let tight_h = r_bot - r_top + 1;
+    let pad = (tight_h as f32 * 0.12).round().clamp(2.0, 6.0) as usize;
+    let ny0 = (y0 + r_top).saturating_sub(pad).max(y0);
+    let ny1 = (y0 + r_bot + 1 + pad).min(y1);
+    let bbox = [x0 as i32, ny0 as i32, x1 as i32, ny1 as i32];
+    if ny1 > ny0 + 6 && bbox != region.bbox_xyxy {
+        region.bbox_xyxy = bbox;
+        region.center_xy = (0.5 * (x0 + x1) as f32, 0.5 * (ny0 + ny1) as f32);
+        region.area_px = bw * (ny1 - ny0);
+    }
 }
 
 #[inline]
