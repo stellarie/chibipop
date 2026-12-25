@@ -1,6 +1,7 @@
 mod commands;
 mod dictionary;
 mod ipc;
+mod little_ocr;
 mod meikiocr;
 mod popup;
 mod search;
@@ -413,6 +414,8 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             commands::apply_update,
             commands::restart_app,
             commands::install_meikiocr,
+            commands::list_little_ocr_versions,
+            commands::install_little_ocr_version,
             commands::clear_lookup_cache,
             commands::open_search,
             commands::search_dictionary,

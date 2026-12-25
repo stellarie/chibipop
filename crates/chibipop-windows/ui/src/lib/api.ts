@@ -5,6 +5,9 @@ import type {
   ApplyResultDto,
   CssDocumentDto,
   DraftUpdateDto,
+  LittleOcrProgressEvent,
+  LittleOcrReleaseDto,
+  LittleOcrResultDto,
   LogUpdateEvent,
   MeikiocrProgressEvent,
   MeikiocrResultDto,
@@ -111,6 +114,14 @@ export function installMeikiocr(): Promise<MeikiocrResultDto> {
   return invoke<MeikiocrResultDto>('install_meikiocr');
 }
 
+export function listLittleOcrVersions(): Promise<LittleOcrReleaseDto[]> {
+  return invoke<LittleOcrReleaseDto[]>('list_little_ocr_versions');
+}
+
+export function installLittleOcrVersion(tag: string): Promise<LittleOcrResultDto> {
+  return invoke<LittleOcrResultDto>('install_little_ocr_version', { tag });
+}
+
 export function clearLookupCache(): Promise<string> {
   return invoke<string>('clear_lookup_cache');
 }
@@ -187,6 +198,12 @@ export function onMeikiocrProgress(
   cb: (payload: MeikiocrProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<MeikiocrProgressEvent>('settings://meikiocr-progress', (e) => cb(e.payload));
+}
+
+export function onLittleOcrProgress(
+  cb: (payload: LittleOcrProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<LittleOcrProgressEvent>('settings://little-ocr-progress', (e) => cb(e.payload));
 }
 
 export function onSelectTab(cb: (tab: string) => void): Promise<UnlistenFn> {

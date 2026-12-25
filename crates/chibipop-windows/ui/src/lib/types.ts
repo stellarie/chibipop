@@ -210,6 +210,8 @@ export interface PluginItemDto {
   enabled: boolean;
   is_text_provider: boolean;
   meikiocr_ready: boolean;
+  little_ocr_ready: boolean;
+  little_ocr_version: string | null;
 }
 
 export interface RuntimeStatusDto {
@@ -320,6 +322,25 @@ export interface MeikiocrProgressEvent {
 }
 
 export interface MeikiocrResultDto {
+  ok: boolean;
+  message: string;
+  plugins: PluginItemDto[];
+}
+
+export interface LittleOcrReleaseDto {
+  tag: string;
+  name: string;
+  published_at: string;
+  recommended: boolean;
+}
+
+export interface LittleOcrProgressEvent {
+  installing: boolean;
+  step: string;
+  succeeded: boolean | null;
+}
+
+export interface LittleOcrResultDto {
   ok: boolean;
   message: string;
   plugins: PluginItemDto[];
