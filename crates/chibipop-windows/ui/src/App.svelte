@@ -9,9 +9,11 @@
     dictionaryStageRemove,
     getInitialState,
     hardResetDictionaries,
+    installLittleOcrVersion,
     installMeikiocr,
     loadPopupAssets,
     onExternalConfigUpdated,
+    onLittleOcrProgress,
     onLogUpdate,
     onMeikiocrProgress,
     onOpenAnkiEditor,
@@ -35,6 +37,7 @@
     DictionaryItemDto,
     DraftUpdateDto,
     FieldMapping,
+    LittleOcrProgressEvent,
     MeikiocrProgressEvent,
     ProfileActionDto,
     RankingStrategy,
@@ -86,6 +89,7 @@
   });
   let screenshotResetTargets = $state(false);
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
+  let littleOcrProgress = $state<LittleOcrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
   let pendingSentence = $state<string | null>(null);
   let ankiDecks = $state<string[]>([]);
@@ -239,6 +243,10 @@
       }),
       onMeikiocrProgress((ev) => {
         meikiocrProgress = ev;
+        if (ev.step) setStatus(ev.step, ev.succeeded === false);
+      }),
+      onLittleOcrProgress((ev) => {
+        littleOcrProgress = ev;
         if (ev.step) setStatus(ev.step, ev.succeeded === false);
       }),
       onSelectTab((tab) => {
@@ -576,6 +584,24 @@
       setStatus(res.message, !res.ok);
     } catch (err) {
       meikiocrProgress = { installing: false, step: String(err), succeeded: false };
+      setStatus(String(err), true);
+    }
+  }
+
+  async function handleInstallLittleOcr(tag: string) {
+    if (!state) return;
+    littleOcrProgress = {
+      installing: true,
+      step: `Starting little-ocr ${tag} installation...`,
+      succeeded: null,
+    };
+    try {
+      const res = await installLittleOcrVersion(tag);
+      state.plugins = res.plugins;
+      littleOcrProgress = { installing: false, step: res.message, succeeded: res.ok };
+      setStatus(res.message, !res.ok);
+    } catch (err) {
+      littleOcrProgress = { installing: false, step: String(err), succeeded: false };
       setStatus(String(err), true);
     }
   }
@@ -986,8 +1012,10 @@
                 plugins={state.plugins}
                 enabledPlugins={state.cfg.plugins.enabled}
                 {meikiocrProgress}
+                {littleOcrProgress}
                 onTogglePlugin={handleTogglePlugin}
                 onInstallMeikiocr={handleInstallMeikiocr}
+                onInstallLittleOcr={handleInstallLittleOcr}
               />
             {:else if activeTab === 'debug'}
               <DebugTab

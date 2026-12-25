@@ -617,6 +617,7 @@ struct WorkerUi {
     requests: mpsc::Receiver<crate::action::OcrRequest>,
     monitor: OcrMonitor,
     pending_reload: Arc<Mutex<Option<ProfileSession>>>,
+    force_reload: Arc<AtomicBool>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -691,9 +692,10 @@ fn activate_session_ocr(
     active: &mut OcrSelection,
     session: &ProfileSession,
     monitor: &OcrMonitor,
+    force: bool,
 ) {
     let requested = OcrSelection::from_session(session);
-    if *active == requested {
+    if !force && *active == requested {
         return;
     }
     match open_ocr_backend(
@@ -722,11 +724,12 @@ fn activate_session_ocr(
 fn worker_serve(ui: WorkerUi, mut active: OcrSelection) -> chibipop::worker::ServeHook {
     Box::new(move |source, session| {
         let reload = ui.pending_reload.lock().ok().and_then(|mut pending| pending.take());
+        let force = ui.force_reload.swap(false, Ordering::SeqCst);
         if let Some(session) = reload {
-            activate_session_ocr(source, &mut active, &session, &ui.monitor);
+            activate_session_ocr(source, &mut active, &session, &ui.monitor, force);
         }
         while let Ok(request) = ui.requests.try_recv() {
-            activate_session_ocr(source, &mut active, &request.session, &ui.monitor);
+            activate_session_ocr(source, &mut active, &request.session, &ui.monitor, false);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 source
                     .recognise_for_session(
@@ -741,7 +744,7 @@ fn worker_serve(ui: WorkerUi, mut active: OcrSelection) -> chibipop::worker::Ser
             let _ = request.result_tx.send(result);
         }
         if let Some(session) = session {
-            activate_session_ocr(source, &mut active, session, &ui.monitor);
+            activate_session_ocr(source, &mut active, session, &ui.monitor, false);
         }
     })
 }
@@ -881,6 +884,7 @@ pub fn run(
     let mut live = derive(&initial_resolved);
     let ocr_monitor = OcrMonitor::default();
     let pending_ocr_reload = Arc::new(Mutex::new(None));
+    let force_ocr_reload = Arc::new(AtomicBool::new(false));
     // Do not join the Worker. `join` hangs.
     let (worker, mut dicts) = Worker::spawn(
         // `Worker::spawn` reads the file itself.
@@ -900,6 +904,7 @@ pub fn run(
                 requests: ocr_request_rx,
                 monitor: ocr_monitor.clone(),
                 pending_reload: pending_ocr_reload.clone(),
+                force_reload: force_ocr_reload.clone(),
             },
         ),
         // The Worker posts a message after it pushes a result.
@@ -1805,6 +1810,23 @@ pub fn run(
                                 &mut shown_runtime,
                             );
                         }
+                    }
+                    ClientToDaemon::ReloadOcr => {
+                        *pending_ocr_reload
+                            .lock()
+                            .map_err(|_| anyhow!("the Worker OCR reload lock is poisoned"))? =
+                            Some(default_session.clone());
+                        force_ocr_reload.store(true, Ordering::SeqCst);
+                        let _ = worker.trigger().send(Trigger {
+                            kind: TriggerKind::Reload(Box::new(worker_settings(&live, &dicts))),
+                            id: RequestId(0),
+                        });
+                        sync_runtime_status(
+                            &settings_ipc,
+                            &ocr_monitor,
+                            live.anki_enabled,
+                            &mut shown_runtime,
+                        );
                     }
                     ClientToDaemon::ReleaseDictionary => {
                         let (reply_tx, reply_rx) = mpsc::channel();
@@ -4048,6 +4070,7 @@ mod tests {
                 requests,
                 monitor: OcrMonitor::default(),
                 pending_reload: pending_reload.clone(),
+                force_reload: Arc::new(AtomicBool::new(false)),
             },
             OcrSelection::from_session(&default),
         );

@@ -2,6 +2,7 @@
 
 use super::dictionary;
 use super::ipc::{ClientToDaemon, IpcClient, PopupAssetsDto, PopupShowPayload};
+use super::little_ocr::{self, LittleOcrReleaseDto};
 use super::meikiocr;
 use super::popup;
 use super::search::{self, SearchResultDto, SentenceSearchDto};
@@ -156,6 +157,8 @@ pub struct PluginInfoDto {
     pub enabled: bool,
     pub is_text_provider: bool,
     pub meikiocr_ready: bool,
+    pub little_ocr_ready: bool,
+    pub little_ocr_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +276,13 @@ pub struct MeikiocrResultDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct LittleOcrResultDto {
+    pub ok: bool,
+    pub message: String,
+    pub plugins: Vec<PluginInfoDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ProgressEvent {
     busy: bool,
     status: String,
@@ -280,6 +290,13 @@ struct ProgressEvent {
 
 #[derive(Debug, Clone, Serialize)]
 struct MeikiocrProgressEvent {
+    installing: bool,
+    step: String,
+    succeeded: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LittleOcrProgressEvent {
     installing: bool,
     step: String,
     succeeded: Option<bool>,
@@ -380,6 +397,12 @@ pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto
         } else {
             false
         };
+        let (little_ocr_ready, little_ocr_version) = if name == "little-ocr" {
+            let status = little_ocr::detect_installed(&dir);
+            (status.ready, status.version)
+        } else {
+            (false, None)
+        };
         out.push(PluginInfoDto {
             name: name.to_string(),
             version,
@@ -387,6 +410,8 @@ pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto
             enabled: enabled.iter().any(|e| e == name),
             is_text_provider,
             meikiocr_ready,
+            little_ocr_ready,
+            little_ocr_version,
         });
     }
     out
@@ -1461,6 +1486,53 @@ pub fn install_meikiocr(
             let msg = format!("{e:#}");
             emit_step(false, &msg, Some(false));
             Ok(MeikiocrResultDto { ok: false, message: msg, plugins })
+        }
+    }
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn list_little_ocr_versions() -> Result<Vec<LittleOcrReleaseDto>, String> {
+    little_ocr::list_releases().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn install_little_ocr_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tag: String,
+) -> Result<LittleOcrResultDto, String> {
+    let plugin_dir = state.exe_dir.join("plugins").join("little-ocr");
+    let emit_step = |installing: bool, step: &str, succeeded: Option<bool>| {
+        let _ = app.emit(
+            "settings://little-ocr-progress",
+            LittleOcrProgressEvent { installing, step: step.to_string(), succeeded },
+        );
+    };
+
+    emit_step(true, &format!("Starting little-ocr {tag} installation..."), None);
+    let res = little_ocr::install(&plugin_dir, &tag, |step| emit_step(true, step, None));
+    if res.is_ok() {
+        if let Some(ipc) = &state.ipc {
+            emit_step(true, "Reloading OCR backend...", None);
+            let _ = ipc.send(&ClientToDaemon::ReloadOcr);
+        }
+    }
+    let enabled = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.plugins.enabled.clone()
+    };
+    let plugins = discover_plugins(&state.exe_dir, &enabled);
+
+    match res {
+        Ok(()) => {
+            let msg = format!("little-ocr {tag} installed and ready.");
+            emit_step(false, &msg, Some(true));
+            Ok(LittleOcrResultDto { ok: true, message: msg, plugins })
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            emit_step(false, &msg, Some(false));
+            Ok(LittleOcrResultDto { ok: false, message: msg, plugins })
         }
     }
 }
