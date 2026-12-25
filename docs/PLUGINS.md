@@ -37,6 +37,14 @@ The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure
 3. Enable `little-ocr` on the **Extensions** tab and select it under **Text reader**.
 4. Test it with `.\chibipop.exe plugin test little-ocr --image sample.png`.
 
+### Switch model versions
+
+1. Open Settings and go to **Extensions**.
+2. Choose a release from the version dropdown inside the **little-ocr** row, or click **Refresh** to reload releases from GitHub.
+3. Click **Install** or **Switch version**.
+
+The installer downloads the selected `little-ocr-models*.zip` archive, verifies its `SHA256SUMS.txt` hashes when present, extracts the model files into `plugins/little-ocr/models/`, records the installed tag in `plugins/little-ocr/models/.version`, and reloads the OCR backend.
+
 ## Use weipomu-ocr
 
 weipomu-ocr is a Japanese OCR engine for visual novels. It needs no Python, no download, and no internet connection. It needs a CPU with AVX2 and FMA.

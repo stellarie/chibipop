@@ -203,6 +203,7 @@ pub enum ClientToDaemon {
     Hello,
     ReloadConfig,
     ReloadDictionary,
+    ReloadOcr,
     ReleaseDictionary,
     ClearLookupCache,
     OpenSearch { mode: String, profile_id: String },
