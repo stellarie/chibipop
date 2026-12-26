@@ -1581,9 +1581,8 @@ pub fn search_add_to_anki(
             &anki_cfg.deck,
             &anki_cfg.model,
             &mapped,
-            &filled,
             None,
-            anki_cfg.overwrite_duplicates,
+            anki_cfg.overwrite_duplicates.then_some(&filled[..]),
             &expression,
         )
     } else {
@@ -1640,9 +1639,8 @@ pub fn write_edited_anki_card(
         &anki_cfg.deck,
         &anki_cfg.model,
         &fields,
-        &anki_cfg.field_map,
         None,
-        anki_cfg.overwrite_duplicates,
+        anki_cfg.overwrite_duplicates.then_some(&anki_cfg.field_map[..]),
         &expression,
     );
     match result {
