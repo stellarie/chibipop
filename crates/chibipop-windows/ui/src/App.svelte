@@ -41,6 +41,7 @@
     SettingsStateDto,
   } from './lib/types';
 
+  import { resolveFieldValue, sourceValue } from './lib/ankiFields';
   import AnkiCardEditorModal from './lib/components/AnkiCardEditorModal.svelte';
   import CssEditorModal from './lib/components/CssEditorModal.svelte';
   import FooterBar from './lib/components/FooterBar.svelte';
@@ -312,7 +313,10 @@
         fieldMap.length > 0
           ? fieldMap
               .filter((m) => m.anki_field.trim().length > 0)
-              .map((m) => [m.anki_field, sourceValues[m.source] ?? ''])
+              .map((m) => [
+                m.anki_field,
+                resolveFieldValue(m.source, (key) => sourceValue(key, sourceValues)) ?? '',
+              ])
           : [
               ['Expression', detail.expression],
               ['Reading', detail.reading ?? ''],

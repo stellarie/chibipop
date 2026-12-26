@@ -808,7 +808,9 @@ The five default `[[anki.field_map]]` blocks are `Expression`/`expression`,
 `ExpressionReading`/`reading`, `Glossary`/`glossary`, `Frequency`/`frequency`
 and `FreqSort`/`frequency`. Additional field values include `main_definition`,
 `main_definition_html`, `pitch_html` (with kana-only fallback), `pitch_positions`,
-and `pitch_categories`. Glossary fields use `<br>` newlines. Windows supports
+and `pitch_categories`. Yomitan markers such as `{furigana-plain}`,
+`{cloze-body}`, and `{single-glossary-NAME}` also work. `docs/GUIDE.md` lists
+them. Glossary fields use `<br>` newlines. Windows supports
 dynamic templates such as `{expression}[{reading}]` with live preview and
 `anki.edit_before_add` to open the Tauri Anki Card Editor modal before sending.
 
