@@ -456,6 +456,9 @@ the endings `-brief`, `-no-dictionary`, `-plain`, and `-plain-no-dictionary`.
 When a field uses `{popup-selection-text}`, the other fields keep the complete
 definitions.
 
+If the markers in a template have no value for a word, the field stays empty.
+Thus a card without a sentence does not get empty `<b></b>` tags.
+
 chibipop has no data for `{audio}`, `{document-title}`, `{url}`, `{tags}`,
 `{sentence-furigana}`, and the clipboard markers. It leaves them empty. On
 Windows, the preview shows the markers that are not available.
@@ -491,6 +494,10 @@ new note.
 An update replaces only fields in the field map. Unmapped fields, tags,
 cards, scheduling, and deck placement stay unchanged. A new screenshot
 replaces the mapped screenshot field. A pictureless update clears that field.
+
+An update keeps the old value of a field when chibipop has no data for its
+source. Thus a field with `{audio}` keeps its audio. An update from the search
+window also keeps each field that the search window cannot fill.
 
 Do not view the target note in Anki Browser during an update. AnkiConnect has
 no atomic find-and-update request, so a timed-out write can have an uncertain

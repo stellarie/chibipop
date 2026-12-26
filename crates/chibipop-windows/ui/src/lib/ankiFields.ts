@@ -56,12 +56,16 @@ export function sampleValue(key: string): string | undefined {
   return SAMPLE_GLOSSARY.test(key) ? SAMPLE_CARD.glossary_html : undefined;
 }
 
-/** Lists the names that chibipop cannot fill. */
-export function unknownSources(source: string): string[] {
-  const names = source.includes('{')
+/** Lists the names in a source name or template. */
+function sourceNames(source: string): string[] {
+  return source.includes('{')
     ? [...source.matchAll(/\{([^{}]*)\}/g)].map((match) => match[1])
     : [source].filter((name) => name.length > 0);
-  return names.filter((name) => sampleValue(name) === undefined);
+}
+
+/** Lists the names that chibipop cannot fill. */
+export function unknownSources(source: string): string[] {
+  return sourceNames(source).filter((name) => sampleValue(name) === undefined);
 }
 
 /** Resolves a source name or a `{key}` template. */
@@ -70,6 +74,9 @@ export function resolveFieldValue(
   read: (key: string) => string | undefined,
 ): string | null {
   if (!source.includes('{')) return read(source) || null;
+  const names = sourceNames(source);
+  const known = names.some((name) => sampleValue(name) !== undefined);
+  if (known && !names.some((name) => read(name))) return null;
   const reading = read('reading') ?? '';
   const readingRedundant = reading.length === 0 || reading === (read('expression') ?? '');
   const template = readingRedundant ? source.replaceAll('[{reading}]', '') : source;

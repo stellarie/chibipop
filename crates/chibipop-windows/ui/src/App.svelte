@@ -654,7 +654,9 @@
         ankiEditorSession = null;
         setStatus(`Submitted Anki card for "${session.expression}".`, false);
       } else {
-        const msg = await writeEditedAnkiCard(session.expression, fields);
+        // A field that stays empty keeps its old value.
+        const changed = fields.filter(([, value], i) => value || session.fields[i]?.[1]);
+        const msg = await writeEditedAnkiCard(session.expression, changed);
         ankiEditorSession = null;
         session.resolve(msg);
       }

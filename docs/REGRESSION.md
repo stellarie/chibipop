@@ -2092,11 +2092,13 @@ Anki Browser during the update.
    reserved names such as `Note`, `Deck`, `Card`, `Tag`, and `Is`.
 3. Require the same note ID and card IDs. Require changed mapped fields and
    the unchanged unmapped field, tags, scheduling, and deck placement.
-4. Repeat with a new screenshot. Require one new image tag in the mapped
+4. Map one field to `{audio}` and put text in that field of the note. Repeat
+   with and without **Edit before adding**. Require the unchanged text.
+5. Repeat with a new screenshot. Require one new image tag in the mapped
    screenshot field and a local PNG copy.
-5. Create a second exact duplicate. Repeat the write and require a truthful
+6. Create a second exact duplicate. Repeat the write and require a truthful
    failure. Both notes must remain unchanged.
-6. Disable the setting and repeat the duplicate write. Require normal Anki
+7. Disable the setting and repeat the duplicate write. Require normal Anki
    duplicate rejection and no mutation.
 
 **Pass** requires one verified update in a literal or filtered deck, one safe

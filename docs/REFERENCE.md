@@ -837,7 +837,9 @@ selected deck, then verifies each candidate note with `notesInfo`.
 Only mapped fields change during an update. Unmapped fields, tags, cards,
 scheduling, and deck placement stay unchanged. A screenshot update stores
 media first, then writes one image tag to the mapped screenshot field. A
-pictureless update clears that mapped field.
+pictureless update clears that mapped field. If chibipop has no data for the
+source of a field, such as `{audio}`, the update keeps the old value. An update
+from the search window also keeps each field that the search window cannot fill.
 
 Do not keep the target note open in Anki Browser during an update. AnkiConnect
 does not provide an atomic find-and-update operation. A timeout can therefore

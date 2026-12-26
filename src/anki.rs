@@ -401,13 +401,70 @@ fn source_value<'a>(key: &str, fields: &'a HashMap<String, String>) -> Option<Co
     })
 }
 
+/// Lists the names in a source name or template.
+fn source_names(source: &str) -> Vec<&str> {
+    if !source.contains('{') {
+        return vec![source];
+    }
+    let parts = source.split('{').skip(1);
+    parts.filter_map(|part| part.split_once('}')).map(|(name, _)| name).collect()
+}
+
+/// Returns `true` when chibipop can have the value.
+fn is_known_name(name: &str) -> bool {
+    crate::config::FIELD_SOURCES.contains(&name)
+        || name.starts_with("glossary-")
+        || name.starts_with(DICTIONARY_GLOSSARY)
+        || matches!(
+            name,
+            SELECTION_TEXT
+                | "furigana-plain"
+                | "frequencies"
+                | "frequency-harmonic-rank"
+                | "frequency-average-rank"
+                | "pitch-accents"
+                | "pitch-accent-graphs"
+                | "pitch-accent-positions"
+                | "pitch-accent-categories"
+                | "cloze-prefix"
+                | "cloze-body"
+                | "cloze-suffix"
+                | "dictionary"
+                | "dictionary-alias"
+                | "part-of-speech"
+                | "conjugation"
+        )
+}
+
+/// Returns `true` when a source has a known name.
+fn source_is_known(source: &str) -> bool {
+    source_names(source).into_iter().any(is_known_name)
+}
+
+/// Keeps the rows that have a value in `fields`.
+pub fn rows_with_values(
+    fields: &HashMap<String, String>,
+    field_map: &[crate::config::FieldMapping],
+) -> Vec<crate::config::FieldMapping> {
+    field_map
+        .iter()
+        .filter(|m| resolve_field_value(&m.source, fields).is_some())
+        .cloned()
+        .collect()
+}
+
 /// Resolves a source name or `{key}` template.
+/// Known names without a value give no result.
 pub fn resolve_field_value(
     source: &str,
     fields: &HashMap<String, String>,
 ) -> Option<String> {
     if !source.contains('{') {
         return source_value(source, fields).filter(|v| !v.is_empty()).map(Cow::into_owned);
+    }
+    let has_value = |name| source_value(name, fields).is_some_and(|v| !v.is_empty());
+    if source_is_known(source) && !source_names(source).into_iter().any(has_value) {
+        return None;
     }
     let reading_redundant = {
         let reading = fields.get("reading").map(String::as_str).unwrap_or("");
@@ -481,13 +538,15 @@ pub fn preview_mapped_fields(
         .collect()
 }
 
+/// Builds the fields of an update.
+/// An unknown source keeps the old value.
 fn canonical_mapped_fields(
     fields: &HashMap<String, String>,
     field_map: &[crate::config::FieldMapping],
     model_fields: &[String],
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
-    for mapping in field_map {
+    for mapping in field_map.iter().filter(|m| source_is_known(&m.source)) {
         let Some(name) = canonical_field_name(model_fields, &mapping.anki_field) else {
             continue;
         };
@@ -640,11 +699,13 @@ pub fn gui_add_note(
 }
 
 /// Adds or updates a note from pre-mapped fields.
+/// An empty value clears only a row of `field_map`.
 pub fn write_mapped_note(
     url: &str,
     deck: &str,
     model: &str,
     mapped: &[(String, String)],
+    field_map: &[crate::config::FieldMapping],
     picture: Option<&NotePicture>,
     overwrite_duplicates: bool,
     expression: &str,
@@ -718,6 +779,12 @@ pub fn write_mapped_note(
         [note_id] => {
             let mut update_fields = serde_json::Map::new();
             for (k, v) in mapped {
+                let clears = |m: &crate::config::FieldMapping| {
+                    m.anki_field == *k && source_is_known(&m.source)
+                };
+                if v.is_empty() && !field_map.iter().any(clears) {
+                    continue;
+                }
                 if let Some(name) = canonical_field_name(&model_fields, k) {
                     update_fields.insert(name, serde_json::json!(v));
                 }
@@ -1326,7 +1393,12 @@ mod tests {
             ("{frequency-harmonic-rank}", "9999999"),
         ] {
             assert_eq!(Some(value), resolve_field_value(marker, &f).as_deref(), "{marker}");
+            assert!(source_is_known(marker), "{marker}");
         }
+        for source in ["{audio}", "{document-title}: {url}", "tags", ""] {
+            assert!(!source_is_known(source), "{source}");
+        }
+        assert_eq!(Some("x"), resolve_field_value("{}x", &f).as_deref());
         for source in ["furigana-plain", "{furigana-plain}", "{expression}"] {
             assert!(source_has_expression(source), "{source}");
         }
@@ -1426,32 +1498,50 @@ mod tests {
 
     #[test]
     fn overwrite_on_updates_the_only_exact_matching_note_id() {
-        let server = scripted_anki(vec![
-            serde_json::json!({ "result": ["Front", "Back"], "error": null }),
-            serde_json::json!({ "result": { "Default": 1 }, "error": null }),
-            serde_json::json!({ "result": [42], "error": null }),
-            serde_json::json!({ "result": [one_note_info("Basic", 42, "Front", "猫")], "error": null }),
-            serde_json::json!({ "result": { "Default": [1042] }, "error": null }),
-            serde_json::json!({ "result": null, "error": null }),
-        ]);
-        let result = write_note(
-            &server.url,
-            "Default",
-            "Basic",
-            &write_input(),
-            &write_fields(),
-            None,
-            true,
-        )
-        .expect("the exact update path");
-        assert_eq!(WriteResult::Updated(42), result);
-        let seen = server.seen.lock().unwrap();
-        let update = seen.last().unwrap();
-        assert_eq!("updateNoteFields", update["action"]);
-        assert_eq!(42, update["params"]["note"]["id"]);
-        assert_eq!("猫", update["params"]["note"]["fields"]["Front"]);
-        assert_eq!("ねこ", update["params"]["note"]["fields"]["Back"]);
-        assert!(update["params"]["note"]["fields"].get("Missing").is_none());
+        let mut map = write_fields();
+        for (anki_field, source) in [("Rank", "{frequencies}"), ("Audio", "{audio}")] {
+            map.push(crate::config::FieldMapping {
+                anki_field: anki_field.into(),
+                source: source.into(),
+            });
+        }
+        // The search window has no value for the rank.
+        let filled = rows_with_values(&write_input(), &map);
+        let cleared = serde_json::json!({ "Front": "猫", "Back": "ねこ", "Rank": "" });
+        let kept = serde_json::json!({ "Front": "猫", "Back": "ねこ" });
+        for (rows, edited, expected) in [
+            (&map, false, &cleared),
+            (&map, true, &cleared),
+            (&filled, false, &kept),
+            (&filled, true, &kept),
+        ] {
+            let server = scripted_anki(vec![
+                serde_json::json!({ "result": ["Front", "Back", "Rank", "Audio"], "error": null }),
+                serde_json::json!({ "result": { "Default": 1 }, "error": null }),
+                serde_json::json!({ "result": [42], "error": null }),
+                serde_json::json!({ "result": [one_note_info("Basic", 42, "Front", "猫")], "error": null }),
+                serde_json::json!({ "result": { "Default": [1042] }, "error": null }),
+                serde_json::json!({ "result": null, "error": null }),
+            ]);
+            let input = write_input();
+            let result = if edited {
+                let mapped = preview_mapped_fields(&input, &map);
+                write_mapped_note(&server.url, "Default", "Basic", &mapped, rows, None, true, "猫")
+            } else {
+                write_note(&server.url, "Default", "Basic", &input, rows, None, true)
+            }
+            .expect("the exact update path");
+            assert_eq!(WriteResult::Updated(42), result);
+            let seen = server.seen.lock().unwrap();
+            let update = seen.last().unwrap();
+            assert_eq!("updateNoteFields", update["action"]);
+            assert_eq!(42, update["params"]["note"]["id"]);
+            // No update clears the audio.
+            assert_eq!(expected, &update["params"]["note"]["fields"], "edited: {edited}");
+        }
+        // Markup alone is not a value.
+        let cloze = "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}";
+        assert_eq!(None, resolve_field_value(cloze, &write_input()));
     }
 
     #[test]
@@ -1548,6 +1638,7 @@ mod tests {
             ("{pitch-accent-categories}", "pitch_categories"),
         ] {
             assert_eq!(built.get(source), resolve_field_value(marker, &built).as_ref());
+            assert!(source_is_known(marker), "{marker}");
         }
 
         let server = scripted_anki(vec![

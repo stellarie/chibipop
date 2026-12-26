@@ -162,6 +162,7 @@ pub fn save_and_add_mapped(
         &anki.deck,
         &anki.model,
         mapped,
+        &anki.field_map,
         picture.as_ref(),
         anki.overwrite_duplicates,
         &plan.expr,
