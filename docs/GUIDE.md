@@ -423,6 +423,42 @@ On Windows, you can also combine fields with dynamic templates such as
 Enable **Edit before adding** (`anki.edit_before_add`) to open the Anki Card
 Editor modal before sending a note.
 
+#### Use Yomitan markers
+
+You can copy the field values from your Yomitan setup. chibipop reads
+these Yomitan markers:
+
+| Yomitan marker | What chibipop puts in the field |
+|---|---|
+| `{expression}`, `{reading}`, `{sentence}`, `{glossary}`, `{screenshot}` | the chibipop value with the same name |
+| `{furigana-plain}` | the word with its reading in brackets |
+| `{cloze-prefix}`, `{cloze-body}`, `{cloze-suffix}` | the sentence before the word, the word, and the sentence after it |
+| `{popup-selection-text}` | the text that you selected in the popup |
+| `{single-glossary-NAME}` | the definitions of one enabled dictionary |
+| `{glossary-first}` | the definitions of the first dictionary |
+| `{glossary-brief}`, `{glossary-no-dictionary}` | the definitions without dictionary names |
+| `{glossary-plain}`, `{glossary-plain-no-dictionary}` | the definitions as plain text |
+| `{pitch-accents}`, `{pitch-accent-graphs}` | the same as `pitch_html` |
+| `{pitch-accent-positions}`, `{pitch-accent-categories}` | the pitch positions and categories |
+| `{frequencies}` | the same as `frequency` |
+| `{frequency-harmonic-rank}`, `{frequency-average-rank}` | the same as `frequency`, or `9999999` for a word without one |
+| `{dictionary}`, `{dictionary-alias}` | the name of the first dictionary |
+| `{part-of-speech}`, `{conjugation}` | the word class and the inflection steps |
+
+Write `NAME` as chibipop shows the dictionary name, or copy the Yomitan form.
+The Yomitan form has small letters, `-` for each space, and no punctuation.
+chibipop ignores a date in the name. Thus
+`{single-glossary-jitendexorg-2026-01-04}` also works with a newer version of
+that dictionary. `{single-glossary-NAME}` and `{glossary-first}` also accept
+the endings `-brief`, `-no-dictionary`, `-plain`, and `-plain-no-dictionary`.
+
+When a field uses `{popup-selection-text}`, the other fields keep the complete
+definitions.
+
+chibipop has no data for `{audio}`, `{document-title}`, `{url}`, `{tags}`,
+`{sentence-furigana}`, and the clipboard markers. It leaves them empty. On
+Windows, the preview shows the markers that are not available.
+
 Click **Apply** after you change the field map. To add the current word,
 use the Contextual Popup Action Bar (`+ Add`, `Edit & Add`, `Copy`, `Sentence`,
 `Snip`, `Snip & Lookup`, `Back`, `×`) or press the **Add current result to Anki**

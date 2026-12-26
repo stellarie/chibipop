@@ -1645,6 +1645,12 @@ heading, numbered only when the Dictionary contributes more than one definition.
 Per issue #100, a single definition arrives unnumbered on both sources.
 The HTML glossary must separate its Dictionary heading from a lone definition, including a selected definition.
 
+#### Yomitan markers — added 2026-12-25, live check pending
+
+The core tests resolve the markers of a Lapis field map that was made for Yomitan.
+Add one card with `{single-glossary-NAME}`, `{cloze-body}`, and `{popup-selection-text}` in the field map.
+Make sure that each field contains its own value, and that the glossary field stays complete.
+
 #### Manual add after a failed connection check — added 2026-09-20, live check pending
 
 The automated Windows handler test uses a local AnkiConnect fixture.

@@ -481,7 +481,8 @@ fn note_payload_with_map(
     separator: Separator,
     field_map: &[crate::config::FieldMapping],
 ) -> (String, HashMap<String, String>) {
-    if selection.is_empty() || !routes_main_definition(field_map) {
+    let own_field = crate::anki::field_map_routes_selection_text(field_map);
+    if selection.is_empty() || !(own_field || routes_main_definition(field_map)) {
         return note_payload(
             p,
             first_dict_only,
@@ -511,11 +512,15 @@ fn note_payload_with_map(
         separator,
         include_dictionary_name,
     );
-    if let Some(v) = sel.get("main_definition") {
-        fields.insert("main_definition".to_string(), v.clone());
-    }
-    if let Some(v) = sel.get("main_definition_html") {
-        fields.insert("main_definition_html".to_string(), v.clone());
+    let selected: &[&str] = if own_field {
+        &[crate::anki::SELECTION_TEXT]
+    } else {
+        &["main_definition", "main_definition_html"]
+    };
+    for &source in selected {
+        if let Some(v) = sel.get(source) {
+            fields.insert(source.to_string(), v.clone());
+        }
     }
     if let Some(sentence) = &p.sentence {
         let surface = p.surface.as_ref().and_then(OcrSurface::as_str);
@@ -4094,6 +4099,25 @@ mod tests {
         let (_, trimmed) = note_payload(&p, true, true, &empty, Separator::Ellipsis);
         let first = trimmed.get("glossary").expect("glossary field");
         assert!(first.contains("cat") && !first.contains("feline"), "{first}");
+
+        // A selected-text field leaves the glossary whole.
+        let map = |source: &str| {
+            vec![crate::config::FieldMapping { anki_field: "F".into(), source: source.into() }]
+        };
+        let mut selected = CardSelection::default();
+        let feline = &p.top.as_ref().unwrap().blocks[1].entries[0].doc;
+        selected.set_entry(1, extent(feline, RoleFilter::CARD).unwrap(), true);
+        for (source, main) in [("{popup-selection-text}", "cat"), ("{main_definition}", "feline")] {
+            let (_, fields) = note_payload_with_map(
+                &p, false, false, &selected, Separator::Ellipsis, &map(source),
+            );
+            assert!(fields["glossary"].contains("cat"), "{source}");
+            assert_eq!(main, fields["main_definition"], "{source}");
+            assert_eq!(
+                Some("feline"),
+                crate::anki::resolve_field_value(source, &fields).as_deref(),
+            );
+        }
 
         // Without a top card, the payload has nothing to add.
         p.top = None;
