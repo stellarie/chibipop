@@ -699,15 +699,15 @@ pub fn gui_add_note(
 }
 
 /// Adds or updates a note from pre-mapped fields.
-/// An empty value clears only a row of `field_map`.
+/// `overwrite_rows` turns updates on.
+/// An empty value clears only one of these rows.
 pub fn write_mapped_note(
     url: &str,
     deck: &str,
     model: &str,
     mapped: &[(String, String)],
-    field_map: &[crate::config::FieldMapping],
     picture: Option<&NotePicture>,
-    overwrite_duplicates: bool,
+    overwrite_rows: Option<&[crate::config::FieldMapping]>,
     expression: &str,
 ) -> Result<WriteResult> {
     let add_mapped = || -> Result<WriteResult> {
@@ -742,9 +742,9 @@ pub fn write_mapped_note(
             .context("addNote did not return a note ID")?;
         Ok(WriteResult::Added(id))
     };
-    if !overwrite_duplicates || expression.is_empty() {
+    let Some(overwrite_rows) = overwrite_rows.filter(|_| !expression.is_empty()) else {
         return add_mapped();
-    }
+    };
     let model_fields = model_field_names(url, model)?;
     let first_field = model_fields.first().context("the note type has no fields")?;
     let first_value = mapped
@@ -782,7 +782,7 @@ pub fn write_mapped_note(
                 let clears = |m: &crate::config::FieldMapping| {
                     m.anki_field == *k && source_is_known(&m.source)
                 };
-                if v.is_empty() && !field_map.iter().any(clears) {
+                if v.is_empty() && !overwrite_rows.iter().any(clears) {
                     continue;
                 }
                 if let Some(name) = canonical_field_name(&model_fields, k) {
@@ -1526,7 +1526,7 @@ mod tests {
             let input = write_input();
             let result = if edited {
                 let mapped = preview_mapped_fields(&input, &map);
-                write_mapped_note(&server.url, "Default", "Basic", &mapped, rows, None, true, "猫")
+                write_mapped_note(&server.url, "Default", "Basic", &mapped, None, Some(rows), "猫")
             } else {
                 write_note(&server.url, "Default", "Basic", &input, rows, None, true)
             }
