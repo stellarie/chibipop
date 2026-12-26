@@ -443,7 +443,8 @@ these Yomitan markers:
 | `{frequencies}` | the same as `frequency` |
 | `{frequency-harmonic-rank}`, `{frequency-average-rank}` | the same as `frequency`, or `9999999` for a word without one |
 | `{dictionary}`, `{dictionary-alias}` | the name of the first dictionary |
-| `{part-of-speech}`, `{conjugation}` | the word class and the inflection steps |
+| `{part-of-speech}` | the word class, if the dictionary supplies it as a tag |
+| `{conjugation}` | the inflection steps |
 
 Write `NAME` as chibipop shows the dictionary name, or copy the Yomitan form.
 The Yomitan form has small letters, `-` for each space, and no punctuation.
