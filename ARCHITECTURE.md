@@ -411,7 +411,8 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - **Anki and mining** (Windows) use `canAddNotesWithErrorDetail` duplicate checks, `<br>`
   glossary newlines, kana-only pitch fallback (`pitch_positions`/`pitch_categories`),
   `main_definition`/`main_definition_html`, dynamic `{expression}[{reading}]` templates
-  with live preview, `anki.edit_before_add` with the Tauri Anki Card Editor modal, and
+  with live preview, Yomitan markers (`anki::source_value`, and `lib/ankiFields.ts` for the
+  preview), `anki.edit_before_add` with the Tauri Anki Card Editor modal, and
   Auto-window mining screenshots (capturing the window under the lookup anchor by default,
   with sticky window or crop override).
 - **MeikiOCR 1-click install** (Windows) is opt-in inside the MeikiOCR Extensions row. It
