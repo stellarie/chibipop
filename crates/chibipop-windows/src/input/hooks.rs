@@ -10,7 +10,7 @@ use crate::geom::PhysPoint;
 use anyhow::{anyhow, Context, Result};
 use std::collections::VecDeque;
 use std::panic::catch_unwind;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
@@ -35,16 +35,6 @@ static LAST_ACCEPTED: AtomicI64 = AtomicI64::new(NO_POINT);
 /// Stores one candidate point when one exists.
 static PENDING: AtomicI64 = AtomicI64::new(NO_POINT);
 
-/// The main thread resets this flag on each tick.
-/// A stuck `true` value blocks every wheel event.
-static SCROLL_ARMED: AtomicBool = AtomicBool::new(false);
-
-/// Stores wheel delta while capture is armed.
-static PENDING_SCROLL: AtomicI32 = AtomicI32::new(0);
-
-/// Arms click capture on the popup area.
-static CLICK_ARMED: AtomicBool = AtomicBool::new(false);
-
 /// Watches an outside button press while a Press-mode popup is visible.
 /// The observer never swallows the click because an outside click in Press mode
 /// is the user's click on another window. Chibipop only adds a hide action.
@@ -59,56 +49,6 @@ static SWALLOWED_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
 /// Stores one outside button press in screen coordinates.
 static PENDING_OUTSIDE: AtomicI64 = AtomicI64::new(NO_POINT);
-
-/// This state stores button bits while the pointer is held.
-static POINTER_BUTTONS: AtomicU8 = AtomicU8::new(0);
-
-/// This state stores the latest move while a popup button is held.
-static PENDING_POINTER_MOVE: AtomicI64 = AtomicI64::new(NO_POINT);
-
-/// This constant limits the queue of edges from the hook to the pump.
-const POINTER_QUEUE_CAPACITY: usize = 32;
-
-/// A `PointerButton` represents one physical mouse button that the popup can consume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PointerButton {
-    Left,
-    Right,
-}
-
-/// A `PointerEvent` represents one button edge that the low-level mouse hook captures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PointerEvent {
-    pub button: PointerButton,
-    pub down: bool,
-    pub point: PhysPoint,
-}
-
-/// This queue stores button edges until the message loop drains them.
-static POINTER_EVENTS: LazyLock<Mutex<VecDeque<PointerEvent>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::with_capacity(POINTER_QUEUE_CAPACITY)));
-
-fn pointer_events() -> &'static Mutex<VecDeque<PointerEvent>> {
-    &POINTER_EVENTS
-}
-
-fn pointer_button_bit(button: PointerButton) -> u8 {
-    match button {
-        PointerButton::Left => 1,
-        PointerButton::Right => 2,
-    }
-}
-
-fn queue_pointer_event(event: PointerEvent) {
-    let mut queue = pointer_events().lock().unwrap_or_else(|e| e.into_inner());
-    if queue.len() == POINTER_QUEUE_CAPACITY {
-        queue.pop_front();
-    }
-    queue.push_back(event);
-}
-
-/// Defines the number of `WHEEL_DELTA` units from `winuser.h`.
-const WHEEL_DELTA_UNITS: i32 = 120;
 
 
 /// One configured action edge delivered to the pump.
@@ -407,10 +347,6 @@ unsafe fn record_mouse_move(lparam: LPARAM) {
         y: data.pt.y,
     };
 
-    if POINTER_BUTTONS.load(Ordering::SeqCst) != 0 {
-        PENDING_POINTER_MOVE.store(pack(p), Ordering::SeqCst);
-    }
-
     if selection_active() {
         return;
     }
@@ -499,22 +435,6 @@ pub(crate) fn search_keyboard_test_guard() -> impl Sized {
 }
 
 
-/// This function stores one popup button edge in screen coordinates.
-unsafe fn record_pointer_event(button: PointerButton, down: bool, lparam: LPARAM) {
-    // SAFETY: `mouse_hook_proc` calls this only when `code >= 0` and the
-    // message is one of the four button edges below. The `WH_MOUSE_LL`
-    // contract guarantees a valid, aligned `MSLLHOOKSTRUCT` for this call.
-    let data = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-    let point = PhysPoint { x: data.pt.x, y: data.pt.y };
-    let bit = pointer_button_bit(button);
-    if down {
-        POINTER_BUTTONS.fetch_or(bit, Ordering::SeqCst);
-    } else {
-        POINTER_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
-    }
-    queue_pointer_event(PointerEvent { button, down, point });
-}
-
 /// The pump checks actual rectangles because arming can lag cursor motion.
 fn record_outside_click(point: PhysPoint) {
     if OUTSIDE_WATCH.load(Ordering::SeqCst) {
@@ -578,25 +498,8 @@ unsafe fn outside_release_from_lparam(message: u32, lparam: LPARAM) -> bool {
     outside_release(outside_button_bit(message, data.mouseData >> 16))
 }
 
-/// Stores one wheel event's delta.
-unsafe fn record_wheel(lparam: LPARAM) {
-    // SAFETY: `mouse_hook_proc` calls this only when `code >= 0` and
-    // `wparam == WM_MOUSEWHEEL`. The `WH_MOUSE_LL` contract guarantees that
-    // `lparam` points to a valid, aligned `MSLLHOOKSTRUCT` for this call.
-    let data = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-    accumulate_wheel((data.mouseData >> 16) as i16 as i32);
-}
-
-/// Stores wheel delta values without Win32 calls.
-fn accumulate_wheel(delta: i32) {
-    let _ = PENDING_SCROLL.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
-        Some(v.saturating_add(delta))
-    });
-}
-
 /// Handles `WH_MOUSE_LL` events.
 ///
-/// An armed wheel event returns before the next hook receives it.
 /// An outside Press-mode click reaches the next hook because it belongs to
 /// another window. Chibipop only adds a hide action.
 /// [`OUTSIDE_SWALLOW`] consumes it instead.
@@ -615,43 +518,14 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             WM_MOUSEMOVE => {
                 let _ = catch_unwind(|| unsafe { record_mouse_move(lparam) });
             }
-            WM_LBUTTONDOWN if CLICK_ARMED.load(Ordering::SeqCst) => {
-                let _ = catch_unwind(|| unsafe {
-                    record_pointer_event(PointerButton::Left, true, lparam)
-                });
-                return LRESULT(1);
-            }
-            WM_LBUTTONUP if CLICK_ARMED.load(Ordering::SeqCst) => {
-                let _ = catch_unwind(|| unsafe {
-                    record_pointer_event(PointerButton::Left, false, lparam)
-                });
-                return LRESULT(1);
-            }
-            WM_RBUTTONDOWN if CLICK_ARMED.load(Ordering::SeqCst) => {
-                let _ = catch_unwind(|| unsafe {
-                    record_pointer_event(PointerButton::Right, true, lparam)
-                });
-                return LRESULT(1);
-            }
-            WM_RBUTTONUP if CLICK_ARMED.load(Ordering::SeqCst) => {
-                let _ = catch_unwind(|| unsafe {
-                    record_pointer_event(PointerButton::Right, false, lparam)
-                });
-                return LRESULT(1);
-            }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                if !CLICK_ARMED.load(Ordering::SeqCst)
-                    && OUTSIDE_WATCH.load(Ordering::SeqCst) =>
+                if OUTSIDE_WATCH.load(Ordering::SeqCst) =>
             {
                 if catch_unwind(|| unsafe { outside_press_from_lparam(message, lparam) })
                     .unwrap_or(false)
                 {
                     return LRESULT(1);
                 }
-            }
-            WM_MOUSEWHEEL if SCROLL_ARMED.load(Ordering::SeqCst) => {
-                let _ = catch_unwind(|| unsafe { record_wheel(lparam) });
-                return LRESULT(1);
             }
             _ => {}
         }
@@ -789,66 +663,6 @@ impl Hooks {
         }
     }
 
-    /// Arms or disarms wheel capture.
-    pub fn set_scroll_armed(armed: bool) {
-        if SCROLL_ARMED.swap(armed, Ordering::SeqCst) != armed {
-            eprintln!("chibipop: action=set_scroll_armed armed={armed}");
-        }
-    }
-
-    /// Returns whether wheel capture is armed.
-    pub fn scroll_armed() -> bool {
-        SCROLL_ARMED.load(Ordering::SeqCst)
-    }
-
-
-    /// Takes only complete wheel notches.
-    ///
-    /// The rest of the delta stays stored.
-    pub fn take_whole_notches() -> i32 {
-        let mut whole = 0;
-        // Only the successful `try_update` call stores the remainder.
-        let _ = PENDING_SCROLL.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
-            let remainder = v % WHEEL_DELTA_UNITS;
-            whole = (v - remainder) / WHEEL_DELTA_UNITS;
-            Some(remainder)
-        });
-        whole
-    }
-
-    /// Drops all accumulated wheel delta.
-    pub fn discard_scroll() {
-        PENDING_SCROLL.store(0, Ordering::SeqCst);
-    }
-
-    /// This function arms or disarms popup pointer capture.
-    pub fn set_click_armed(armed: bool) {
-        let changed = CLICK_ARMED.swap(armed, Ordering::SeqCst) != armed;
-        if changed {
-            eprintln!("chibipop: action=set_click_armed armed={armed}");
-        }
-        if changed && !armed {
-            POINTER_BUTTONS.store(0, Ordering::SeqCst);
-        }
-        if changed {
-            pointer_events()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            PENDING_POINTER_MOVE.store(NO_POINT, Ordering::SeqCst);
-        }
-    }
-
-    /// Clears held pointer state.
-    pub fn discard_pointer_state() {
-        POINTER_BUTTONS.store(0, Ordering::SeqCst);
-        pointer_events()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        PENDING_POINTER_MOVE.store(NO_POINT, Ordering::SeqCst);
-    }
-
     /// Watches outside button presses while a Press-mode popup is visible.
     ///
     /// The observer never swallows the click because an outside click in Press
@@ -871,22 +685,6 @@ impl Hooks {
         let v = PENDING_OUTSIDE.swap(NO_POINT, Ordering::SeqCst);
         (v != NO_POINT).then(|| unpack(v))
     }
-
-    /// This function takes all queued popup button edges in callback order.
-    pub fn take_pointer_events() -> Vec<PointerEvent> {
-        pointer_events()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain(..)
-            .collect()
-    }
-
-    /// This function takes the latest popup move when a button was held since the last tick.
-    pub fn take_pointer_move() -> Option<PhysPoint> {
-        let v = PENDING_POINTER_MOVE.swap(NO_POINT, Ordering::SeqCst);
-        (v != NO_POINT).then(|| unpack(v))
-    }
-
 
     /// Takes the stored candidate point.
     ///
@@ -1011,14 +809,6 @@ impl Hooks {
 impl Drop for Hooks {
     /// Stops the hook message thread.
     fn drop(&mut self) {
-        SCROLL_ARMED.store(false, Ordering::SeqCst);
-        CLICK_ARMED.store(false, Ordering::SeqCst);
-        POINTER_BUTTONS.store(0, Ordering::SeqCst);
-        pointer_events()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        PENDING_POINTER_MOVE.store(NO_POINT, Ordering::SeqCst);
         BACK_ARMED.store(false, Ordering::SeqCst);
         let posted = stop_hook_thread(self.thread_id);
         if let Some(worker) = self.worker.take() {
@@ -1067,13 +857,7 @@ fn run_hook_thread(startup_tx: mpsc::Sender<HookStartup>) {
 mod tests {
     use super::*;
 
-    /// The tests share the wheel state.
-    static WHEEL_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn wheel_guard() -> std::sync::MutexGuard<'static, ()> {
-        WHEEL_STATE.lock().unwrap_or_else(|e| e.into_inner())
-    }
-    /// The tests share the popup pointer queue.
+    /// The tests share the outside-click state.
     static POINTER_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn pointer_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -1106,40 +890,8 @@ mod tests {
     }
 
     #[test]
-    fn armed_pointer_edges_are_swallowed_and_queued() {
-        let _g = pointer_guard();
-        Hooks::set_click_armed(false);
-        Hooks::set_click_armed(true);
-        let edges = [
-            (WM_LBUTTONDOWN, PointerButton::Left, true, POINT { x: 10, y: 20 }),
-            (WM_LBUTTONUP, PointerButton::Left, false, POINT { x: 11, y: 21 }),
-            (WM_RBUTTONDOWN, PointerButton::Right, true, POINT { x: 12, y: 22 }),
-            (WM_RBUTTONUP, PointerButton::Right, false, POINT { x: 13, y: 23 }),
-        ];
-        for &(message, _, _, point) in &edges {
-            let data = MSLLHOOKSTRUCT {
-                pt: point,
-                ..Default::default()
-            };
-            let lparam = LPARAM(&data as *const MSLLHOOKSTRUCT as isize);
-            // SAFETY: `data` is live and aligned for this callback, like the
-            // structure supplied by the low-level mouse hook.
-            let result = unsafe { mouse_hook_proc(0, WPARAM(message as usize), lparam) };
-            assert_eq!(1, result.0, "an armed button edge must be swallowed");
-        }
-        let got = Hooks::take_pointer_events();
-        let want: Vec<_> = edges
-            .into_iter()
-            .map(|(_, button, down, point)| PointerEvent { button, down, point: PhysPoint { x: point.x, y: point.y } })
-            .collect();
-        assert_eq!(want, got);
-        Hooks::set_click_armed(false);
-    }
-
-    #[test]
     fn outside_swallow_consumes_the_press_and_its_release() {
         let _g = pointer_guard();
-        Hooks::set_click_armed(false);
         SWALLOWED_BUTTONS.store(0, Ordering::SeqCst);
         let point = PhysPoint { x: 10, y: 20 };
         let left = outside_button_bit(WM_LBUTTONDOWN, 0);
@@ -1167,47 +919,6 @@ mod tests {
         assert_eq!(outside_button_bit(WM_XBUTTONDOWN, 2), outside_button_bit(WM_XBUTTONUP, 2));
         Hooks::set_outside_swallow(false);
         SWALLOWED_BUTTONS.store(0, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn wheel_notches_bank_their_sub_notch_remainder() {
-        let _g = wheel_guard();
-        Hooks::discard_scroll();
-
-        // Exact multiples leave no remainder.
-        accumulate_wheel(240);
-        assert_eq!(2, Hooks::take_whole_notches());
-        assert_eq!(
-            0,
-            Hooks::take_whole_notches(),
-            "nothing should be left over"
-        );
-
-        // High-resolution deltas must combine before they form a notch.
-
-        accumulate_wheel(40);
-        assert_eq!(0, Hooks::take_whole_notches(), "40 is not yet a notch");
-        accumulate_wheel(40);
-        assert_eq!(0, Hooks::take_whole_notches(), "80 is not yet a notch");
-        accumulate_wheel(40);
-        assert_eq!(
-            1,
-            Hooks::take_whole_notches(),
-            "40+40+40 is one whole notch"
-        );
-        assert_eq!(0, Hooks::take_whole_notches());
-
-        // The remainder keeps the sign of the dividend.
-        accumulate_wheel(-140);
-        assert_eq!(-1, Hooks::take_whole_notches());
-        accumulate_wheel(-100);
-        assert_eq!(-1, Hooks::take_whole_notches(), "-20 banked plus -100");
-        assert_eq!(0, Hooks::take_whole_notches());
-
-        // The test discards the accumulator and drops the remainder.
-        accumulate_wheel(80);
-        Hooks::discard_scroll();
-        assert_eq!(0, Hooks::take_whole_notches());
     }
 
     fn configured_bind(

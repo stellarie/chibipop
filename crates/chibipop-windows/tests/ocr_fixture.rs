@@ -15,26 +15,18 @@ use chibipop::text::layout::resolve;
 const FIX_W: i32 = 400;
 const FIX_H: i32 = 120;
 
-fn fixture() -> Option<Vec<u8>> {
+fn fixture() -> Vec<u8> {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/japanese_bgra.bin");
-    std::fs::read(p).ok()
+    std::fs::read(&p).unwrap_or_else(|e| panic!("failed to read fixture {}: {e}", p.display()))
 }
 
 #[test]
+#[ignore = "requires desktop WinRT OCR runtime"]
 fn real_engine_reads_the_fixture_and_boxes_every_character() {
-    let Some(buf) = fixture() else {
-        eprintln!("SKIP: tests/fixtures/japanese_bgra.bin not present");
-        return;
-    };
-    let built = chibipop_windows::text::ocr::WinrtOcr::new("ja");
-    let source = match built {
-        Ok(source) => source,
-        Err(_) => {
-            eprintln!("SKIP: no Japanese OCR engine available");
-            return;
-        }
-    };
+    let buf = fixture();
+    let source = chibipop_windows::text::ocr::WinrtOcr::new("ja")
+        .expect("Japanese WinRT OCR engine must be available for this integration test");
 
     let lines = chibipop_windows::text::ocr::recognise(source.engine(), &buf, FIX_W, FIX_H)
         .expect("the engine must accept a Bgra8 buffer in capture.rs's format");
@@ -56,15 +48,29 @@ fn real_engine_reads_the_fixture_and_boxes_every_character() {
         }
     }
 
-    // The center of the first recognized word must resolve to
-    // that same word. The fixture frame is the capture box.
+    // A point near the leading edge of the first recognized word must resolve to
+    // the start of that word. The fixture frame is the capture box.
     let first = &lines[0].words[0];
     let frame = chibipop::geom::PhysRect { x: 0, y: 0, w: FIX_W, h: FIX_H };
-    let hit = resolve(&lines, first.rect.center(), frame, true).expect("the word center must resolve");
+    let leading = chibipop::geom::PhysPoint {
+        x: first.rect.x + 1.min(first.rect.w - 1),
+        y: first.rect.center().y,
+    };
+    let hit = resolve(&lines, leading, frame, true).expect("the word leading edge must resolve");
     assert!(
         hit.span.text[hit.span.cursor_byte_offset..].starts_with(&first.text),
         "expected the span to start at {:?}, got {:?}",
         first.text,
         &hit.span.text[hit.span.cursor_byte_offset..]
     );
+
+    // For a multi-character word, the center resolves to an internal offset.
+    if first.text.chars().count() > 1 {
+        let mid = resolve(&lines, first.rect.center(), frame, true)
+            .expect("the word center must resolve");
+        assert!(
+            mid.span.cursor_byte_offset < mid.span.text.len(),
+            "internal offset must point inside the resolved span"
+        );
+    }
 }

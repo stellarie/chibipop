@@ -204,16 +204,10 @@ fn ranges<'a>(
     })
 }
 
-/// Finds the line that contains UTF-16 position `at`.
-fn line_of(lines: &[DWRITE_LINE_METRICS], at: u32) -> usize {
-    let mut end = 0u32;
-    for (i, line) in lines.iter().enumerate() {
-        end += line.length;
-        if at < end {
-            return i;
-        }
-    }
-    lines.len().saturating_sub(1)
+/// Finds the line that contains UTF-16 position `at` using cumulative line endpoints.
+fn line_of_ends(line_ends: &[u32], at: u32) -> usize {
+    let idx = line_ends.partition_point(|&end| end <= at);
+    idx.min(line_ends.len().saturating_sub(1))
 }
 
 /// Gives the rects that the range `[at, at + len)` fills.
@@ -279,6 +273,7 @@ impl TextMeasure for Measurer<'_> {
         lines.truncate(got as usize);
 
         let mut rects = Vec::new();
+        let mut line_ends = Vec::with_capacity(lines.len());
         let (mut y, mut start) = (0.0f32, 0u32);
         for line in &lines {
             // The width excludes whitespace at the end, so a line's width has the same meaning as
@@ -293,6 +288,7 @@ impl TextMeasure for Measurer<'_> {
             out.lines.push(LineBox { y, w, h: line.height, baseline: line.baseline });
             y += line.height;
             start += line.length;
+            line_ends.push(start);
         }
         // Each counted line gets one line box, no matter how many lines DirectWrite fills.
         // Core still adds the gap after an empty run in either case.
@@ -306,9 +302,10 @@ impl TextMeasure for Measurer<'_> {
             }
             hit_range(&layout, range.startPosition, range.length, lines.len(), &mut rects)
                 .map_err(refused)?;
+            let span_start = out.spans.len();
             for rect in &rects {
-                let line = line_of(&lines, rect.textPosition) as u32;
-                match out.spans.iter_mut().rev().find(|b| b.span == i as u32 && b.line == line) {
+                let line = line_of_ends(&line_ends, rect.textPosition) as u32;
+                match out.spans[span_start..].iter_mut().rev().find(|b| b.line == line) {
                     // Each span gets one box on each line.
                     // A bidirectional split reports the same line twice, so the code unions both
                     // reports.
@@ -1264,6 +1261,23 @@ mod hover_tests {
         assert!(glyph.w > 0.0 && glyph.h > 0.0);
         let point = (elem.pen.0 + glyph.x + glyph.w / 2.0, elem.pen.1 + glyph.y + glyph.h / 2.0);
         assert_eq!(scene.hover_query(point, 0.0, &theme.font_name, &mut text.measurer()).unwrap(), Some("犬は鳥を見る".into()));
+    }
+
+    #[test]
+    fn line_of_ends_matches_cumulative_line_boundaries() {
+        let ends = [3u32, 8, 10];
+        assert_eq!(line_of_ends(&ends, 0), 0);
+        assert_eq!(line_of_ends(&ends, 2), 0);
+        assert_eq!(line_of_ends(&ends, 3), 1);
+        assert_eq!(line_of_ends(&ends, 7), 1);
+        assert_eq!(line_of_ends(&ends, 8), 2);
+        assert_eq!(line_of_ends(&ends, 9), 2);
+        assert_eq!(line_of_ends(&ends, 10), 2);
+        assert_eq!(line_of_ends(&ends, 99), 2);
+
+        // Zero-length first line still maps position 0 to the next line.
+        assert_eq!(line_of_ends(&[0, 5], 0), 1);
+        assert_eq!(line_of_ends(&[], 0), 0);
     }
 }
 

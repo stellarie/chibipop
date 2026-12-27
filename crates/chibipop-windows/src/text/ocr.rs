@@ -35,12 +35,29 @@ const OCR_TIMEOUT: Duration = Duration::from_secs(5);
 const WINRT_UPSCALE: i32 = 2;
 
 fn word_rect_to_input(x: f32, y: f32, w: f32, h: f32) -> PhysRect {
-    PhysRect { x: x as i32, y: y as i32, w: w as i32, h: h as i32 }
-        .scaled_down(WINRT_UPSCALE)
+    let scale = WINRT_UPSCALE as f32;
+    let x0 = (x / scale).floor() as i32;
+    let y0 = (y / scale).floor() as i32;
+    let x1 = ((x + w) / scale).ceil() as i32;
+    let y1 = ((y + h) / scale).ceil() as i32;
+    PhysRect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(1),
+        h: (y1 - y0).max(1),
+    }
 }
 
 /// Runs WinRT OCR and maps rects to input pixels.
 pub fn recognise(engine: &OcrEngine, buf: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>> {
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(u32::MAX) as i32;
+    let sw_check = w.saturating_mul(WINRT_UPSCALE);
+    let sh_check = h.saturating_mul(WINRT_UPSCALE);
+    if w <= 0 || h <= 0 || sw_check > max_dim || sh_check > max_dim {
+        anyhow::bail!(
+            "upscaled OCR image ({sw_check}x{sh_check}) exceeds WinRT limit ({max_dim}px)"
+        );
+    }
     let (scaled, sw, sh) = chibipop::text::source::upscale_by(buf, w, h, WINRT_UPSCALE);
     let ibuffer = CryptographicBuffer::CreateFromByteArray(&scaled)
         .context("wrapping the pixel buffer")?;
@@ -276,6 +293,19 @@ mod tests {
         assert_eq!(
             word_rect_to_input(20.0, 40.0, 60.0, 24.0),
             PhysRect { x: 10, y: 20, w: 30, h: 12 }
+        );
+        // 1px-wide and fractional boxes map with floor/ceil and keep positive dimensions.
+        assert_eq!(
+            word_rect_to_input(21.0, 41.0, 1.0, 1.0),
+            PhysRect { x: 10, y: 20, w: 1, h: 1 }
+        );
+        assert_eq!(
+            word_rect_to_input(20.5, 40.5, 1.0, 1.0),
+            PhysRect { x: 10, y: 20, w: 1, h: 1 }
+        );
+        assert_eq!(
+            word_rect_to_input(20.0, 40.0, 0.0, 0.0),
+            PhysRect { x: 10, y: 20, w: 1, h: 1 }
         );
     }
 }

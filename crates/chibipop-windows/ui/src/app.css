@@ -416,14 +416,6 @@ body,
   letter-spacing: 0.04em;
 }
 
-.toolbar-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
 .toggle-switch {
   position: relative;
   display: inline-flex;

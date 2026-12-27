@@ -1,6 +1,6 @@
 //! Dictionary database inspection, WAL edits, rebuild, and reindex.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use chibipop::config::Config;
 use chibipop::dict::edit;
 use chibipop::dict::reindex;
@@ -10,11 +10,7 @@ use chibipop::library::{Library, Role, Roles};
 use chibipop::present::DictInfo;
 use chibipop::settings::{self, SettingsForm};
 use rusqlite::Connection;
-use std::io::{BufRead, BufReader, Read};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// Loads the installed dictionary metadata from `db_path` if it exists.
 pub fn load_dict_infos(db_path: &Path) -> Vec<DictInfo> {
@@ -100,15 +96,18 @@ pub fn is_wal(db_path: &Path) -> bool {
 }
 
 /// Removes the database file and any SQLite WAL/SHM sidecars.
-fn remove_db_files(db_path: &Path) {
+fn remove_db_files(db_path: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let mut os = db_path.as_os_str().to_os_string();
         os.push(suffix);
         let path = PathBuf::from(os);
-        if path.is_file() {
-            let _ = std::fs::remove_file(&path);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
     }
+    Ok(())
 }
 
 /// Clears all entries in `lib_dir` and removes DB files.
@@ -128,7 +127,7 @@ pub(crate) fn wipe_library_and_db(lib_dir: &Path, db_path: &Path) -> Result<()> 
             }
         }
     }
-    remove_db_files(db_path);
+    remove_db_files(db_path)?;
     Ok(())
 }
 
@@ -147,7 +146,6 @@ where
         return Ok(false);
     }
 
-    let pre_lib = Library::load(library_dir).ok();
     let pending = if form.has_staged() {
         on_progress("Staging dictionary archives...");
         Some(settings::stage_into_library(form, library_dir)?)
@@ -155,37 +153,48 @@ where
         None
     };
 
+    // Use the staged Library directly while `pending` is active so we never
+    // trigger `Library::load` -> `restore_quarantined` mid-Apply (F-20).
+    let loaded_lib;
+    let (pre_lib, active_lib): (Option<&Library>, &Library) = match pending.as_ref() {
+        Some(p) => (Some(p.before()), p.library()),
+        None => {
+            loaded_lib = Library::load(library_dir).context("reading dictionary library")?;
+            (Some(&loaded_lib), &loaded_lib)
+        }
+    };
+
     let result = if !db_path.is_file() || !is_wal(db_path) {
-        let has_terms = Library::load(library_dir)
-            .is_ok_and(|lib| lib.entries.iter().any(|e| e.roles.has(Role::Terms)));
+        let has_terms = active_lib.entries.iter().any(|e| e.roles.has(Role::Terms));
         if has_terms {
             on_progress("Building dictionary database...");
             rebuild_full(chibipop_exe, library_dir, db_path, &mut on_progress)
         } else {
-            remove_db_files(db_path);
-            Ok(())
+            remove_db_files(db_path)
         }
     } else {
-        apply_wal_edits(form, library_dir, pre_lib.as_ref(), db_path, &mut on_progress)
+        apply_wal_edits(form, library_dir, pre_lib, active_lib, db_path, &mut on_progress)
     };
 
     match result {
         Ok(()) => {
             if let Some(p) = pending {
-                let _ = p.commit();
+                p.commit().context("committing staged library changes")?;
             }
             Ok(true)
         }
         Err(e) => {
             if let Some(p) = pending {
-                let _ = p.rollback();
+                if let Err(rb) = p.rollback() {
+                    return Err(e.context(format!("and rolling back staged library changes failed: {rb:#}")));
+                }
             }
             Err(e)
         }
     }
 }
 
-/// Runs `chibipop.exe build-dict` into a temporary file and renames it into place.
+/// Runs `chibipop.exe build-dict` into a temporary file and swaps it into place.
 pub(crate) fn rebuild_full<F>(
     chibipop_exe: &Path,
     library_dir: &Path,
@@ -195,65 +204,19 @@ pub(crate) fn rebuild_full<F>(
 where
     F: FnMut(&str),
 {
-    if !chibipop_exe.is_file() {
-        bail!("chibipop.exe not found at {}", chibipop_exe.display());
-    }
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let mut tmp_name = db_path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    if tmp.exists() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-
-    let mut child = Command::new(chibipop_exe)
-        .arg("build-dict")
-        .arg("--library")
-        .arg(library_dir)
-        .arg("--out")
-        .arg(&tmp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .spawn()
-        .with_context(|| format!("starting {}", chibipop_exe.display()))?;
-
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
-            if !line.trim().is_empty() {
-                on_progress(&line);
-            }
+    crate::rebuild::run_sync(chibipop_exe, library_dir, db_path, |line| {
+        if !line.trim().is_empty() {
+            on_progress(line);
         }
-    }
-    let mut stderr_text = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut stderr_text);
-    }
-    let status = child.wait().context("waiting for build-dict")?;
-    if !status.success() {
-        let _ = std::fs::remove_file(&tmp);
-        let tail = stderr_text
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("build-dict failed");
-        bail!("{tail}");
-    }
-    remove_db_files(db_path);
-    std::fs::rename(&tmp, db_path)
-        .with_context(|| format!("replacing {}", db_path.display()))?;
-    Ok(())
+    })
 }
 
-/// Applies staged additions and removals in place on a WAL database.
+/// Applies staged additions and removals in place on a WAL database inside a single transaction.
 fn apply_wal_edits<F>(
     form: &SettingsForm,
     library_dir: &Path,
     pre_lib: Option<&Library>,
+    lib: &Library,
     db_path: &Path,
     on_progress: &mut F,
 ) -> Result<()>
@@ -266,8 +229,11 @@ where
         .context("reading dictionary identities")?;
     let mut conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context("opening dictionary database")?;
-    let lib = Library::load(library_dir).context("reading dictionary library")?;
     let freqs: Vec<PathBuf> = lib.freq_paths(library_dir);
+
+    let tx = conn
+        .transaction()
+        .context("opening dictionary batch transaction")?;
 
     for name in &form.staged_removes {
         on_progress(&format!("Removing {name}..."));
@@ -279,10 +245,10 @@ where
             .map(|e| library_dir.join(&e.file))
             .unwrap_or_else(|| library_dir.join(name));
         if let Some(dict) = live_dicts.iter().find(|d| d.name == *name) {
-            edit::remove_dictionary(&mut conn, dict.dict_id, &archive)?;
+            edit::remove_dictionary_in_tx(&tx, dict.dict_id, &archive)?;
         }
         if entry.is_some_and(|e| e.roles == Roles::only(&[Role::Frequency])) {
-            edit::forget_source(&conn, &archive)?;
+            edit::forget_source(&tx, &archive)?;
         }
     }
 
@@ -296,9 +262,9 @@ where
             .map(|e| library_dir.join(&e.file))
             .unwrap_or_else(|| add.source.clone());
         if entry.is_some_and(|e| e.roles == Roles::only(&[Role::Frequency])) {
-            edit::record_source(&conn, &archive)?;
+            edit::record_source(&tx, &archive)?;
         } else {
-            edit::add_dictionary(&mut conn, &archive, &freqs, &|msg| {
+            edit::add_dictionary_in_tx(&tx, &archive, &freqs, &|msg| {
                 let _ = msg;
             })?;
         }
@@ -306,10 +272,12 @@ where
 
     if form.freq_changed {
         on_progress("Updating frequency ranks...");
-        edit::reapply_frequencies(&mut conn, &freqs, &|msg| {
+        edit::reapply_frequencies_in_tx(&tx, &freqs, &|msg| {
             let _ = msg;
         })?;
     }
+
+    tx.commit().context("committing dictionary batch edits")?;
     Ok(())
 }
 
@@ -333,4 +301,137 @@ where
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chibipop::settings::StagedAdd;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/yomitan")
+            .join(name)
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "chibipop-dict-ui-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn staged_removal_stays_removed_after_fresh_library_load() {
+        let root = temp_dir("f20");
+        let lib_dir = root.join("library");
+        let db_path = root.join("dict.sqlite");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+
+        let terms_src = fixture("terms.zip");
+        let mut lib = Library::default();
+        let entry = lib.import(&lib_dir, &terms_src).unwrap();
+        lib.save(&lib_dir).unwrap();
+
+        let term_path = lib_dir.join(&entry.file);
+        chibipop::dict::build::build(&[term_path], &[], &db_path, &|_| {}).unwrap();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let _: String = conn
+                .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+                .unwrap();
+        }
+        assert!(is_wal(&db_path));
+
+        let mut form = settings::from_config(&Config::default(), &[]);
+        form.staged_removes.push(entry.name.clone());
+
+        let applied = apply_staged_changes(
+            &form,
+            &lib_dir,
+            &db_path,
+            Path::new("nonexistent.exe"),
+            |_| {},
+        )
+        .unwrap();
+        assert!(applied);
+
+        // Fresh Library::load must NOT restore the removed archive from quarantine.
+        let reloaded = Library::load(&lib_dir).unwrap();
+        assert!(
+            reloaded.entries.is_empty(),
+            "removed archive reappeared after reload: {:?}",
+            reloaded.entries
+        );
+        assert!(!lib_dir.join(&entry.file).exists());
+        assert!(load_dict_infos(&db_path).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wal_batch_rolls_back_all_edits_when_later_operation_fails() {
+        let root = temp_dir("f21");
+        let lib_dir = root.join("library");
+        let db_path = root.join("dict.sqlite");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+
+        let terms_src = fixture("terms.zip");
+        let freq_src = fixture("freq.zip");
+
+        let mut lib = Library::default();
+        let installed = lib.import(&lib_dir, &terms_src).unwrap();
+        lib.save(&lib_dir).unwrap();
+
+        chibipop::dict::build::build(&[lib_dir.join(&installed.file)], &[], &db_path, &|_| {})
+            .unwrap();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let _: String = conn
+                .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+                .unwrap();
+        }
+        let before_dicts = load_dict_infos(&db_path);
+        assert_eq!(before_dicts.len(), 1);
+
+        // Build a batch with:
+        // 1. A valid removal of `installed`
+        // 2. A valid addition of `freq.zip`
+        // 3. A failing addition pointing to a missing/corrupt archive
+        let mut form = settings::from_config(&Config::default(), &[]);
+        form.staged_removes.push(installed.name.clone());
+        form.staged_adds.push(StagedAdd {
+            name: "Freq".to_string(),
+            source: freq_src.clone(),
+        });
+        form.staged_adds.push(StagedAdd {
+            name: "Broken".to_string(),
+            source: root.join("missing.zip"),
+        });
+
+        let err = apply_wal_edits(
+            &form,
+            &lib_dir,
+            Some(&lib),
+            &lib,
+            &db_path,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        let _ = err;
+
+        // The entire WAL transaction must have rolled back: original dict is still intact.
+        let after_dicts = load_dict_infos(&db_path);
+        assert_eq!(after_dicts.len(), 1);
+        assert_eq!(after_dicts[0].name, before_dicts[0].name);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

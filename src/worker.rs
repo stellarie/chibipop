@@ -11,7 +11,7 @@ use crate::lookup::enabled::EnabledDictionary;
 use crate::lookup::engine::LookupEngine;
 use crate::lookup::model::Dictionary;
 use crate::present::{self, DictInfo, OcrSurface, PresentConfig};
-use crate::text::layout::{CaptureSize, OcrLine, Orientation, Resolved};
+use crate::text::layout::{CaptureSize, Orientation, Resolved};
 use crate::text::mask::CaptureMask;
 use crate::text::sentence;
 use crate::text::{OcrEngine, RegionCapture, SettingsSnapshot, TextSource};
@@ -721,7 +721,7 @@ fn resolve_trigger(
         }
     };
     let sentence = || match state.sentence_mode {
-        SentenceMode::All => join_all_lines(&ocr_lines),
+        SentenceMode::All => crate::text::layout::join_lines(&ocr_lines),
         // `Static` reaches this point only when no region exists.
         // The `Sentence` mode reads the full sentence on add. This line is its fallback.
         SentenceMode::Line | SentenceMode::Static | SentenceMode::Sentence => {
@@ -787,7 +787,7 @@ fn resolve_static(
         engine,
         state,
         &resolved,
-        || join_all_lines(&lines),
+        || crate::text::layout::join_lines(&lines),
         Vec::new(),
         PresentLog { request_id: Some(id), outline_match: false },
     )
@@ -920,15 +920,6 @@ fn extract_sentence_line(text: &str, cursor_offset: usize) -> &str {
     text
 }
 
-/// Join OCR lines with newline characters.
-fn join_all_lines(lines: &[OcrLine]) -> String {
-    lines
-        .iter()
-        .map(|l| l.words.iter().map(|w| w.text.as_str()).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Run a Dictionary lookup without OCR.
 fn resolve_drilldown(
     id: RequestId,
@@ -977,6 +968,7 @@ fn resolve_drilldown(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::layout::OcrLine;
 
     #[test]
     fn popup_hover_uses_dictionary_prefixes_without_screen_text() {

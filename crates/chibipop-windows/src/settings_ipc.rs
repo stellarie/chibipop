@@ -204,8 +204,14 @@ pub enum ClientToDaemon {
     ReloadConfig,
     ReloadDictionary,
     ReloadOcr,
-    ReleaseDictionary,
-    ClearLookupCache,
+    ReleaseDictionary {
+        #[serde(default)]
+        request_id: u64,
+    },
+    ClearLookupCache {
+        #[serde(default)]
+        request_id: u64,
+    },
     OpenSearch { mode: String, profile_id: String },
     RestartApp,
     QuitApp,
@@ -276,6 +282,8 @@ pub enum ClientToDaemon {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToClient {
     Ack {
+        #[serde(default)]
+        request_id: u64,
         ok: bool,
         message: String,
     },

@@ -507,6 +507,7 @@ impl Library {
 pub struct Pending {
     dir: PathBuf,
     before: Library,
+    after: Library,
     added: Vec<String>,
     held: Vec<String>,
 }
@@ -517,9 +518,25 @@ impl Pending {
         Pending {
             dir: dir.to_path_buf(),
             before: before.clone(),
+            after: before.clone(),
             added: Vec::new(),
             held: Vec::new(),
         }
+    }
+
+    /// Record the staged library state after applying all pending mutations.
+    pub fn set_after(&mut self, after: Library) {
+        self.after = after;
+    }
+
+    /// Return the library state before staging began.
+    pub fn before(&self) -> &Library {
+        &self.before
+    }
+
+    /// Return the staged library state without reloading or restoring quarantine.
+    pub fn library(&self) -> &Library {
+        &self.after
     }
 
     /// Record an archive copied into the library.

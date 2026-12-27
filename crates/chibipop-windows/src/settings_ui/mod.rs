@@ -108,7 +108,7 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
         window_prefs_path,
         initial_tab: args.tab,
         ipc: ipc.clone(),
-        ack_waiter: Mutex::new(None),
+        ack_waiters: commands::AckWaiters::default(),
         inner: Mutex::new(InnerState {
             form,
             dicts,
@@ -141,13 +141,9 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
             if let Some(client) = ipc {
                 let handle = app.handle().clone();
                 client.spawn_reader(move |msg| match msg {
-                    DaemonToClient::Ack { ok, message } => {
+                    DaemonToClient::Ack { request_id, ok, message } => {
                         let st = handle.state::<AppState>();
-                        if let Ok(mut waiter) = st.ack_waiter.lock() {
-                            if let Some(tx) = waiter.take() {
-                                let _ = tx.send((ok, message));
-                            }
-                        };
+                        st.ack_waiters.resolve(request_id, ok, message);
                     }
                     DaemonToClient::RuntimeStatus {
                         scanning,
@@ -269,6 +265,13 @@ pub fn run(args: SettingsUiArgs) -> anyhow::Result<()> {
                             }
                         }) {
                             eprintln!("chibipop: scheduling popup capture hide: {e}");
+                            let state = handle.state::<AppState>();
+                            if let Some(ipc) = &state.ipc {
+                                let _ = ipc.send(&ClientToDaemon::PopupCaptureHidden {
+                                    request_id,
+                                    error: Some(format!("scheduling popup capture hide: {e}")),
+                                });
+                            }
                         }
                     }
                     DaemonToClient::PopupHideFrom { min_depth } => {

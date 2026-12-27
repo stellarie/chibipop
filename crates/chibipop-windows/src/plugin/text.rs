@@ -41,30 +41,87 @@ fn sanitize_candidates(text: &str, raw: Option<Vec<String>>) -> Option<Vec<Strin
 /// Map wire rectangles to OCR words. Do not add an offset.
 ///
 /// The wire rectangles already use image-local coordinates.
-fn to_ocr_lines(r: RecogniseResult) -> Vec<OcrLine> {
-    r.lines
-        .into_iter()
-        .map(|l| OcrLine {
-            words: l
-                .words
-                .into_iter()
-                .flatten()
-                .map(|word| {
-                    let candidates = sanitize_candidates(&word.text, word.candidates);
-                    OcrWord {
-                        text: word.text,
-                        rect: PhysRect {
-                            x: word.rect.x,
-                            y: word.rect.y,
-                            w: word.rect.w,
-                            h: word.rect.h,
-                        },
-                        candidates,
-                    }
-                })
-                .collect(),
-        })
-        .collect()
+/// Geometry providers must supply positive word boxes for every non-empty line.
+/// Text-only providers preserve `Line.text` with a zero-area rect so non-hit-test
+/// consumers (such as clipboard OCR) retain the transcription without fabricating boxes.
+fn to_ocr_lines(r: RecogniseResult, provides_geometry: bool) -> Result<Vec<OcrLine>> {
+    let mut out = Vec::with_capacity(r.lines.len());
+    for line in r.lines {
+        let has_text = !line.text.trim().is_empty();
+        if provides_geometry {
+            let words = match line.words {
+                Some(words) if !words.is_empty() => words,
+                _ if !has_text => continue,
+                _ => bail!("plugin claims geometry, but returned a non-empty line without words"),
+            };
+            let mut mapped = Vec::with_capacity(words.len());
+            for word in words {
+                if word.rect.w <= 0 || word.rect.h <= 0 {
+                    bail!(
+                        "plugin returned word {:?} with non-positive rect ({}x{})",
+                        word.text,
+                        word.rect.w,
+                        word.rect.h
+                    );
+                }
+                let candidates = sanitize_candidates(&word.text, word.candidates);
+                mapped.push(OcrWord {
+                    text: word.text,
+                    rect: PhysRect {
+                        x: word.rect.x,
+                        y: word.rect.y,
+                        w: word.rect.w,
+                        h: word.rect.h,
+                    },
+                    candidates,
+                });
+            }
+            out.push(OcrLine { words: mapped });
+        } else {
+            match line.words {
+                Some(words) if !words.is_empty() => {
+                    let mapped = words
+                        .into_iter()
+                        .map(|word| {
+                            let candidates = sanitize_candidates(&word.text, word.candidates);
+                            OcrWord {
+                                text: word.text,
+                                rect: PhysRect {
+                                    x: word.rect.x,
+                                    y: word.rect.y,
+                                    w: word.rect.w,
+                                    h: word.rect.h,
+                                },
+                                candidates,
+                            }
+                        })
+                        .collect();
+                    out.push(OcrLine { words: mapped });
+                }
+                _ if has_text => {
+                    out.push(OcrLine {
+                        words: vec![OcrWord {
+                            text: line.text,
+                            rect: PhysRect { x: 0, y: 0, w: 0, h: 0 },
+                            candidates: None,
+                        }],
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn select_supported_language(supported: &[String], requested: &str) -> Option<String> {
+    if let Some(exact) = supported.iter().find(|lang| lang.eq_ignore_ascii_case(requested)) {
+        return Some(exact.clone());
+    }
+    supported
+        .iter()
+        .find(|lang| crate::text::ocr::tag_matches(lang, requested))
+        .cloned()
 }
 
 pub fn estimate_offset(line: &str, cursor_x: i32, region: PhysRect) -> usize {
@@ -84,6 +141,7 @@ pub struct PluginText {
     pub(crate) name: String,
     pub(crate) geometry: bool,
     pub(crate) language: String,
+    pub(crate) languages: Vec<String>,
     pub(crate) timeout: Duration,
     monitor: Option<crate::text::runtime::OcrMonitor>,
 }
@@ -91,12 +149,22 @@ pub struct PluginText {
 impl PluginText {
     pub fn new(host: Host, m: &Manifest) -> Self {
         let cfg = m.text_provider.as_ref().expect("checked in manifest::parse");
+        let mut languages = cfg.languages.clone();
+        if let Some(caps) = &host.ready().capabilities {
+            for lang in &caps.languages {
+                if !languages.iter().any(|existing| existing.eq_ignore_ascii_case(lang)) {
+                    languages.push(lang.clone());
+                }
+            }
+        }
+        let language = languages.first().cloned().unwrap_or_default();
         PluginText {
             host: RefCell::new(host),
             strikes: RefCell::new(Strikes::new(3)),
             name: m.name.clone(),
             geometry: cfg.provides_geometry,
-            language: cfg.languages.first().cloned().unwrap_or_default(),
+            language,
+            languages,
             timeout: Duration::from_millis(cfg.timeout_ms),
             monitor: None,
         }
@@ -125,7 +193,7 @@ impl PluginText {
         let v = self.host.borrow_mut().call("text/recognise", params, self.timeout)?;
         let parsed: RecogniseResult =
             serde_json::from_value(v).context("response did not match the contract")?;
-        Ok(to_ocr_lines(parsed))
+        to_ocr_lines(parsed, self.geometry)
     }
 }
 
@@ -170,18 +238,19 @@ impl chibipop::text::OcrEngine for PluginText {
     }
 
     fn set_language(&mut self, tag: &str) {
+        if !self.language.eq_ignore_ascii_case(tag) {
+            if let Some(matched) = select_supported_language(&self.languages, tag) {
+                self.language = matched;
+            } else {
+                eprintln!(
+                    "chibipop: plugin \"{}\" does not advertise {tag}; keeping {}",
+                    self.name, self.language
+                );
+            }
+        }
         if let Some(monitor) = &self.monitor {
             monitor.publish(&self.name, &self.language, !self.disabled());
         }
-        // Keep the first language from the manifest. Report a reload request when
-        // its tag differs because this adapter does not change the manifest choice.
-        if self.language.eq_ignore_ascii_case(tag) {
-            return;
-        }
-        eprintln!(
-            "chibipop: plugin \"{}\" serves {}; keeping it (reload asked for {tag})",
-            self.name, self.language
-        );
     }
 
     fn name(&self) -> &str {
@@ -208,7 +277,7 @@ mod tests {
             ]}]}"#,
         )
         .unwrap();
-        let lines = to_ocr_lines(legacy);
+        let lines = to_ocr_lines(legacy, true).unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].words.len(), 2);
         assert_eq!(lines[0].words[1].rect.x, 28);
@@ -227,15 +296,47 @@ mod tests {
                 }]),
             }],
         };
-        let lines = to_ocr_lines(r);
+        let lines = to_ocr_lines(r, true).unwrap();
         assert_eq!(lines[0].words[0].candidates, Some(vec!["縮".into()]));
     }
 
     #[test]
-    fn a_plugin_can_stand_in_as_an_ocr_engine() {
-        fn boxed(p: PluginText) -> Box<dyn chibipop::text::OcrEngine> {
-            Box::new(p)
-        }
-        let _ = boxed;
+    fn text_only_response_preserves_line_text_without_fabricating_boxes() {
+        let r = RecogniseResult {
+            lines: vec![Line { text: "宿舎に".into(), words: None }],
+        };
+        let lines = to_ocr_lines(r, false).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].words.len(), 1);
+        assert_eq!(lines[0].words[0].text, "宿舎に");
+        assert_eq!(lines[0].words[0].rect, PhysRect { x: 0, y: 0, w: 0, h: 0 });
+    }
+
+    #[test]
+    fn geometry_provider_rejects_missing_or_nonpositive_word_boxes() {
+        let missing = RecogniseResult {
+            lines: vec![Line { text: "宿舎".into(), words: None }],
+        };
+        assert!(to_ocr_lines(missing, true).is_err());
+
+        let degenerate = RecogniseResult {
+            lines: vec![Line {
+                text: "宿".into(),
+                words: Some(vec![Word {
+                    text: "宿".into(),
+                    rect: Rect { x: 0, y: 0, w: 0, h: 30 },
+                    candidates: None,
+                }]),
+            }],
+        };
+        assert!(to_ocr_lines(degenerate, true).is_err());
+    }
+
+    #[test]
+    fn supported_language_selection_matches_advertised_languages() {
+        let langs = vec!["ja".to_string(), "en-US".to_string()];
+        assert_eq!(select_supported_language(&langs, "en"), Some("en-US".to_string()));
+        assert_eq!(select_supported_language(&langs, "JA"), Some("ja".to_string()));
+        assert_eq!(select_supported_language(&langs, "ko"), None);
     }
 }

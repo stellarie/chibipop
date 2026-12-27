@@ -56,7 +56,8 @@ pub fn init_dpi_awareness() -> Result<()> {
 pub const WM_APP_CAPTURE_GUARD: u32 = WM_APP + 3;
 
 /// Set the maximum hide acknowledgement wait before capture continues.
-const ACK_TIMEOUT: Duration = Duration::from_millis(250);
+/// Exceeds the 500 ms Tauri IPC capture-hide timeout so guarded OCR waits for `DwmFlush`.
+const ACK_TIMEOUT: Duration = Duration::from_millis(600);
 
 /// Messages that the main thread handles for the capture guard.
 pub enum CaptureGuardMsg {
