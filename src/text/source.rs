@@ -8,8 +8,9 @@ use crate::config::ProfileSession;
 use crate::geom::{PhysPoint, PhysRect, ScanKind, ScanRect};
 use crate::lookup::engine::MAX_LOOKUP_CHARS;
 use crate::text::layout::{
-    band_of, box_orientation, discard_furigana, drop_slivers, grow, head_and_tail, hit_cut_by_edge,
-    hit_scan, map_from_upscaled, nearest_line, normalise, region_around, resolve, resolve_wrap,
+    band_of, box_orientation, discard_furigana, drop_edge_slivers, grow,
+    head_and_tail_with_offset, hit_cut_by_edge,
+    hit_scan, map_from_upscaled, nearest_line, region_around, resolve, resolve_wrap,
     spans_short_side, tile_forward, trim_probe_edges, wrap_probe, CaptureSize, OcrLine, OcrWord,
     Orientation, Resolved, GROWTH_STEPS,
 };
@@ -425,7 +426,7 @@ impl TextSource {
         let alnum = self.settings.scan_alphanumeric;
         let discard_ruby = self.settings.discard_furigana;
         let filter = |lines: Vec<OcrLine>, region: PhysRect| {
-            let lines = drop_slivers(lines, box_orientation(region));
+            let lines = drop_edge_slivers(lines, region, box_orientation(region));
             if discard_ruby { discard_furigana(lines) } else { lines }
         };
         let try_entry = |entry: &Recognised| -> Option<PassOne> {
@@ -433,7 +434,20 @@ impl TextSource {
                 return None;
             }
             let lines = filter(entry.lines.clone(), entry.region);
-            let resolved = resolve(&lines, cursor, entry.region, alnum);
+            let (lines, resolved) = match resolve(&lines, cursor, entry.region, alnum) {
+                Some(r) => (lines, Some(r)),
+                None => {
+                    let fallback = if discard_ruby {
+                        discard_furigana(entry.lines.clone())
+                    } else {
+                        entry.lines.clone()
+                    };
+                    match resolve(&fallback, cursor, entry.region, alnum) {
+                        Some(r) => (fallback, Some(r)),
+                        None => (lines, None),
+                    }
+                }
+            };
             let usable = if resolved.is_some() {
                 !hit_is_cut(&lines, cursor, alnum, entry.region)
             } else {
@@ -449,23 +463,12 @@ impl TextSource {
         if let Some(pass) = self.recognised.iter().find_map(try_entry) {
             return Some(pass);
         }
-        let idx = self.previous.iter().position(|e| try_entry(e).is_some())?;
-        let pass = try_entry(&self.previous[idx])?;
-        let entry = &self.previous[idx];
-        let region = entry.region;
-        let mask = entry.mask;
-        let lines = entry.lines.clone();
-        let used: usize = self.recognised.iter()
-            .filter(|r| r.region != region || r.factor != factor || r.mask != mask)
-            .filter_map(|r| r.pixels.as_ref())
-            .map(|p| p.len()).sum();
-        let pixels = entry.pixels.as_ref()
-            .filter(|p| p.len() <= PIXEL_CACHE_BYTES.saturating_sub(used)).cloned();
-        let promoted = Recognised { region, factor, mask, lines, pixels };
-        match self.recognised.iter_mut().find(|r| r.region == region && r.factor == factor && r.mask == mask) {
-            Some(slot) => *slot = promoted,
-            None => self.recognised.push(promoted),
-        }
+        let (idx, pass) = self
+            .previous
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| try_entry(e).map(|pass| (i, pass)))?;
+        self.promote_previous(idx);
         Some(pass)
     }
 
@@ -621,7 +624,7 @@ impl TextSource {
     ) -> Result<(Vec<OcrLine>, Frame)> {
         let discard_ruby = self.settings.discard_furigana;
         let filter = |lines| {
-            let lines = drop_slivers(lines, orientation);
+            let lines = drop_edge_slivers(lines, region, orientation);
             if discard_ruby { discard_furigana(lines) } else { lines }
         };
         // One value controls the fill, word drop, and reuse key.
@@ -784,20 +787,44 @@ impl TextSource {
         if let Some(hit) = self.recognised.iter().find(same) {
             return Some(hit.lines.clone());
         }
-        let hit = self.previous.iter().find(same)?;
-        let lines = hit.lines.clone();
-        let used: usize = self.recognised.iter()
+        let idx = self.previous.iter().position(|r| same(&r))?;
+        self.promote_previous(idx);
+        Some(self.previous[idx].lines.clone())
+    }
+
+    /// Promote `self.previous[idx]` into the current generation's cache.
+    fn promote_previous(&mut self, idx: usize) {
+        let entry = &self.previous[idx];
+        let region = entry.region;
+        let factor = entry.factor;
+        let mask = entry.mask;
+        let used: usize = self
+            .recognised
+            .iter()
             .filter(|r| r.region != region || r.factor != factor || r.mask != mask)
             .filter_map(|r| r.pixels.as_ref())
-            .map(|p| p.len()).sum();
-        let pixels = hit.pixels.as_ref()
-            .filter(|p| p.len() <= PIXEL_CACHE_BYTES.saturating_sub(used)).cloned();
-        let entry = Recognised { region, factor, mask, lines: lines.clone(), pixels };
-        match self.recognised.iter_mut().find(|r| r.region == region && r.factor == factor && r.mask == mask) {
-            Some(slot) => *slot = entry,
-            None => self.recognised.push(entry),
+            .map(|p| p.len())
+            .sum();
+        let pixels = entry
+            .pixels
+            .as_ref()
+            .filter(|p| p.len() <= PIXEL_CACHE_BYTES.saturating_sub(used))
+            .cloned();
+        let promoted = Recognised {
+            region,
+            factor,
+            mask,
+            lines: entry.lines.clone(),
+            pixels,
+        };
+        match self
+            .recognised
+            .iter_mut()
+            .find(|r| r.region == region && r.factor == factor && r.mask == mask)
+        {
+            Some(slot) => *slot = promoted,
+            None => self.recognised.push(promoted),
         }
-        Some(lines)
     }
 
     /// Save this pass's words for the next read.
@@ -901,8 +928,8 @@ impl TextSource {
         }
         // Reuse pass 1's kept tail. Do not read it again.
         let alnum = self.settings.scan_alphanumeric;
-        let Some((head, mut candidates, tail_start, orientation)) =
-            head_and_tail(&lines, cursor, region, alnum)
+        let Some((head, cursor_byte_offset, mut candidates, _geom, tail_start, orientation)) =
+            head_and_tail_with_offset(&lines, cursor, region, alnum)
         else {
             if collect {
                 scan.push(ScanRect { rect: wrapped_anchor, kind: ScanKind::Anchor });
@@ -965,13 +992,13 @@ impl TextSource {
             c.start += head_chars;
             c
         }));
-        let text = normalise(&format!("{head}{tail}"));
+        let text = format!("{head}{tail}");
         Ok((
             Some(Resolved {
-                // The stitched text has no geometry.
+                // Stitched forward-tile spans have no full-span geometry.
                 span: TextSpan {
                     text,
-                    cursor_byte_offset: 0,
+                    cursor_byte_offset,
                     anchor,
                     geom: Vec::new(),
                     candidates,
@@ -1110,6 +1137,12 @@ fn finish_grab(
         anyhow::bail!("capture is short: {} < {need}", frame.buf.len());
     }
     mask.apply(&mut frame.buf, region.w, region.h, region);
+    if factor <= 1 {
+        for pixel in frame.buf[..need].chunks_exact_mut(4) {
+            pixel[3] = 0xFF;
+        }
+        return Ok(frame);
+    }
     let (buf, w, h) = upscale_by(&frame.buf, region.w, region.h, factor);
     Ok(Frame { buf, w, h, ..frame })
 }
@@ -1452,6 +1485,68 @@ mod tests {
         source.freeze(far).expect("re-freeze");
         source.resolve_at_tiled(far, CaptureMask::NONE).expect("post-refreeze read");
         assert_eq!(runs.get(), 3, "thaw and re-freeze must invalidate cache");
+    }
+
+    #[test]
+    fn tiled_ocr_preserves_multichar_cursor_offset_with_forward_tile() {
+        struct TiledMultiCharOcr {
+            call: std::cell::Cell<usize>,
+        }
+        impl OcrEngine for TiledMultiCharOcr {
+            fn recognise(&self, _bgra: &[u8], _w: i32, _h: i32) -> Result<Vec<OcrLine>> {
+                let n = self.call.get();
+                self.call.set(n + 1);
+                if n == 0 {
+                    // Pass 1: cursor is at center of capture box (250, 50).
+                    // Place "学生" so the second character '生' is under x=250.
+                    Ok(vec![OcrLine {
+                        words: vec![OcrWord {
+                            text: "学生".to_string(),
+                            rect: PhysRect { x: 200, y: 35, w: 80, h: 30 },
+                            candidates: None,
+                        }],
+                    }])
+                } else {
+                    // Forward tile returns continuation word on the same row.
+                    Ok(vec![OcrLine {
+                        words: vec![OcrWord {
+                            text: "生活".to_string(),
+                            rect: PhysRect { x: 30, y: 35, w: 80, h: 30 },
+                            candidates: None,
+                        }],
+                    }])
+                }
+            }
+
+            fn set_language(&mut self, _tag: &str) {}
+
+            fn name(&self) -> &str {
+                "tiled-multichar"
+            }
+
+            fn provides_geometry(&self) -> bool {
+                true
+            }
+        }
+
+        let grabs = Rc::new(std::cell::Cell::new(0));
+        let mut source = TextSource::new(
+            Box::new(Moving { grabs, fails: false }),
+            Box::new(TiledMultiCharOcr { call: std::cell::Cell::new(0) }),
+            SettingsSnapshot { upscale: 1, max_passes: 2, ..snap() },
+        );
+        let at = PhysPoint { x: 100, y: 200 };
+        let resolved = source
+            .resolve_at_tiled(at, CaptureMask::NONE)
+            .expect("tiled resolve")
+            .expect("some resolved");
+        assert_eq!("学生生活", resolved.span.text);
+        assert_eq!("学".len(), resolved.span.cursor_byte_offset);
+        assert_eq!(
+            "生生活",
+            &resolved.span.text[resolved.span.cursor_byte_offset..],
+            "cursor over second char of multi-char word must survive forward tile stitching"
+        );
     }
 
 }

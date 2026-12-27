@@ -1,5 +1,6 @@
 <script lang="ts">
   import { loadPopupAssets, resetPopupAssets, savePopupAssets } from '../api';
+  import { expandCustomTags } from '../popupCustomTags';
   import {
     DARK_THEME,
     LIGHT_THEME,
@@ -345,18 +346,8 @@ if (hw) {
       });
   });
 
-  function expandCustomTags(template: string): string {
-    let out = template;
-    for (const tag of customTags) {
-      const escaped = tag.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`\\{\\{\\{?${escaped}\\}\\}\\}?`, 'g');
-      out = out.replace(re, tag.template);
-    }
-    return out;
-  }
-
   function renderPreviewTemplate(template: string): string {
-    const expanded = expandCustomTags(template);
+    const expanded = expandCustomTags(template, customTags);
     const actionBar = `<div class="popup-action-bar"><button type="button" class="popup-act-btn action-btn anki-ready accent" data-chibipop-action="anki_add">+ Add</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="anki_edit_add">Edit &amp; Add</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="copy_term">Copy</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="sentence_search">Sentence</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="pick_screenshot" title="Capture mining screenshot (save image / attach to Anki)">Snip</button><button type="button" class="popup-act-btn action-btn" data-chibipop-action="snip_lookup" title="Snip a screen region, run OCR, copy text, and open Sentence Search">Snip &amp; Lookup</button><button type="button" class="popup-act-btn action-btn action-dismiss" data-chibipop-action="dismiss" aria-label="Dismiss">×</button></div>`;
     const pitch = `<span class="pitch-high-drop">ね</span><span>こ</span> <span class="dimmed">NHK</span>`;
     const defs = `<section class="dict-block"><div class="dict-label">Jitendex</div><div class="body"><div>1. cat (esp. the domestic cat, Felis catus)</div><div>2. shamisen; geisha</div></div></section>`;

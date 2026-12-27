@@ -4,11 +4,12 @@
 //! that file into place only after the child succeeds.
 
 use anyhow::{bail, Context, Result};
+use rusqlite::{Connection, OpenFlags};
 use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// Report progress or the result of a dictionary rebuild.
@@ -43,14 +44,12 @@ pub fn spawn_with(exe: &Path, library: &Path, out: &Path) -> Result<Receiver<Pro
     std::thread::Builder::new()
         .name("chibipop-rebuild".to_string())
         .spawn(move || {
-            let tmp = tmp_path(&out);
-            let built = run(&exe, &library, &out, &tmp, &tx);
+            let built = run_sync(&exe, &library, &out, |line| {
+                let _ = tx.send(Progress::Line(line.to_string()));
+            });
             let msg = match built {
                 Ok(()) => Progress::Done(out),
-                Err(e) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    Progress::Failed(format!("{e:#}"))
-                }
+                Err(e) => Progress::Failed(format!("{e:#}")),
             };
             let _ = tx.send(msg);
         })
@@ -58,22 +57,33 @@ pub fn spawn_with(exe: &Path, library: &Path, out: &Path) -> Result<Receiver<Pro
     Ok(rx)
 }
 
-/// Run one rebuild and replace the output only after success.
-fn run(exe: &Path, library: &Path, out: &Path, tmp: &Path, tx: &Sender<Progress>) -> Result<()> {
+/// Run one rebuild synchronously, draining stdout and stderr concurrently,
+/// and replace `out` only after validating the temporary database.
+pub fn run_sync<F>(exe: &Path, library: &Path, out: &Path, mut on_line: F) -> Result<()>
+where
+    F: FnMut(&str),
+{
+    if !exe.is_file() {
+        bail!("chibipop.exe not found at {}", exe.display());
+    }
     // Reject an empty library before the rebuild can replace the output.
     if archive_count(library)? == 0 {
         bail!("{} holds no dictionary archives", library.display());
     }
-    if tmp.exists() {
-        std::fs::remove_file(tmp).with_context(|| format!("removing {}", tmp.display()))?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
+
+    let tmp = tmp_path(out);
+    remove_if_exists(&tmp)?;
 
     let mut child = Command::new(exe)
         .arg("build-dict")
         .arg("--library")
         .arg(library)
         .arg("--out")
-        .arg(tmp)
+        .arg(&tmp)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -82,30 +92,114 @@ fn run(exe: &Path, library: &Path, out: &Path, tmp: &Path, tx: &Sender<Progress>
         .spawn()
         .with_context(|| format!("starting {}", exe.display()))?;
 
-    let stdout = child.stdout.take().context("the builder gave no stdout")?;
-    let lines = tx.clone();
-    // Read stdout on another thread. A full pipe can block the child before `wait` returns.
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
-            if lines.send(Progress::Line(line)).is_err() {
-                break;
-            }
-        }
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf);
+            buf
+        })
     });
-    let mut errors = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut errors);
+
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+            on_line(&line);
+        }
     }
-    let _ = reader.join();
+
+    let errors = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
     let status = child.wait().context("waiting for the builder")?;
     if !status.success() {
+        let _ = remove_if_exists(&tmp);
         bail!("the builder failed ({status}){}", last_line(&errors));
     }
 
-    std::fs::rename(tmp, out)
-        .with_context(|| format!("replacing {} with {}", out.display(), tmp.display()))?;
+    if let Err(e) = replace_database(&tmp, out) {
+        let _ = remove_if_exists(&tmp);
+        return Err(e);
+    }
     Ok(())
+}
+
+/// Validates `tmp` as a readable SQLite database and swaps it into `out`
+/// while preserving the previous database until the replacement succeeds.
+pub(crate) fn replace_database(tmp: &Path, out: &Path) -> Result<()> {
+    replace_database_with(tmp, out, |src, dst| std::fs::rename(src, dst))
+}
+
+fn replace_database_with<F>(tmp: &Path, out: &Path, mut promote: F) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    // Validate the built database before touching the existing working database.
+    {
+        let conn = Connection::open_with_flags(tmp, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("validating temporary database {}", tmp.display()))?;
+        let _: i64 = conn
+            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |r| r.get(0))
+            .with_context(|| format!("temporary database {} is unreadable or empty", tmp.display()))?;
+    }
+
+    let suffixes = ["", "-wal", "-shm"];
+    let mut moved_backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+    for suffix in suffixes {
+        let orig = with_suffix(out, suffix);
+        let bak = with_suffix(out, &format!(".bak{suffix}"));
+        remove_if_exists(&bak)?;
+        if orig.is_file() {
+            if let Err(e) = std::fs::rename(&orig, &bak) {
+                let mut err = anyhow::Error::new(e)
+                    .context(format!("backing up {} to {}", orig.display(), bak.display()));
+                if let Err(rb) = restore_backups(&moved_backups) {
+                    err = err.context(format!("and restoring backup failed: {rb:#}"));
+                }
+                return Err(err);
+            }
+            moved_backups.push((orig, bak));
+        }
+    }
+
+    if let Err(e) = promote(tmp, out) {
+        let mut err = anyhow::Error::new(e)
+            .context(format!("replacing {} with {}", out.display(), tmp.display()));
+        if let Err(rb) = restore_backups(&moved_backups) {
+            err = err.context(format!("and restoring previous database failed: {rb:#}"));
+        }
+        return Err(err);
+    }
+
+    for (_, bak) in &moved_backups {
+        remove_if_exists(bak)?;
+    }
+    Ok(())
+}
+
+fn restore_backups(moved_backups: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let mut first: Option<anyhow::Error> = None;
+    for (orig, bak) in moved_backups {
+        if bak.exists() {
+            if let Err(e) = std::fs::rename(bak, orig) {
+                let e = anyhow::Error::new(e)
+                    .context(format!("restoring {} from {}", orig.display(), bak.display()));
+                first.get_or_insert(e);
+            }
+        }
+    }
+    match first {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
 }
 
 /// Build the temporary path beside `<out>`.
@@ -151,6 +245,55 @@ mod tests {
     #[test]
     fn a_missing_directory_counts_as_an_error_not_as_zero() {
         assert!(archive_count(Path::new(r"C:\nope\chibipop\nope")).is_err());
+    }
+
+    #[test]
+    fn replace_database_restores_previous_db_when_rename_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "chibipop-rebuild-swap-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let out = dir.join("dict.sqlite");
+        let tmp = tmp_path(&out);
+
+        {
+            let conn = Connection::open(&out).unwrap();
+            conn.execute("CREATE TABLE marker (v TEXT)", []).unwrap();
+            conn.execute("INSERT INTO marker VALUES ('old')", []).unwrap();
+        }
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            conn.execute("CREATE TABLE marker (v TEXT)", []).unwrap();
+            conn.execute("INSERT INTO marker VALUES ('new')", []).unwrap();
+        }
+
+        let err = replace_database_with(&tmp, &out, |_src, _dst| {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected rename failure"))
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("injected rename failure"));
+
+        // Previous database must still be intact and readable.
+        {
+            let conn = Connection::open(&out).unwrap();
+            let v: String = conn.query_row("SELECT v FROM marker", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, "old");
+        }
+        assert!(!with_suffix(&out, ".bak").exists());
+
+        // Succeeding swap replaces old with new and cleans up backup.
+        replace_database(&tmp, &out).unwrap();
+        {
+            let conn = Connection::open(&out).unwrap();
+            let v: String = conn.query_row("SELECT v FROM marker", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, "new");
+        }
+        assert!(!with_suffix(&out, ".bak").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { searchAddToAnki } from '../api';
+  import { expandCustomTags, loadStoredCustomTags } from '../popupCustomTags';
   import {
     DARK_THEME,
     LIGHT_THEME,
@@ -143,12 +144,6 @@
             }),
           );
         });
-        if (msg === 'Cancelled') {
-          ankiState = 'idle';
-          statusMsg = 'Cancelled';
-          statusIsError = false;
-          return;
-        }
       } else {
         msg = await searchAddToAnki({
           expression: card.expression,
@@ -158,6 +153,12 @@
           glossary_html: glossaryHtml,
           edit_before_add: false,
         });
+      }
+      if (msg === 'Cancelled') {
+        ankiState = 'idle';
+        statusMsg = 'Cancelled';
+        statusIsError = false;
+        return;
       }
       ankiState = 'added';
       statusMsg = msg && msg.trim().length > 0 ? msg : 'Added!';
@@ -185,29 +186,6 @@
     } catch (err) {
       statusMsg = String(err);
       statusIsError = true;
-    }
-  }
-
-  function expandCustomTags(template: string): string {
-    try {
-      const raw = localStorage.getItem('chibipop.popup.customTags.v1');
-      if (!raw) return template;
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return template;
-      let out = template;
-      for (const item of parsed) {
-        if (!item || typeof item.name !== 'string' || typeof item.template !== 'string') continue;
-        const name = item.name.trim();
-        if (!name) continue;
-        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        out = out.replace(
-          new RegExp(`\\{\\{\\{${escaped}\\}\\}\\}|\\{\\{${escaped}\\}\\}`, 'g'),
-          () => item.template,
-        );
-      }
-      return out;
-    } catch {
-      return template;
     }
   }
 
@@ -280,7 +258,7 @@
     const defsHtml = renderDefinitionsHtml();
     const actionBarHtml = renderActionBarHtml();
 
-    return expandCustomTags(customHtml)
+    return expandCustomTags(customHtml, loadStoredCustomTags())
       .replace(/\{\{\{pitch_html\}\}\}/g, () => pitchHtml)
       .replace(/\{\{\{definitions_html\}\}\}/g, () => defsHtml)
       .replace(/\{\{\{collapsed_html\}\}\}/g, () => '')

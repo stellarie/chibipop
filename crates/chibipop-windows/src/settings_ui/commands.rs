@@ -17,6 +17,7 @@ use chibipop::update;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -95,6 +96,76 @@ impl Default for RuntimeStatusDto {
     }
 }
 
+/// Correlates IPC requests with their daemon `Ack` replies by request ID.
+pub struct AckWaiters {
+    next_id: AtomicU64,
+    waiters: Mutex<HashMap<u64, mpsc::Sender<(bool, String)>>>,
+}
+
+impl Default for AckWaiters {
+    fn default() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            waiters: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl AckWaiters {
+    pub fn register(&self) -> Result<(u64, mpsc::Receiver<(bool, String)>), String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        let mut waiters = self
+            .waiters
+            .lock()
+            .map_err(|_| "ack waiter lock poisoned".to_string())?;
+        waiters.insert(id, tx);
+        Ok((id, rx))
+    }
+
+    pub fn resolve(&self, request_id: u64, ok: bool, message: String) {
+        if let Ok(mut waiters) = self.waiters.lock() {
+            if let Some(tx) = waiters.remove(&request_id) {
+                let _ = tx.send((ok, message));
+            }
+        }
+    }
+
+    pub fn cancel(&self, request_id: u64) {
+        if let Ok(mut waiters) = self.waiters.lock() {
+            waiters.remove(&request_id);
+        }
+    }
+}
+
+/// Ensures a released dictionary is reloaded on every exit path unless disarmed.
+struct ReloadGuard<F: FnMut()> {
+    armed: bool,
+    on_reload: F,
+}
+
+impl<F: FnMut()> ReloadGuard<F> {
+    fn new(on_reload: F) -> Self {
+        Self { armed: false, on_reload }
+    }
+
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl<F: FnMut()> Drop for ReloadGuard<F> {
+    fn drop(&mut self) {
+        if self.armed {
+            (self.on_reload)();
+        }
+    }
+}
+
 /// Shared application state managed by Tauri.
 pub struct AppState {
     pub mode: String,
@@ -105,7 +176,7 @@ pub struct AppState {
     pub window_prefs_path: PathBuf,
     pub initial_tab: Option<String>,
     pub ipc: Option<IpcClient>,
-    pub ack_waiter: Mutex<Option<mpsc::Sender<(bool, String)>>>,
+    pub ack_waiters: AckWaiters,
     pub inner: Mutex<InnerState>,
 }
 
@@ -354,65 +425,69 @@ pub fn enumerate_ocr_languages() -> Vec<OcrLanguageDto> {
         .collect()
 }
 
-/// Discovers plugins under `<exe_dir>/plugins`.
+/// Discovers plugins under `<exe_dir>/plugins` using runtime manifest validation.
 pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto> {
     let root = exe_dir.join("plugins");
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
+    let discovered = crate::plugin::discover::discover(&root);
     let mut out = Vec::new();
-    for dir in dirs {
+    for (dir, parsed) in discovered {
         let manifest_path = dir.join("plugin.toml");
-        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-            continue;
-        };
-        let Ok(table) = toml::from_str::<toml::Table>(&text) else {
-            continue;
-        };
-        let Some(name) = table.get("name").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let version = table
-            .get("version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0.0.0")
-            .to_string();
-        let description = table
-            .get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let is_text_provider = table
-            .get("roles")
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| arr.iter().any(|r| r.as_str() == Some("text-provider")));
-        let meikiocr_ready = if name == "meikiocr" {
-            meikiocr::is_ready(&dir)
-        } else {
-            false
-        };
-        let (little_ocr_ready, little_ocr_version) = if name == "little-ocr" {
-            let status = little_ocr::detect_installed(&dir);
-            (status.ready, status.version)
-        } else {
-            (false, None)
-        };
-        out.push(PluginInfoDto {
-            name: name.to_string(),
-            version,
-            description,
-            enabled: enabled.iter().any(|e| e == name),
-            is_text_provider,
-            meikiocr_ready,
-            little_ocr_ready,
-            little_ocr_version,
-        });
+        let description_from_toml = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+            .and_then(|table| {
+                table
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        match parsed {
+            Ok(manifest) => {
+                let name = manifest.name;
+                let is_text_provider = manifest
+                    .roles
+                    .contains(&crate::plugin::manifest::Role::TextProvider);
+                let meikiocr_ready = if name == "meikiocr" {
+                    meikiocr::is_ready(&dir)
+                } else {
+                    false
+                };
+                let (little_ocr_ready, little_ocr_version) = if name == "little-ocr" {
+                    let status = little_ocr::detect_installed(&dir);
+                    (status.ready, status.version)
+                } else {
+                    (false, None)
+                };
+                out.push(PluginInfoDto {
+                    enabled: enabled.iter().any(|e| e == &name),
+                    name,
+                    version: manifest.version,
+                    description: description_from_toml,
+                    is_text_provider,
+                    meikiocr_ready,
+                    little_ocr_ready,
+                    little_ocr_version,
+                });
+            }
+            Err(err) => {
+                let fallback_name = dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                out.push(PluginInfoDto {
+                    name: fallback_name,
+                    version: "invalid".to_string(),
+                    description: format!("Invalid plugin manifest: {err:#}"),
+                    enabled: false,
+                    is_text_provider: false,
+                    meikiocr_ready: false,
+                    little_ocr_ready: false,
+                    little_ocr_version: None,
+                });
+            }
+        }
     }
     out
 }
@@ -595,27 +670,16 @@ fn release_daemon_dictionary(state: &AppState) -> Result<(), String> {
     let Some(ipc) = &state.ipc else {
         return Ok(());
     };
-    let (tx, rx) = mpsc::channel();
-    {
-        let mut waiter = state
-            .ack_waiter
-            .lock()
-            .map_err(|_| "ack waiter lock poisoned".to_string())?;
-        *waiter = Some(tx);
-    }
-    if let Err(e) = ipc.send(&ClientToDaemon::ReleaseDictionary) {
-        if let Ok(mut waiter) = state.ack_waiter.lock() {
-            *waiter = None;
-        }
+    let (request_id, rx) = state.ack_waiters.register()?;
+    if let Err(e) = ipc.send(&ClientToDaemon::ReleaseDictionary { request_id }) {
+        state.ack_waiters.cancel(request_id);
         return Err(format!("{e:#}"));
     }
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok((true, _)) => Ok(()),
         Ok((false, msg)) => Err(msg),
         Err(_) => {
-            if let Ok(mut waiter) = state.ack_waiter.lock() {
-                *waiter = None;
-            }
+            state.ack_waiters.cancel(request_id);
             Err("Timed out waiting for daemon to release dictionary database.".to_string())
         }
     }
@@ -664,10 +728,18 @@ pub fn apply_settings(
             .any(|e| e.roles.has(Role::Terms) && state.library_dir.join(&e.file).is_file())
     });
     let needs_initial_build = !state.dict_path.is_file() && has_readable_terms;
+    let mut reload_guard = ReloadGuard::new(|| {
+        if let Some(ipc) = &state.ipc {
+            if let Err(e) = ipc.send(&ClientToDaemon::ReloadDictionary) {
+                eprintln!("chibipop: fallback dictionary reload after error failed: {e:#}");
+            }
+        }
+    });
     if had_staged || needs_initial_build {
         let needs_release = !state.dict_path.is_file() || !dictionary::is_wal(&state.dict_path);
         if needs_release {
             release_daemon_dictionary(&state)?;
+            reload_guard.arm();
         }
         emit_progress(true, "Updating dictionary database...");
         let res = dictionary::apply_staged_changes(
@@ -678,11 +750,6 @@ pub fn apply_settings(
             |msg| emit_progress(true, msg),
         );
         if let Err(e) = res {
-            if needs_release {
-                if let Some(ipc) = &state.ipc {
-                    let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
-                }
-            }
             emit_progress(false, "");
             return Err(format!("{e:#}"));
         }
@@ -695,6 +762,7 @@ pub fn apply_settings(
         });
         if has_drift {
             release_daemon_dictionary(&state)?;
+            reload_guard.arm();
             emit_progress(true, "Repairing dictionary database...");
             let mut on_progress = |msg: &str| emit_progress(true, msg);
             if let Err(e) = dictionary::rebuild_full(
@@ -703,9 +771,6 @@ pub fn apply_settings(
                 &state.dict_path,
                 &mut on_progress,
             ) {
-                if let Some(ipc) = &state.ipc {
-                    let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
-                }
                 emit_progress(false, "");
                 return Err(format!("{e:#}"));
             }
@@ -743,13 +808,22 @@ pub fn apply_settings(
         dict_reloaded = true;
     }
 
+    let mut reload_failed = false;
     if let Some(ipc) = &state.ipc {
         let msg = if dict_reloaded {
             ClientToDaemon::ReloadDictionary
         } else {
             ClientToDaemon::ReloadConfig
         };
-        let _ = ipc.send(&msg);
+        reload_guard.disarm();
+        if let Err(e) = ipc.send(&msg) {
+            reload_failed = true;
+            warnings.push(format!(
+                "Settings were saved to disk, but notifying the running daemon failed: {e:#}"
+            ));
+        }
+    } else {
+        reload_guard.disarm();
     }
 
     emit_progress(false, "");
@@ -771,7 +845,11 @@ pub fn apply_settings(
     };
 
     let status = if state.mode == "live" {
-        "Applied."
+        if reload_failed {
+            "Saved (live reload failed)."
+        } else {
+            "Applied."
+        }
     } else {
         "Saved."
     }
@@ -898,10 +976,18 @@ pub fn repair_dictionary_db(
     };
 
     emit_progress(true, "Repairing dictionary database...");
+    let mut reload_guard = ReloadGuard::new(|| {
+        if let Some(ipc) = &state.ipc {
+            if let Err(e) = ipc.send(&ClientToDaemon::ReloadDictionary) {
+                eprintln!("chibipop: fallback dictionary reload after repair error failed: {e:#}");
+            }
+        }
+    });
     if let Err(e) = release_daemon_dictionary(&state) {
         emit_progress(false, "");
         return Err(e);
     }
+    reload_guard.arm();
     let chibipop_exe = state.exe_dir.join("chibipop.exe");
     let mut on_progress = |msg: &str| emit_progress(true, msg);
     if let Err(e) = dictionary::rebuild_full(
@@ -910,9 +996,6 @@ pub fn repair_dictionary_db(
         &state.dict_path,
         &mut on_progress,
     ) {
-        if let Some(ipc) = &state.ipc {
-            let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
-        }
         emit_progress(false, "");
         return Err(format!("{e:#}"));
     }
@@ -941,8 +1024,14 @@ pub fn repair_dictionary_db(
         build_state_dto(&state, &inner)
     };
 
+    reload_guard.disarm();
     if let Some(ipc) = &state.ipc {
-        let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
+        if let Err(e) = ipc.send(&ClientToDaemon::ReloadDictionary) {
+            emit_progress(false, "Dictionary repaired on disk, but live reload failed.");
+            return Err(format!(
+                "Dictionary database repaired on disk, but live reload failed: {e:#}"
+            ));
+        }
     }
 
     emit_progress(false, "Dictionary database repaired and synced.");
@@ -1021,8 +1110,15 @@ pub fn hard_reset_dictionaries(
     };
 
     if let Some(ipc) = &state.ipc {
-        let _ = ipc.send(&ClientToDaemon::ReloadDictionary);
-        let _ = ipc.send(&ClientToDaemon::ReloadConfig);
+        if let Err(e) = ipc
+            .send(&ClientToDaemon::ReloadDictionary)
+            .and_then(|()| ipc.send(&ClientToDaemon::ReloadConfig))
+        {
+            emit_progress(false, "Dictionaries reset on disk, but live reload failed.");
+            return Err(format!(
+                "Dictionaries were reset on disk, but live reload failed: {e:#}"
+            ));
+        }
     }
 
     emit_progress(false, "All dictionaries reset.");
@@ -1040,8 +1136,21 @@ pub fn anki_test_and_refresh(url: String, model: String) -> Result<AnkiDetectDto
             fields: Vec::new(),
         });
     }
-    let decks = anki::deck_names(&url).unwrap_or_default();
-    let models = anki::model_names(&url).unwrap_or_default();
+    let mut warnings = Vec::new();
+    let decks = match anki::deck_names(&url) {
+        Ok(list) => list,
+        Err(e) => {
+            warnings.push(format!("decks: {e:#}"));
+            Vec::new()
+        }
+    };
+    let models = match anki::model_names(&url) {
+        Ok(list) => list,
+        Err(e) => {
+            warnings.push(format!("note types: {e:#}"));
+            Vec::new()
+        }
+    };
     let target_model = if model.trim().is_empty() {
         models.first().cloned().unwrap_or_default()
     } else {
@@ -1050,11 +1159,27 @@ pub fn anki_test_and_refresh(url: String, model: String) -> Result<AnkiDetectDto
     let fields = if target_model.is_empty() {
         Vec::new()
     } else {
-        anki::model_field_names(&url, &target_model).unwrap_or_default()
+        match anki::model_field_names(&url, &target_model) {
+            Ok(list) => list,
+            Err(e) => {
+                warnings.push(format!("fields for '{target_model}': {e:#}"));
+                Vec::new()
+            }
+        }
+    };
+    let message = if warnings.is_empty() {
+        format!("Connected ({} decks, {} note types).", decks.len(), models.len())
+    } else {
+        format!(
+            "Connected ({} decks, {} note types), with warnings: {}",
+            decks.len(),
+            models.len(),
+            warnings.join("; ")
+        )
     };
     Ok(AnkiDetectDto {
         reachable: true,
-        message: format!("Connected ({} decks, {} note types).", decks.len(), models.len()),
+        message,
         decks,
         models,
         fields,
@@ -1188,6 +1313,51 @@ pub fn load_popup_assets() -> Result<PopupAssetsDto, String> {
     Ok(read_popup_assets("Loaded popup assets."))
 }
 
+/// Writes a set of popup asset files atomically with rollback on failure.
+fn write_assets_atomically(writes: &[(&Path, &str, &str)]) -> Result<(), String> {
+    let mut staged: Vec<(&Path, PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(writes.len());
+    for &(path, label, content) in writes {
+        let tmp = path.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, content) {
+            for (_, staged_tmp, _) in &staged {
+                let _ = std::fs::remove_file(staged_tmp);
+            }
+            return Err(format!("staging {label}: {e}"));
+        }
+        let prev = std::fs::read(path).ok();
+        staged.push((path, tmp, prev));
+    }
+
+    let mut replaced: Vec<usize> = Vec::with_capacity(staged.len());
+    for (idx, (path, tmp, _)) in staged.iter().enumerate() {
+        let rename_res = std::fs::rename(tmp, path).or_else(|_| {
+            // On Windows, rename over an existing file can fail; fall back to copy + remove.
+            std::fs::copy(tmp, path).map(|_| ()).and_then(|()| std::fs::remove_file(tmp))
+        });
+        if let Err(e) = rename_res {
+            let label = writes[idx].1;
+            // Roll back already-replaced files in reverse order.
+            for &done in replaced.iter().rev() {
+                let (done_path, _, prev) = &staged[done];
+                match prev {
+                    Some(bytes) => {
+                        let _ = std::fs::write(done_path, bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(done_path);
+                    }
+                }
+            }
+            for (_, rem_tmp, _) in &staged[idx..] {
+                let _ = std::fs::remove_file(rem_tmp);
+            }
+            return Err(format!("writing {label}: {e}"));
+        }
+        replaced.push(idx);
+    }
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn save_popup_assets(
     app: AppHandle,
@@ -1199,9 +1369,11 @@ pub fn save_popup_assets(
     let css_path = popup_css_path();
     let html_path = popup_html_path();
     let js_path = popup_js_path();
-    std::fs::write(&css_path, &css).map_err(|e| format!("writing popup.css: {e}"))?;
-    std::fs::write(&html_path, &html).map_err(|e| format!("writing popup.html: {e}"))?;
-    std::fs::write(&js_path, &js).map_err(|e| format!("writing popup.js: {e}"))?;
+    write_assets_atomically(&[
+        (&css_path, "popup.css", &css),
+        (&html_path, "popup.html", &html),
+        (&js_path, "popup.js", &js),
+    ])?;
     let _ = app.emit("popup://css-updated", css.clone());
     let _ = app.emit(
         "popup://assets-updated",
@@ -1233,19 +1405,24 @@ pub fn reset_popup_assets(
     let html_path = popup_html_path();
     let js_path = popup_js_path();
     let css = default_popup_css(&theme);
-    std::fs::write(&css_path, &css).map_err(|e| format!("writing popup.css: {e}"))?;
     let html = if reset_html {
-        std::fs::write(&html_path, "").map_err(|e| format!("writing popup.html: {e}"))?;
         String::new()
     } else {
         std::fs::read_to_string(&html_path).unwrap_or_default()
     };
     let js = if reset_js {
-        std::fs::write(&js_path, "").map_err(|e| format!("writing popup.js: {e}"))?;
         String::new()
     } else {
         std::fs::read_to_string(&js_path).unwrap_or_default()
     };
+    let mut writes: Vec<(&Path, &str, &str)> = vec![(&css_path, "popup.css", &css)];
+    if reset_html {
+        writes.push((&html_path, "popup.html", &html));
+    }
+    if reset_js {
+        writes.push((&js_path, "popup.js", &js));
+    }
+    write_assets_atomically(&writes)?;
     let _ = app.emit("popup://css-updated", css.clone());
     let _ = app.emit(
         "popup://assets-updated",
@@ -1540,27 +1717,16 @@ pub fn install_little_ocr_version(
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn clear_lookup_cache(state: State<'_, AppState>) -> Result<String, String> {
     if let Some(ipc) = &state.ipc {
-        let (tx, rx) = mpsc::channel();
-        {
-            let mut waiter = state
-                .ack_waiter
-                .lock()
-                .map_err(|_| "ack waiter lock poisoned".to_string())?;
-            *waiter = Some(tx);
-        }
-        if let Err(e) = ipc.send(&ClientToDaemon::ClearLookupCache) {
-            if let Ok(mut waiter) = state.ack_waiter.lock() {
-                *waiter = None;
-            }
+        let (request_id, rx) = state.ack_waiters.register()?;
+        if let Err(e) = ipc.send(&ClientToDaemon::ClearLookupCache { request_id }) {
+            state.ack_waiters.cancel(request_id);
             return Err(format!("{e:#}"));
         }
         match rx.recv_timeout(Duration::from_secs(15)) {
             Ok((true, msg)) => Ok(msg),
             Ok((false, msg)) => Err(msg),
             Err(_) => {
-                if let Ok(mut waiter) = state.ack_waiter.lock() {
-                    *waiter = None;
-                }
+                state.ack_waiters.cancel(request_id);
                 Err("Timed out waiting for lookup cache clear.".to_string())
             }
         }
@@ -2054,5 +2220,43 @@ mod tests {
         };
         assert_eq!(inner.pending_sentence.take().as_deref(), Some("日本語テスト"));
         assert!(inner.pending_sentence.is_none());
+    }
+
+    #[test]
+    fn reload_guard_runs_on_early_error_after_release_and_skips_when_disarmed() {
+        let mut reloads = 0usize;
+        {
+            let mut guard = ReloadGuard::new(|| reloads += 1);
+            guard.arm();
+            // Simulated early error exit drops the armed guard.
+        }
+        assert_eq!(reloads, 1);
+
+        {
+            let mut guard = ReloadGuard::new(|| reloads += 1);
+            guard.arm();
+            guard.disarm();
+        }
+        assert_eq!(reloads, 1);
+    }
+
+    #[test]
+    fn ack_waiters_correlate_reversed_and_cancelled_replies_by_request_id() {
+        let waiters = AckWaiters::default();
+        let (id1, rx1) = waiters.register().unwrap();
+        let (id2, rx2) = waiters.register().unwrap();
+        let (id3, rx3) = waiters.register().unwrap();
+        assert_ne!(id1, id2);
+        assert_ne!(id2, id3);
+
+        // Cancel id3 (simulating a timeout) and deliver replies in reverse order.
+        waiters.cancel(id3);
+        waiters.resolve(id3, false, "late reply".to_string());
+        waiters.resolve(id2, true, "second".to_string());
+        waiters.resolve(id1, false, "first".to_string());
+
+        assert_eq!(rx1.try_recv().unwrap(), (false, "first".to_string()));
+        assert_eq!(rx2.try_recv().unwrap(), (true, "second".to_string()));
+        assert!(rx3.try_recv().is_err());
     }
 }

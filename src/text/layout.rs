@@ -361,13 +361,45 @@ pub fn grow(region: PhysRect, bounds: PhysRect) -> PhysRect {
 pub const SLIVER_RATIO: i32 = 16;
 
 /// Drop sliver words and lines that then have no words. `orientation` is the capture
-/// box orientation.
+/// box orientation prior.
 pub fn drop_slivers(lines: Vec<OcrLine>, orientation: Orientation) -> Vec<OcrLine> {
     lines
         .into_iter()
         .map(|mut line| {
+            let line_ori = orientation_of(&line, orientation);
             line.words.retain(|word| {
-                orientation.len(word.rect) * SLIVER_RATIO >= orientation.thick(word.rect)
+                line_ori.len(word.rect) * SLIVER_RATIO >= line_ori.thick(word.rect)
+            });
+            line
+        })
+        .filter(|line| !line.words.is_empty())
+        .collect()
+}
+
+/// Drop sliver words that touch the leading or trailing edge of `region`.
+///
+/// Uses each line's own orientation (falling back to `orientation`) so valid
+/// vertical punctuation inside a horizontal capture box is not misclassified.
+pub(crate) fn drop_edge_slivers(
+    lines: Vec<OcrLine>,
+    region: PhysRect,
+    orientation: Orientation,
+) -> Vec<OcrLine> {
+    lines
+        .into_iter()
+        .map(|mut line| {
+            let line_ori = orientation_of(&line, orientation);
+            let reg_lead = line_ori.lead(region);
+            let reg_trail = line_ori.trail(region);
+            line.words.retain(|word| {
+                let is_sliver =
+                    line_ori.len(word.rect) * SLIVER_RATIO < line_ori.thick(word.rect);
+                if !is_sliver {
+                    return true;
+                }
+                let at_edge = line_ori.lead(word.rect) <= reg_lead + EDGE_MARGIN
+                    || line_ori.trail(word.rect) >= reg_trail - EDGE_MARGIN;
+                !at_edge
             });
             line
         })
@@ -562,7 +594,7 @@ where
         start = next;
     }
 
-    (normalise(&out), candidates)
+    (out, candidates)
 }
 
 /// A text geometry entry stores a character count and its box.
@@ -669,6 +701,9 @@ fn continuation_gap(current: &OcrLine, next: &OcrLine, orientation: Orientation)
     if current.words.is_empty() || next.words.is_empty() {
         return None;
     }
+    if ends_with_sentence_punctuation(current, orientation) {
+        return None;
+    }
     let line_h = thickness(current, orientation).max(thickness(next, orientation));
     if line_h <= 0 {
         return None;
@@ -679,12 +714,26 @@ fn continuation_gap(current: &OcrLine, next: &OcrLine, orientation: Orientation)
         return None;
     }
     let current_start = reading_start(current, orientation)?;
+    let current_end = current.words.iter().map(|w| orientation.trail(w.rect)).max()?;
     let next_start = reading_start(next, orientation)?;
+    let next_end = next.words.iter().map(|w| orientation.trail(w.rect)).max()?;
+    if current_start.max(next_start) >= current_end.min(next_end) {
+        return None;
+    }
     let slack = if opens_with_bracket(current, orientation) { line_h } else { line_h / 2 };
     if next_start > current_start.saturating_add(slack) {
         return None;
     }
     Some(gap)
+}
+
+/// Return true when the trailing word of `line` ends with sentence-ending punctuation.
+fn ends_with_sentence_punctuation(line: &OcrLine, orientation: Orientation) -> bool {
+    line.words
+        .iter()
+        .max_by_key(|word| orientation.trail(word.rect))
+        .and_then(|word| word.text.trim_end().chars().last())
+        .is_some_and(|c| matches!(c, '。' | '！' | '？' | '!' | '?' | '」' | '』'))
 }
 
 /// Return true when the first glyph of `line` is an opening bracket.
@@ -836,6 +885,18 @@ pub fn head_and_tail(
     region: PhysRect,
     scan_alnum: bool,
 ) -> Option<(String, Vec<OcrCandidates>, i32, Orientation)> {
+    let (text, _cursor_byte_offset, candidates, _geom, next, orientation) =
+        head_and_tail_with_offset(lines, cursor, region, scan_alnum)?;
+    Some((text, candidates, next, orientation))
+}
+
+/// Return pass 1's tail after edge trim, preserving intra-word cursor offset and geometry.
+pub(crate) fn head_and_tail_with_offset(
+    lines: &[OcrLine],
+    cursor: PhysPoint,
+    region: PhysRect,
+    scan_alnum: bool,
+) -> Option<(String, usize, Vec<OcrCandidates>, Vec<TextGeom>, i32, Orientation)> {
     let (li, wi) = hit_scan(lines, cursor, scan_alnum)?;
     let line = &lines[li];
     let orientation = orientation_of(line, box_orientation(region));
@@ -848,21 +909,29 @@ pub fn head_and_tail(
     let tail_words: Vec<OcrWord> = ordered[hit_pos..].iter().map(|w| (**w).clone()).collect();
 
     let (kept, next) = split_at_clipped(&tail_words, region, orientation);
+    let cursor_byte_offset = if kept.is_empty() {
+        0
+    } else {
+        intra_word_byte_offset(hit, cursor, orientation)
+    };
     let mut text = String::new();
     let mut candidates = Vec::new();
+    let mut geom = Vec::with_capacity(kept.len());
     let mut char_offset = 0usize;
     for w in &kept {
+        let char_count = w.text.chars().count();
         if let Some(alternatives) = w.candidates.clone() {
             candidates.push(OcrCandidates {
                 start: char_offset,
-                char_count: w.text.chars().count(),
+                char_count,
                 alternatives,
             });
         }
+        geom.push(TextGeom { char_count, rect: w.rect });
         text.push_str(&w.text);
-        char_offset += w.text.chars().count();
+        char_offset += char_count;
     }
-    Some((text, candidates, next, orientation))
+    Some((text, cursor_byte_offset, candidates, geom, next, orientation))
 }
 
 /// Resolve the text under the hover. `region` is the capture box that `lines` came
@@ -966,15 +1035,11 @@ fn resolve_wrapped(
         })
         .collect();
 
-    // '-' uses 1 byte, and 'ー' uses 3 bytes.
-    let prefix_len = normalise(&text[..cursor_byte_offset]).len();
-    let text = normalise(&text);
-
     Some((
         Resolved {
             span: TextSpan {
                 text,
-                cursor_byte_offset: prefix_len,
+                cursor_byte_offset,
                 anchor: hit.rect,
                 geom,
                 candidates,
@@ -1457,6 +1522,31 @@ mod tests {
         let filtered = discard_furigana(lines);
         assert_eq!(1, filtered.len());
         assert_eq!("漢字", filtered[0].words[0].text);
+    }
+
+    #[test]
+    fn resolve_preserves_original_transcription_without_normalising() {
+        let line = OcrLine { words: vec![w("カ-ド", 100, 100, 90, 30)] };
+        let got = resolve(&[line], p(110, 115), wide_box(), true).unwrap();
+        assert_eq!("カ-ド", got.span.text);
+        assert_eq!(0, got.span.cursor_byte_offset);
+    }
+
+    #[test]
+    fn continuation_rejects_sentence_end_and_disjoint_columns() {
+        let ended = vec![
+            OcrLine { words: vec![w("終わり。", 100, 100, 120, 30)] },
+            OcrLine { words: vec![w("次行", 100, 145, 60, 30)] },
+        ];
+        let got = resolve(&ended, p(110, 115), wide_box(), true).unwrap();
+        assert_eq!("終わり。", got.span.text);
+
+        let disjoint = vec![
+            OcrLine { words: vec![w("左列", 100, 100, 60, 30)] },
+            OcrLine { words: vec![w("右列", 300, 145, 60, 30)] },
+        ];
+        let got = resolve(&disjoint, p(110, 115), wide_box(), true).unwrap();
+        assert_eq!("左列", got.span.text);
     }
 
 }

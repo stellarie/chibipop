@@ -100,6 +100,11 @@ pub(crate) fn snapshot() -> LogSnapshot {
     logs().snapshot()
 }
 
+/// Copies the recent log only when its revision differs from `last_rev`.
+pub(crate) fn snapshot_if_changed(last_rev: u64) -> Option<LogSnapshot> {
+    logs().snapshot_if_changed(last_rev)
+}
+
 impl Drop for CaptureGuard {
     fn drop(&mut self) {
         if self.active {
@@ -484,6 +489,21 @@ impl LogStore {
         }
     }
 
+    fn snapshot_if_changed(&self, last_rev: u64) -> Option<LogSnapshot> {
+        if self.revision.load(Ordering::Acquire) == last_rev {
+            return None;
+        }
+        let buffer = self.buffer.lock().unwrap_or_else(|error| error.into_inner());
+        let revision = self.revision.load(Ordering::Acquire);
+        if revision == last_rev {
+            return None;
+        }
+        Some(LogSnapshot {
+            revision,
+            text: buffer.text.clone(),
+        })
+    }
+
     fn push(&self, text: &str) {
         let mut buffer = self.buffer.lock().unwrap_or_else(|error| error.into_inner());
         buffer.push(text);
@@ -585,4 +605,32 @@ thread_local! {
     static FAIL_STD_SET: std::cell::Cell<Option<STD_HANDLE>> = const {
         std::cell::Cell::new(None)
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_if_changed_skips_unchanged_revision() {
+        let store = LogStore::new(1024);
+        assert!(store.snapshot_if_changed(0).is_none());
+
+        store.push("first line\n");
+        let snap1 = store
+            .snapshot_if_changed(0)
+            .expect("revision incremented after push");
+        assert_eq!(snap1.revision, 1);
+        assert_eq!(snap1.text, "first line\n");
+
+        // Unchanged revision returns None without cloning.
+        assert!(store.snapshot_if_changed(snap1.revision).is_none());
+
+        store.push("second line\n");
+        let snap2 = store
+            .snapshot_if_changed(snap1.revision)
+            .expect("revision incremented after second push");
+        assert_eq!(snap2.revision, 2);
+        assert_eq!(snap2.text, "first line\nsecond line\n");
+    }
 }

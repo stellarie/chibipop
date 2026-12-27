@@ -3,7 +3,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AnkiDetectDto,
   ApplyResultDto,
-  CssDocumentDto,
   DraftUpdateDto,
   LittleOcrProgressEvent,
   LittleOcrReleaseDto,
@@ -16,7 +15,6 @@ import type {
   ProgressEvent,
   RuntimeStatusDto,
   SearchResultDto,
-  SentenceSearchDto,
   SettingsStateDto,
   SystemDiagnosticsDto,
   UpdateApplyDto,
@@ -86,18 +84,6 @@ export function ankiFetchFields(url: string, model: string): Promise<string[]> {
   return invoke<string[]>('anki_fetch_fields', { url, model });
 }
 
-export function loadPopupCss(): Promise<CssDocumentDto> {
-  return invoke<CssDocumentDto>('load_popup_css');
-}
-
-export function savePopupCss(content: string): Promise<CssDocumentDto> {
-  return invoke<CssDocumentDto>('save_popup_css', { content });
-}
-
-export function resetPopupCss(theme: string): Promise<CssDocumentDto> {
-  return invoke<CssDocumentDto>('reset_popup_css', { theme });
-}
-
 export function checkForUpdates(): Promise<UpdateCheckDto> {
   return invoke<UpdateCheckDto>('check_for_updates');
 }
@@ -130,19 +116,8 @@ export async function getSystemDiagnostics(): Promise<SystemDiagnosticsDto> {
   return invoke<SystemDiagnosticsDto>('get_system_diagnostics');
 }
 
-export function openSearch(mode: 'dictionary' | 'sentence', profile_id: string): Promise<void> {
-  return invoke<void>('open_search', { mode, profile_id });
-}
-
 export function searchDictionary(query: string): Promise<SearchResultDto> {
   return invoke<SearchResultDto>('search_dictionary', { query });
-}
-
-export function searchSentence(text: string, tokenIndex?: number): Promise<SentenceSearchDto> {
-  return invoke<SentenceSearchDto>('search_sentence', {
-    text,
-    token_index: tokenIndex ?? null,
-  });
 }
 
 export function searchAddToAnki(args: {

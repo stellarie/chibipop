@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { expandCustomTags, loadStoredCustomTags } from './lib/popupCustomTags';
   import {
     getPopupInitialState,
     onPopupAssetsUpdated,
@@ -217,26 +218,6 @@
       .join('');
   }
 
-  function expandCustomTags(template: string): string {
-    try {
-      const raw = localStorage.getItem('chibipop.popup.customTags.v1');
-      if (!raw) return template;
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return template;
-      let out = template;
-      for (const item of parsed) {
-        if (!item || typeof item.name !== 'string' || typeof item.template !== 'string') continue;
-        const name = item.name.trim();
-        if (!name) continue;
-        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        out = out.replace(new RegExp(`\\{\\{\\{${escaped}\\}\\}\\}|\\{\\{${escaped}\\}\\}`, 'g'), () => item.template);
-      }
-      return out;
-    } catch {
-      return template;
-    }
-  }
-
   function renderCustomTemplate(template: string, payload: PopupShowPayload): string {
     const top = payload.presentation.top;
     const expression = top?.expression ?? payload.presentation.surface ?? '';
@@ -250,7 +231,7 @@
     const collapsedHtml = renderCollapsedHtml(payload.side_panel ? payload.presentation.collapsed : []);
     const actionBarHtml = renderActionBarHtml(payload);
 
-    return expandCustomTags(template)
+    return expandCustomTags(template, loadStoredCustomTags())
       .replace(/\{\{\{pitch_html\}\}\}/g, () => pitchHtml)
       .replace(/\{\{\{definitions_html\}\}\}/g, () => defsHtml)
       .replace(/\{\{\{collapsed_html\}\}\}/g, () => collapsedHtml)

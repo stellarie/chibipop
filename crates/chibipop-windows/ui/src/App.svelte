@@ -378,17 +378,26 @@
 
   async function handleAnkiTest(showFooterStatus = false) {
     if (!state) return;
+    const reqUrl = state.cfg.anki.url;
+    const reqModel = state.cfg.anki.model;
     const id = ++ankiRequest;
+    const fieldsReqId = ++ankiFieldsRequest;
     ankiTesting = true;
     if (showFooterStatus) {
       ankiStatus = 'Connecting to AnkiConnect...';
     }
     try {
-      const result = await ankiTestAndRefresh(state.cfg.anki.url, state.cfg.anki.model);
+      const result = await ankiTestAndRefresh(reqUrl, reqModel);
       if (id !== ankiRequest) return;
       ankiDecks = result.decks;
       ankiModels = result.models;
-      ankiFields = result.fields;
+      if (
+        fieldsReqId === ankiFieldsRequest &&
+        state?.cfg.anki.url === reqUrl &&
+        state?.cfg.anki.model === reqModel
+      ) {
+        ankiFields = result.fields;
+      }
       ankiStatus = result.message;
       connectionOk = result.reachable;
       if (showFooterStatus) {
@@ -400,7 +409,9 @@
       connectionOk = false;
       ankiDecks = [];
       ankiModels = [];
-      ankiFields = [];
+      if (fieldsReqId === ankiFieldsRequest) {
+        ankiFields = [];
+      }
       if (showFooterStatus) {
         setStatus(String(err), true);
       }
@@ -413,17 +424,30 @@
     if (!state) return;
     state.cfg.anki.model = model;
     dirty = true;
+    const reqUrl = state.cfg.anki.url;
     const reqId = ++ankiFieldsRequest;
     if (!model.trim()) {
       ankiFields = [];
       return;
     }
     try {
-      const fields = await ankiFetchFields(state.cfg.anki.url, model);
-      if (reqId !== ankiFieldsRequest) return;
+      const fields = await ankiFetchFields(reqUrl, model);
+      if (
+        reqId !== ankiFieldsRequest ||
+        state?.cfg.anki.url !== reqUrl ||
+        state?.cfg.anki.model !== model
+      ) {
+        return;
+      }
       ankiFields = fields;
     } catch {
-      if (reqId !== ankiFieldsRequest) return;
+      if (
+        reqId !== ankiFieldsRequest ||
+        state?.cfg.anki.url !== reqUrl ||
+        state?.cfg.anki.model !== model
+      ) {
+        return;
+      }
       ankiFields = [];
     }
   }
@@ -470,6 +494,9 @@
 
   async function handleProfileAction(action: ProfileActionDto) {
     if (!state) return;
+    ankiRequest += 1;
+    ankiFieldsRequest += 1;
+    ankiTesting = false;
     busy = true;
     try {
       const next = await profileAction(buildDraft(), action);
@@ -526,8 +553,18 @@
     setStatus('Repairing and syncing dictionary database...', false);
     try {
       const next = await repairDictionaryDb();
-      applyState(next, true);
-      dirty = false;
+      if (!dirty) {
+        applyState(next, true);
+      } else {
+        state.dictionaries = next.dictionaries;
+        state.staged_adds = next.staged_adds;
+        state.staged_removes = next.staged_removes;
+        state.terms = next.terms;
+        state.frequency = next.frequency;
+        state.pitch = next.pitch;
+        state.setup_warnings = next.setup_warnings;
+        state.runtime_status = next.runtime_status;
+      }
       setStatus('Dictionary database repaired and synced.', false);
     } catch (err) {
       setStatus(String(err), true);

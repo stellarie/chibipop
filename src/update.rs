@@ -375,27 +375,26 @@ pub fn extract_release_zip(
         }
     };
 
-    if let Err(e) = swap_exe(install_dir, "chibipop.exe", "chibipop.old", &new_exe) {
-        let _ = std::fs::remove_file(&new_exe);
-        let _ = std::fs::remove_file(&new_settings_exe);
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        return Err(e);
-    }
+    let mut replaced: Vec<ReplacedFile> = Vec::new();
+    let mut staged_backups: Vec<std::path::PathBuf> = Vec::new();
 
-    if found_settings_exe {
-        if let Err(e) = swap_exe(
+    let commit_res = (|| -> Result<()> {
+        replaced.push(swap_exe(
             install_dir,
-            "chibipop-settings.exe",
-            "chibipop-settings.old",
-            &new_settings_exe,
-        ) {
-            let _ = std::fs::remove_file(&new_settings_exe);
-            let _ = std::fs::remove_dir_all(&stage_dir);
-            return Err(e);
-        }
-    }
+            "chibipop.exe",
+            "chibipop.old",
+            &new_exe,
+        )?);
 
-    let move_res = (|| -> Result<()> {
+        if found_settings_exe {
+            replaced.push(swap_exe(
+                install_dir,
+                "chibipop-settings.exe",
+                "chibipop-settings.old",
+                &new_settings_exe,
+            )?);
+        }
+
         for rel in &staged {
             let src = stage_dir.join(rel);
             let dst = install_dir.join(rel);
@@ -403,34 +402,64 @@ pub fn extract_release_zip(
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating dir for {}", rel.display()))?;
             }
-            clear_target(&dst)
-                .with_context(|| format!("removing old {}", rel.display()))?;
-            std::fs::rename(&src, &dst)
-                .with_context(|| format!("installing {}", rel.display()))?;
+            let backup = if dst.exists() {
+                let aside = aside_path(&dst);
+                let _ = std::fs::remove_file(&aside);
+                std::fs::rename(&dst, &aside)
+                    .with_context(|| format!("backing up old {}", rel.display()))?;
+                Some(aside)
+            } else {
+                None
+            };
+            if let Err(e) = std::fs::rename(&src, &dst) {
+                if let Some(aside) = &backup {
+                    let _ = std::fs::rename(aside, &dst);
+                }
+                return Err(e).with_context(|| format!("installing {}", rel.display()));
+            }
+            if let Some(aside) = &backup {
+                staged_backups.push(aside.clone());
+            }
+            replaced.push(ReplacedFile { dst, backup });
         }
         Ok(())
     })();
 
+    if let Err(e) = commit_res {
+        for entry in replaced.into_iter().rev() {
+            let _ = std::fs::remove_file(&entry.dst);
+            if let Some(backup) = entry.backup {
+                let _ = std::fs::rename(&backup, &entry.dst);
+            }
+        }
+        let _ = std::fs::remove_file(&new_exe);
+        let _ = std::fs::remove_file(&new_settings_exe);
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        return Err(e);
+    }
+
+    for aside in staged_backups {
+        let _ = std::fs::remove_file(&aside);
+    }
     let _ = std::fs::remove_dir_all(&stage_dir);
-    move_res
+    Ok(())
 }
 
 #[cfg(windows)]
 const ASIDE_EXT: &str = "chibipop-old";
 
-/// Removes a file. Renames it when a running plugin
-/// holds it, because Windows refuses the delete.
 #[cfg(windows)]
-fn clear_target(dst: &std::path::Path) -> std::io::Result<()> {
-    if !dst.exists() || std::fs::remove_file(dst).is_ok() {
-        return Ok(());
-    }
+struct ReplacedFile {
+    dst: std::path::PathBuf,
+    backup: Option<std::path::PathBuf>,
+}
+
+#[cfg(windows)]
+fn aside_path(dst: &std::path::Path) -> std::path::PathBuf {
     let mut name = dst.file_name().unwrap_or_default().to_os_string();
     name.push(".");
     name.push(ASIDE_EXT);
-    let aside = dst.with_file_name(name);
-    let _ = std::fs::remove_file(&aside);
-    std::fs::rename(dst, &aside)
+    dst.with_file_name(name)
 }
 
 /// Replaces one running executable via a `.old` rename.
@@ -440,7 +469,7 @@ fn swap_exe(
     exe_name: &str,
     old_name: &str,
     new_exe: &std::path::Path,
-) -> Result<()> {
+) -> Result<ReplacedFile> {
     let exe = install_dir.join(exe_name);
     let old_exe = install_dir.join(old_name);
     if old_exe.exists() {
@@ -453,11 +482,12 @@ fn swap_exe(
             let _ = std::fs::rename(&old_exe, &exe);
             return Err(e).with_context(|| format!("replacing {exe_name}"));
         }
+        Ok(ReplacedFile { dst: exe, backup: Some(old_exe) })
     } else {
         std::fs::rename(new_exe, &exe)
             .with_context(|| format!("installing {exe_name}"))?;
+        Ok(ReplacedFile { dst: exe, backup: None })
     }
-    Ok(())
 }
 
 /// Removes stale `.old` executables and plugin files.
@@ -735,6 +765,49 @@ mod tests {
         assert!(err.to_string().contains("unsafe zip entry"), "{err}");
         assert_eq!(std::fs::read(install.join("chibipop.exe")).unwrap(), b"old-exe");
         assert!(!root.join("escaped.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extract_release_zip_rolls_back_on_asset_replacement_failure() {
+        let root = test_temp_dir("rollback");
+        let install = root.join("install");
+        std::fs::create_dir_all(install.join("data/ipadic")).unwrap();
+        std::fs::write(install.join("chibipop.exe"), b"old-exe").unwrap();
+        std::fs::write(install.join("chibipop-settings.exe"), b"old-settings").unwrap();
+        std::fs::write(install.join("data/ipadic/NOTICE"), b"old-notice").unwrap();
+        // Place a non-empty directory at the target asset path so replacing it fails.
+        std::fs::create_dir_all(install.join("data/blocked/sub")).unwrap();
+        // Also place an aside file with the same name as a directory so rename fails deterministically.
+        std::fs::create_dir_all(install.join("data/blocked.chibipop-old/sub")).unwrap();
+
+        let zip_path = root.join("fail.zip");
+        write_test_zip(
+            &zip_path,
+            &[
+                ("chibipop-v0.9.9-windows-x64/chibipop.exe", b"new-exe"),
+                ("chibipop-v0.9.9-windows-x64/chibipop-settings.exe", b"new-settings"),
+                ("chibipop-v0.9.9-windows-x64/data/ipadic/NOTICE", b"new-notice"),
+                ("chibipop-v0.9.9-windows-x64/data/added.txt", b"new-added"),
+                ("chibipop-v0.9.9-windows-x64/data/blocked", b"new-blocked"),
+            ],
+        );
+
+        let err = extract_release_zip(&zip_path, &install).unwrap_err();
+        assert!(err.to_string().contains("blocked"), "{err}");
+
+        assert_eq!(std::fs::read(install.join("chibipop.exe")).unwrap(), b"old-exe");
+        assert_eq!(
+            std::fs::read(install.join("chibipop-settings.exe")).unwrap(),
+            b"old-settings"
+        );
+        assert_eq!(
+            std::fs::read(install.join("data/ipadic/NOTICE")).unwrap(),
+            b"old-notice"
+        );
+        assert!(!install.join("data/added.txt").exists());
+        assert!(!install.join("chibipop.update.stage").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

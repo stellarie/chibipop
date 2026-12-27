@@ -23,6 +23,7 @@
   let loading = $state(false);
   let result = $state<SearchResultDto | null>(null);
   let invokeError = $state<string | null>(null);
+  let requestSeq = 0;
 
   let cards = $derived<SearchCardDto[]>(result?.cards ?? []);
   let displayError = $derived<string | null>(invokeError ?? result?.error ?? null);
@@ -30,19 +31,27 @@
   async function runSearch() {
     const trimmed = query.trim();
     if (!trimmed) {
+      requestSeq += 1;
       result = null;
       invokeError = null;
+      loading = false;
       return;
     }
+    const seq = ++requestSeq;
     loading = true;
     invokeError = null;
     try {
-      result = await searchDictionary(trimmed);
+      const res = await searchDictionary(trimmed);
+      if (seq !== requestSeq) return;
+      result = res;
     } catch (err) {
+      if (seq !== requestSeq) return;
       invokeError = String(err);
       result = null;
     } finally {
-      loading = false;
+      if (seq === requestSeq) {
+        loading = false;
+      }
     }
   }
 
@@ -70,9 +79,11 @@
       <button
         type="button"
         onclick={() => {
+          requestSeq += 1;
           query = '';
           result = null;
           invokeError = null;
+          loading = false;
         }}
       >
         Clear
