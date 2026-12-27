@@ -37,7 +37,7 @@ crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
 crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Settings, Popup, Search, Anki Editor, Update).
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
-themes/ plugins/ data/  CSS themes; bundled meikiocr, little-ocr, weipomu-ocr, and experimental little-ocr-mini; deconjugator.json.
+themes/ plugins/ data/  CSS themes; bundled meikiocr, little-ocr, weipomu-ocr, and experimental little-ocr-mini and little-ocr-nano-exe; deconjugator.json.
   data/ipadic/          Committed IPADIC model, digest pins, and license files.
 packaging/aur/ extras/  PKGBUILDs; desktop file, systemd unit, snippet.
 tools/ scripts/         Benchmarks and censuses; package-linux.sh.
@@ -373,6 +373,7 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
   next start removes the renamed file.
 - `plugins/little-ocr/` ships the pure-Rust `little-ocr` v2 plugin from `crates/chibipop-little-ocr/`. It loads `.locr` and `.q8pack` files without Python or ONNX Runtime.
 - `plugins/little-ocr-mini/` runs the experimental pure-Rust `.lmin` v3 plugin from `crates/chibipop-little-ocr-mini/`. The crate stays excluded from the Cargo workspace because it uses local sibling path dependencies.
+- `plugins/little-ocr-nano-exe/` invokes a standalone zero-dependency `mini-nano` PE executable directly with `--stdio` (`protocol = 1`, no adapter binary).
 - `scripts/measure_ocr_resources.ps1` reports parent, descendants, and process-tree totals
   for working set, private bytes, CPU, threads, and handles. The 100 MiB and 200 MiB goals
   remain measured targets, not guarantees.

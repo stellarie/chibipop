@@ -99,7 +99,7 @@ crates/chibipop-windows/             Win32 bin, Tauri v2 host, DirectWrite measu
 crates/chibipop-windows/src/settings_ui/  Tauri v2 IPC commands and WebView2 popup/settings host
 crates/chibipop-windows/ui/          Svelte 5 + Vite UI (Settings with Quick Setup and Update, Popup Studio, Search, Card Editor)
 docs/                                GUIDE, PLUGINS, BENCHMARKS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
-plugins/                             Bundled Windows text readers: meikiocr (adapter), little-ocr (manifest; release pins its models to `LITTLE_OCR_TAG`), weipomu-ocr (prebuilt), little-ocr-mini (experimental manifest)
+plugins/                             Bundled Windows text readers: meikiocr (adapter), little-ocr (manifest; release pins its models to `LITTLE_OCR_TAG`), weipomu-ocr (prebuilt), little-ocr-mini (experimental manifest), little-ocr-nano-exe (experimental manifest)
 ```
 
 `ARCHITECTURE.md` contains the control flow and the rules. `CONTEXT.md`

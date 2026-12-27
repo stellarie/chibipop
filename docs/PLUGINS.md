@@ -28,6 +28,7 @@ The bundled [`plugins/meikiocr/`](../plugins/meikiocr/) plugin needs Python and 
 The bundled [`plugins/weipomu-ocr/`](../plugins/weipomu-ocr/) plugin is ready to use. [Use weipomu-ocr](#use-weipomu-ocr) explains it.
 The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure-Rust `little-ocr` v2 engine with no Python and no ONNX Runtime. [Add little-ocr](#add-little-ocr) explains it.
 The experimental [`plugins/little-ocr-mini/`](../plugins/little-ocr-mini/) plugin runs the pure-Rust `.lmin` v3 engine from a standalone crate. [Add little-ocr-mini (experimental)](#add-little-ocr-mini-experimental) explains it.
+The experimental [`plugins/little-ocr-nano-exe/`](../plugins/little-ocr-nano-exe/) plugin invokes a standalone zero-dependency mini-nano PE executable directly with `--stdio`. [Add little-ocr-nano-exe (experimental)](#add-little-ocr-nano-exe-experimental) explains it.
 
 ## Add little-ocr
 
@@ -71,6 +72,18 @@ The installer downloads the selected `little-ocr-models*.zip` archive, verifies 
 
    ```powershell
    .\chibipop.exe plugin test little-ocr-mini --image sample.png
+   ```
+
+## Add little-ocr-nano-exe (experimental)
+
+[`plugins/little-ocr-nano-exe/`](../plugins/little-ocr-nano-exe/) uses a direct zero-adapter manifest (`plugin.toml`). The manifest invokes a standalone zero-dependency mini-nano PE executable directly with `--stdio` (`protocol = 1`). No separate adapter binary or `config.toml` is needed.
+
+1. Open `plugins/little-ocr-nano-exe/plugin.toml` and set `command` to your `mini-nano-sub150.exe` or `mini-nano-sub300.exe` path with `args = ["--stdio"]`.
+2. Enable `little-ocr-nano-exe` on the **Extensions** tab and select it under **Text reader**.
+3. Test the plugin:
+
+   ```powershell
+   .\chibipop.exe plugin test little-ocr-nano-exe --image sample.png
    ```
 
 ## Use weipomu-ocr
