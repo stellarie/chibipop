@@ -70,3 +70,23 @@ Total corpus: 416 images, 7,192 characters. Verified with `v3_vn_climb_r4` + `de
    cargo test -p chibipop-little-ocr
    cargo clippy -p chibipop-little-ocr --color never --all-targets -- -D warnings
    ```
+
+## Comparative Hover OCR Benchmark (Windows)
+
+This benchmark compares eight Windows `protocol = 1` JSON-RPC plugin configurations across the Chibipop 152-crop `ocr-corpus` (`crates/chibipop-linux/tests/fixtures/ocr-corpus/`) and the 9-crop `large-text` corpus (`crates/chibipop-linux/tests/fixtures/large-text/`).
+
+| Engine | Total Disk | Peak WS (152-crop) | Cold Startup (`spawn->hello`) | Horiz 1x CER / Hit-Scan / Box-Fit\|Hit | Horiz 2x CER / Hit-Scan / Box-Fit\|Hit | Vert 1x CER / Hit-Scan / Box-Fit\|Hit | Masked `cer_dropped` / Hit-Scan | 152-crop Latency p50 / p95 | Large-Text Mean CER / Hit-Scan / Hover Match |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `little-ocr-mini (v6-ctc-sub300, inv=false)` | 2.13 MiB | 24.67 MiB | 40.92 ms | 19.25% / 72.95% / 96.63% | 11.45% / 86.89% / 98.11% | 12.50% / 87.50% / 92.86% | 25.00% / 79.40% | 62.75 / 88.17 ms | 25.78% / 67.53% / 8/9 |
+| `little-ocr-mini (v6-ctc-sub300, inv=true)` | 2.13 MiB | 23.90 MiB | 40.43 ms | 19.25% / 72.95% / 96.63% | 11.45% / 86.89% / 98.11% | 12.50% / 87.50% / 92.86% | 25.00% / 79.40% | 60.43 / 88.56 ms | 24.93% / 67.53% / 8/9 |
+| `little-ocr-mini (v6-ctc-sub150, inv=false)` | 2.00 MiB | 21.26 MiB | 24.08 ms | 33.92% / 63.93% / 97.44% | 39.65% / 68.85% / 96.43% | 31.25% / 68.75% / 90.91% | 51.57% / 59.25% | 32.56 / 61.66 ms | 72.65% / 27.27% / 2/9 |
+| `little-ocr-mini (flagship-e8, inv=false)` | 2.16 MiB | 22.67 MiB | 22.88 ms | 18.25% / 12.30% / 6.67% | 12.89% / 20.49% / 16.00% | 118.75% / 0.00% / n/a | 42.64% / 13.69% | 46.68 / 68.73 ms | 27.49% / 29.87% / 1/9 |
+| `little-ocr-mini (flagship-e8, inv=true)` | 2.16 MiB | 22.55 MiB | 22.02 ms | 17.50% / 13.11% / 6.25% | 13.64% / 20.49% / 16.00% | 118.75% / 0.00% / n/a | 43.00% / 14.01% | 46.83 / 78.70 ms | 27.49% / 33.77% / 1/9 |
+| `little-ocr-mini (sub200kb-opq, inv=false)` | 2.05 MiB | 22.23 MiB | 51.00 ms | 29.82% / 60.66% / 8.11% | 28.01% / 68.03% / 12.05% | 131.25% / 0.00% / n/a | 54.40% / 56.21% | 43.63 / 71.61 ms | 58.83% / 44.16% / 7/9 |
+| `little-ocr (v1.3)` | 5.38 MiB | 55.96 MiB | 192.84 ms | 8.38% / 84.43% / 98.06% | 20.77% / 84.43% / 98.06% | 37.50% / 87.50% / 78.57% | 35.24% / 75.54% | 107.03 / 166.75 ms | 206.98% / 28.57% / 4/9 |
+| `weipomu-ocr (v1.1)` | 25.69 MiB | 40.02 MiB | 166.89 ms | 1.59% / 95.90% / 99.15% | 1.59% / 95.90% / 96.58% | 0.00% / 93.75% / 93.33% | 4.11% / 95.06% | 39.90 / 91.47 ms | 11.11% / 81.82% / 8/9 |
+
+- `little-ocr-mini` emits per-token boxes from `ReadLine::token_boxes` and falls back to even line subdivision when the token and character counts differ. It runs without an internal frame or line cache.
+- `v6-ctc-sub300.lmin` (278.5 KiB, 6-layer bidirectional Conformer-CTC) achieves 96.63% Box-Fit|Hit on Horiz 1x and 98.11% on Horiz 2x. It beats `little-ocr` v1.3 on Horiz 2x, Vert 1x, Masked 136-crop, Large-Text, latency, and RAM.
+- `v6-ctc-sub150.lmin` (142.8 KiB on disk, 164 KiB heap) reaches 32.56 ms median latency across the 152 hover crops, faster than `weipomu-ocr` at 39.90 ms, with 97.44% Horiz 1x and 96.43% Horiz 2x Box-Fit|Hit. It trades lower kanji precision from its 48D E8 head and shows Lean-18K detector misses on `smoke_2x` and 160 px large-text.
+- Known upstream regression on `arch=ar` (`flagship-e8`, `sub200kb-opq`): `token_boxes` X-coordinates shift right by ~10–18 px, which lowers Hit-Scan and Box-Fit|Hit on AR models. CTC models do not have this shift.

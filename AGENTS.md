@@ -42,6 +42,11 @@ cargo test -p chibipop analysis::
 # Required after any change under crates/chibipop-linux/src/ocr/.
 cargo clippy -p chibipop-linux --test ocr_gate
 
+# Experimental standalone little-ocr-mini plugin (excluded from workspace).
+cargo build --release --manifest-path crates/chibipop-little-ocr-mini/Cargo.toml
+cargo test --manifest-path crates/chibipop-little-ocr-mini/Cargo.toml
+cargo clippy --manifest-path crates/chibipop-little-ocr-mini/Cargo.toml --color never --all-targets -- -D warnings
+
 scripts/package-linux.sh vX.Y.Z
 packaging/aur/bump.sh vX.Y.Z
 ```
@@ -89,11 +94,12 @@ src/analysis/            Japanese analysis service and model checks
 src/select/              Card selection and gesture state
 crates/chibipop-linux/               Wayland bin, tray, OCR engine under src/ocr/
 crates/chibipop-little-ocr/          Self-contained pure-Rust little-ocr v2 plugin binary
+crates/chibipop-little-ocr-mini/     Experimental standalone .lmin v3 plugin binary (excluded from Cargo workspace due to sibling path deps)
 crates/chibipop-windows/             Win32 bin, Tauri v2 host, DirectWrite measurement, geometry goldens
 crates/chibipop-windows/src/settings_ui/  Tauri v2 IPC commands and WebView2 popup/settings host
 crates/chibipop-windows/ui/          Svelte 5 + Vite UI (Settings with Quick Setup and Update, Popup Studio, Search, Card Editor)
 docs/                                GUIDE, PLUGINS, BENCHMARKS, REFERENCE, LINUX, REGRESSION, RELEASING, BACKLOG
-plugins/                             Bundled Windows text readers: meikiocr (adapter), little-ocr (manifest; release pins its models to `LITTLE_OCR_TAG`), weipomu-ocr (prebuilt)
+plugins/                             Bundled Windows text readers: meikiocr (adapter), little-ocr (manifest; release pins its models to `LITTLE_OCR_TAG`), weipomu-ocr (prebuilt), little-ocr-mini (experimental manifest)
 ```
 
 `ARCHITECTURE.md` contains the control flow and the rules. `CONTEXT.md`

@@ -1,0 +1,22 @@
+# Experimental chibipop little-ocr-mini plugin configuration.
+# Edit this file for your machine. Use single quotes around Windows paths.
+
+# Path to a standalone .lmin v3 model (detector + recognizer + vocab):
+# V6 CTC sub-150 KiB (142.8 KiB, CTC per-token boxes):
+lmin_path = 'E:\projects\little-stack\little-ocr-mini\runs\v6-ctc-sub150.lmin'
+# V6 CTC sub-300 KiB (278.5 KiB, CTC per-token boxes):
+# lmin_path = 'E:\projects\little-stack\little-ocr-mini\runs\v6-ctc-sub300.lmin'
+# Flagship (309 KiB, 90.4% Acc):
+# lmin_path = 'E:\projects\little-stack\little-ocr-mini\runs\flagship-e8.lmin'
+# Sub-200 KB (197 KB, 68.1% Acc):
+# lmin_path = 'E:\projects\little-stack\little-ocr-mini\runs\sub200kb-opq.lmin'
+
+# Invert light-on-dark crops before recognition.
+# Default is false (matches ReadOptions::default()); test true on dark/translucent VN boxes.
+auto_invert = false
+
+# Use INT8 quantized decoder path.
+use_i8_dec = true
+
+# Minimum line detection score threshold.
+min_score = 0.5
