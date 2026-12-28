@@ -55,7 +55,7 @@ The two binaries do not share a command line. Windows first, then Linux.
 | `chibipop search` | Opens a dictionary search window with Japanese text input. No OCR. |
 | `chibipop search --sentence` | Opens sentence input, word selection, and dictionary candidates. |
 | `chibipop lookup 食べた` | Dictionary lookup only. No screen, no OCR. |
-| `chibipop probe --at 1200,400` | One point, every stage printed: capture region → OCR lines and word boxes → resolved span → ranked hits → match box. Tells apart "OCR saw nothing" from "OCR saw text but nothing near the cursor". |
+| `chibipop probe --at 1200,400` | One point, every stage printed: capture region → OCR lines and word boxes → resolved span → ranked hits → one match box for each line. Tells apart "OCR saw nothing" from "OCR saw text but nothing near the cursor". |
 | `chibipop watch` | Follows the cursor and prints a lookup whenever the hovered word changes. Ctrl-C to stop. |
 | `chibipop build-dict --library DIR --out FILE` | Builds `chibipop.sqlite` from a folder of Yomitan `.zip` archives, printing one line per archive. Term archives are ordered by filename, which is what assigns `dict_id`; frequency archives are detected by their `index.json`. |
 
@@ -296,10 +296,10 @@ defaults to a setting production doesn't use measures the wrong thing. The
 memory figures in [`REGRESSION.md`](REGRESSION.md) were taken with `watch` at
 `--tiles 3`.
 
-`probe --show-region [SECONDS]` draws the capture boxes **and** the match box
+`probe --show-region [SECONDS]` draws the capture boxes **and** the match boxes
 for a few seconds. Note `probe` always draws both, being the diagnostic view;
-the app on shipped defaults draws only the match box, so a real hover shows
-one box where `probe` shows several.
+the app on shipped defaults draws only the match boxes. A real hover shows one
+box for each line of the match, and `probe` shows more.
 
 Windows settings run in an embedded Tauri v2 + Svelte 5 window inside `chibipop.exe`
 (spawned as `chibipop.exe settings-ui` in live mode and communicating over a Windows Named Pipe).
@@ -949,10 +949,13 @@ The setting defaults to `true`. Set it to `false` to preserve every OCR line.
 
 ### `highlight_match`
 
-Draws **one** faint box around the characters the popup is currently
+Draws a faint box around the characters the popup is currently
 defining. **On by default** — it is the visible answer to "is it defining the
 word I am pointing at?", which otherwise means reading numbers out of
 `probe`.
+
+A match that continues on the next line gets one box on each line. Each box
+covers only the matched characters on its line.
 
 It follows the *match*, so a deconjugated verb is boxed across everything it
 consumed (食べさせられた, not just 食べ). It does not draw where the match
@@ -986,7 +989,8 @@ The held region is the characters the entry actually *matched*, not just the
 one glyph under the cursor, so scanning along a conjugated verb shows one
 popup rather than one per character. It also allows the few pixels of
 vertical slack that resolve the same character anyway, which is what stopped
-small kana from flickering.
+small kana from flickering. When a match continues on the next line, the held
+region is the part on the hovered line.
 
 One deliberate exception: moving *sideways* past the end of the matched word
 shows the next word rather than holding the previous popup. That is what you
@@ -1118,7 +1122,7 @@ probe and forward tile, and the word it resolved. Turn it on when OCR behaves
 oddly to see what it read instead of guessing from the outline.
 
 **Off by default**, and independent of `highlight_match`: with only the
-highlight on you get one box, not four.
+highlight on you get one box for each line of the match, not four.
 
 ---
 

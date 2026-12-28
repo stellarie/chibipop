@@ -602,35 +602,43 @@ where
 pub struct TextGeom {
     pub char_count: usize,
     pub rect: PhysRect,
+    /// The joined line that holds the box, from 0.
+    pub line: usize,
 }
 
-/// Expand the union outward by `pad` and saturate its bounds.
-pub fn union_chars(geom: &[TextGeom], from: usize, len: usize, pad: i32) -> Option<PhysRect> {
+/// Return one box per line, in text order.
+/// Expand each box outward by `pad`.
+pub fn union_chars(geom: &[TextGeom], from: usize, len: usize, pad: i32) -> Vec<PhysRect> {
     if len == 0 {
-        return None;
+        return Vec::new();
     }
     let end = from.saturating_add(len);
     let mut at = 0usize;
-    let mut acc: Option<PhysRect> = None;
+    let mut line = None;
+    let mut boxes: Vec<PhysRect> = Vec::new();
 
     for entry in geom {
         let next = at + entry.char_count;
         if next > from && at < end {
-            acc = Some(match acc {
-                None => entry.rect,
-                Some(a) => {
+            match boxes.last_mut() {
+                Some(a) if line == Some(entry.line) => {
                     let l = a.x.min(entry.rect.x);
                     let t = a.y.min(entry.rect.y);
                     let r = (a.x + a.w).max(entry.rect.x + entry.rect.w);
                     let b = (a.y + a.h).max(entry.rect.y + entry.rect.h);
-                    PhysRect { x: l, y: t, w: r - l, h: b - t }
+                    *a = PhysRect { x: l, y: t, w: r - l, h: b - t };
                 }
-            });
+                _ => boxes.push(entry.rect),
+            }
+            line = Some(entry.line);
         }
         at = next;
     }
 
-    acc.map(|r| PhysRect { x: r.x - pad, y: r.y - pad, w: r.w + 2 * pad, h: r.h + 2 * pad })
+    boxes
+        .into_iter()
+        .map(|r| PhysRect { x: r.x - pad, y: r.y - pad, w: r.w + 2 * pad, h: r.h + 2 * pad })
+        .collect()
 }
 
 pub fn region_around(cursor: PhysPoint, prefer_vertical: bool, size: CaptureSize) -> PhysRect {
@@ -927,7 +935,7 @@ pub(crate) fn head_and_tail_with_offset(
                 alternatives,
             });
         }
-        geom.push(TextGeom { char_count, rect: w.rect });
+        geom.push(TextGeom { char_count, rect: w.rect, line: 0 });
         text.push_str(&w.text);
         char_offset += char_count;
     }
@@ -1003,6 +1011,7 @@ fn resolve_wrapped(
     }
 
     // Append the wrapped tail when one exists.
+    let head_len = ordered.len();
     let continuation = find_continuation(lines, li, orientation);
     if let Some(next_line) = continuation {
         let mut tail: Vec<&OcrWord> = next_line.words.iter().collect();
@@ -1018,7 +1027,8 @@ fn resolve_wrapped(
     let mut char_offset = 0usize;
     let geom: Vec<TextGeom> = ordered
         .iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(i, w)| {
             let char_count = w.text.chars().count();
             if let Some(alternatives) = w.candidates.clone() {
                 candidates.push(OcrCandidates {
@@ -1031,6 +1041,7 @@ fn resolve_wrapped(
             TextGeom {
                 char_count,
                 rect: w.rect,
+                line: usize::from(i >= head_len),
             }
         })
         .collect();
@@ -1299,8 +1310,8 @@ mod tests {
         assert_ne!(0, r.span.cursor_byte_offset, "the fixture must exercise a non-zero offset");
 
         let from = r.span.text[..r.span.cursor_byte_offset].chars().count();
-        let boxed = union_chars(&r.span.geom, from, 3, 0).unwrap();
-        assert_eq!(PhysRect { x: 160, y: 100, w: 90, h: 40 }, boxed);
+        let boxed = union_chars(&r.span.geom, from, 3, 0);
+        assert_eq!(vec![PhysRect { x: 160, y: 100, w: 90, h: 40 }], boxed);
     }
 
     // -- resolve with spaced text --
@@ -1322,13 +1333,13 @@ mod tests {
 
         // The whole match covers its internal gaps.
         assert_eq!(
-            PhysRect { x: 100, y: 100, w: 120, h: 20 },
-            union_chars(&got.span.geom, 0, 3, 0).unwrap()
+            vec![PhysRect { x: 100, y: 100, w: 120, h: 20 }],
+            union_chars(&got.span.geom, 0, 3, 0)
         );
         // One character covers only its own box.
         assert_eq!(
-            PhysRect { x: 150, y: 100, w: 20, h: 20 },
-            union_chars(&got.span.geom, 1, 1, 0).unwrap()
+            vec![PhysRect { x: 150, y: 100, w: 20, h: 20 }],
+            union_chars(&got.span.geom, 1, 1, 0)
         );
     }
 
