@@ -1138,7 +1138,7 @@ fn finish_grab(
     }
     mask.apply(&mut frame.buf, region.w, region.h, region);
     if factor <= 1 {
-        for pixel in frame.buf[..need].chunks_exact_mut(4) {
+        for pixel in frame.buf[..need].as_chunks_mut::<4>().0 {
             pixel[3] = 0xFF;
         }
         return Ok(frame);
