@@ -898,13 +898,17 @@ pub fn head_and_tail(
     Some((text, candidates, next, orientation))
 }
 
+/// Text, cursor byte offset, candidates, geometry,
+/// next tile start, and orientation.
+type OffsetTail = (String, usize, Vec<OcrCandidates>, Vec<TextGeom>, i32, Orientation);
+
 /// Return pass 1's tail after edge trim, preserving intra-word cursor offset and geometry.
 pub(crate) fn head_and_tail_with_offset(
     lines: &[OcrLine],
     cursor: PhysPoint,
     region: PhysRect,
     scan_alnum: bool,
-) -> Option<(String, usize, Vec<OcrCandidates>, Vec<TextGeom>, i32, Orientation)> {
+) -> Option<OffsetTail> {
     let (li, wi) = hit_scan(lines, cursor, scan_alnum)?;
     let line = &lines[li];
     let orientation = orientation_of(line, box_orientation(region));

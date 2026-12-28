@@ -519,13 +519,11 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                 let _ = catch_unwind(|| unsafe { record_mouse_move(lparam) });
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                if OUTSIDE_WATCH.load(Ordering::SeqCst) =>
+                if OUTSIDE_WATCH.load(Ordering::SeqCst)
+                    && catch_unwind(|| unsafe { outside_press_from_lparam(message, lparam) })
+                        .unwrap_or(false) =>
             {
-                if catch_unwind(|| unsafe { outside_press_from_lparam(message, lparam) })
-                    .unwrap_or(false)
-                {
-                    return LRESULT(1);
-                }
+                return LRESULT(1);
             }
             _ => {}
         }
