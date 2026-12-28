@@ -412,10 +412,11 @@ pub fn build(
 /// The physical-pixel space between the text and its outline.
 pub const HIGHLIGHT_PAD: i32 = 3;
 
-/// Computes the highlight rect for matched text from the cursor position.
-pub fn match_highlight(span: &TextSpan, top: Option<&Card>) -> Option<PhysRect> {
-    let top = top?;
-    let after_cursor = span.text.get(span.cursor_byte_offset..)?;
+/// Computes the highlight rects for matched text from the cursor position.
+/// Each line of the match has one rect.
+pub fn match_highlight(span: &TextSpan, top: Option<&Card>) -> Vec<PhysRect> {
+    let Some(top) = top else { return Vec::new() };
+    let Some(after_cursor) = span.text.get(span.cursor_byte_offset..) else { return Vec::new() };
     let skipped = after_cursor.len() - after_cursor.trim_start().len();
     let from = span.text[..span.cursor_byte_offset + skipped].chars().count();
     union_chars(&span.geom, from, top.match_len, HIGHLIGHT_PAD)

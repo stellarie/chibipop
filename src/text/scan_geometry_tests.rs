@@ -449,7 +449,7 @@ fn a_line_with_a_full_stop_shows_only_the_box_and_the_anchor() {
     assert_eq!(resolved.span.anchor, r(880, 480, 40, 40));
     assert_eq!(resolved.orientation, Orientation::Horizontal);
     // 語を話 plus the pad.
-    assert_eq!(match_highlight(&resolved.span, Some(&card(3))), Some(r(877, 477, 126, 46)));
+    assert_eq!(match_highlight(&resolved.span, Some(&card(3))), [r(877, 477, 126, 46)]);
 }
 
 /// Pass 1 saw は cut to `(290,480,30,40)` at its leading edge. The probe replaces the
@@ -476,7 +476,12 @@ fn a_wrap_at_the_line_end_is_read_by_one_probe_from_the_margin() {
     assert_eq!(resolved.span.geom.len(), 13);
     assert_eq!(resolved.span.geom[8].rect, r(520, 480, 40, 40));
     assert_eq!(resolved.span.geom[9].rect, r(200, 550, 40, 40));
-    assert_eq!(match_highlight(&resolved.span, Some(&card(1))), Some(r(517, 477, 46, 46)));
+    assert_eq!(match_highlight(&resolved.span, Some(&card(1))), [r(517, 477, 46, 46)]);
+    // 強 ends its line. しま starts the next line.
+    assert_eq!(
+        match_highlight(&resolved.span, Some(&card(3))),
+        [r(517, 477, 46, 46), r(197, 547, 86, 46)]
+    );
 }
 
 // Issue #92. An engine boxed the components of one large glyph as separate words.
@@ -551,9 +556,8 @@ fn check_growth(page: &Page, cursor: PhysPoint, boxes: &[PhysRect], context: &st
 /// - The anchor is the hovered glyph's box, or the part of it that the box shows.
 /// - Every geometry entry is one glyph's box, in text order. A stitched span has no
 ///   geometry, and a forward tile of band thickness `max(3 * anchor, 100)` read it.
-/// - The match highlight covers the matched glyphs and no other glyph beyond the pad.
-///   A match across two lines covers the paragraph width by design (`union_chars`),
-///   so the overlap check skips it.
+/// - The match highlight has one box per line. Each box covers the matched glyphs
+///   on its line and no other glyph beyond the pad.
 /// - The box is the orientation prior. A line of `OVERRIDE_WORDS` words keeps the
 ///   page line's orientation.
 fn check_placement(page: &Rc<Page>, settings: Settings, cursor: PhysPoint) {
@@ -642,23 +646,21 @@ fn check_placement(page: &Rc<Page>, settings: Settings, cursor: PhysPoint) {
     let len = after.min(3);
     let highlight = match_highlight(span, Some(&card(len)));
     if span.geom.is_empty() {
-        assert_eq!(highlight, None, "{context}");
+        assert!(highlight.is_empty(), "{context}");
     } else {
-        let m = highlight.unwrap_or_else(|| panic!("{context}"));
-        let matched = &span.geom[from..from + len];
-        for entry in matched {
-            assert_eq!(m.intersection(entry.rect), Some(entry.rect), "{context}");
-        }
         let line_of = |rect| glyph_containing(page, rect).map(|g| g.line);
-        let first_line = line_of(matched[0].rect);
-        if matched.iter().all(|e| line_of(e.rect) == first_line) {
+        let mut lines: Vec<_> =
+            span.geom[from..from + len].iter().map(|e| line_of(e.rect)).collect();
+        lines.dedup();
+        assert_eq!(highlight.len(), lines.len(), "{context}");
+        for (m, line) in highlight.iter().zip(lines) {
             for (i, entry) in span.geom.iter().enumerate() {
-                if (from..from + len).contains(&i) {
+                let overlap = m.intersection(entry.rect);
+                if (from..from + len).contains(&i) && line_of(entry.rect) == line {
+                    assert_eq!(overlap, Some(entry.rect), "{context}");
                     continue;
                 }
-                let clear = m
-                    .intersection(entry.rect)
-                    .is_none_or(|o| o.w <= HIGHLIGHT_PAD || o.h <= HIGHLIGHT_PAD);
+                let clear = overlap.is_none_or(|o| o.w <= HIGHLIGHT_PAD || o.h <= HIGHLIGHT_PAD);
                 assert!(clear, "{context} geom[{i}]={:?} match={m:?}", entry.rect);
             }
         }

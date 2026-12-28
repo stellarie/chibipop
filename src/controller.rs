@@ -92,7 +92,7 @@ pub enum LookupOutcome {
         anchor: PhysRect,
         /// The axis along which the hold can grow.
         orientation: Orientation,
-        /// The rectangle that matched the top card.
+        /// The top card's match on the hovered line.
         matched: Option<PhysRect>,
         scan: Vec<ScanRect>,
     },

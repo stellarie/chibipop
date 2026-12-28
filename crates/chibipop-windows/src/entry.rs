@@ -349,7 +349,7 @@ pub fn run() -> Result<()> {
                 }
             }
 
-            let mut highlight: Option<chibipop::geom::PhysRect> = None;
+            let mut highlight: Vec<chibipop::geom::PhysRect> = Vec::new();
             match &resolved {
                 // This branch reports the OCR failure before the hit-scan failure.
                 None if lines.is_empty() => {
@@ -384,14 +384,15 @@ pub fn run() -> Result<()> {
                         &profile.present_config(),
                         &dictionary,
                     );
-                    match chibipop::present::match_highlight(&r.span, presentation.top.as_ref()) {
-                        Some(m) => {
-                            println!("\nmatch:   x={} y={} w={} h={}  ({} chars)",
-                                     m.x, m.y, m.w, m.h,
-                                     presentation.top.as_ref().map_or(0, |c| c.match_len));
-                            highlight = Some(m);
-                        }
-                        None => println!("\nmatch:   none (no hit, or no geometry on this path)"),
+                    highlight = chibipop::present::match_highlight(&r.span, presentation.top.as_ref());
+                    println!();
+                    if highlight.is_empty() {
+                        println!("match:   none (no hit, or no geometry on this path)");
+                    }
+                    for m in &highlight {
+                        println!("match:   x={} y={} w={} h={}  ({} chars)",
+                                 m.x, m.y, m.w, m.h,
+                                 presentation.top.as_ref().map_or(0, |c| c.match_len));
                     }
                 }
             }
@@ -423,8 +424,8 @@ pub fn run() -> Result<()> {
                     scan
                 });
 
-                // Draw the match rect last so that it covers the capture rects.
-                if let Some(rect) = highlight {
+                // Draw the match rects last so that they cover the capture rects.
+                for rect in highlight {
                     scan.push(chibipop::geom::ScanRect {
                         rect,
                         kind: chibipop::geom::ScanKind::Match,

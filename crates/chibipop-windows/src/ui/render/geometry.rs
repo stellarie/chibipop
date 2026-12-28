@@ -214,7 +214,7 @@ fn capture(fixture: &str, variant: &str, spec: &Spec) -> Result<Value> {
     let highlight = spec
         .span
         .as_ref()
-        .and_then(|span| crate::present::match_highlight(span, spec.p.top.as_ref()))
+        .and_then(|span| crate::present::match_highlight(span, spec.p.top.as_ref()).first().copied())
         .map(rect_json)
         .unwrap_or(Value::Null);
 
@@ -645,6 +645,7 @@ fn span_of(text: &str, cursor_byte_offset: usize) -> TextSpan {
         .map(|i| TextGeom {
             char_count: 1,
             rect: PhysRect { x: 100 + 30 * i as i32, y: 200, w: 30, h: 40 },
+            line: 0,
         })
         .collect();
     TextSpan {
