@@ -3,6 +3,7 @@
 use super::dictionary;
 use super::ipc::{ClientToDaemon, IpcClient, PopupAssetsDto, PopupShowPayload};
 use super::little_ocr::{self, LittleOcrReleaseDto};
+use super::little_ocr_mini;
 use super::meikiocr;
 use super::popup;
 use super::search::{self, SearchResultDto, SentenceSearchDto};
@@ -230,6 +231,8 @@ pub struct PluginInfoDto {
     pub meikiocr_ready: bool,
     pub little_ocr_ready: bool,
     pub little_ocr_version: Option<String>,
+    pub little_ocr_mini_ready: bool,
+    pub little_ocr_mini_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,6 +462,13 @@ pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto
                 } else {
                     (false, None)
                 };
+                let (little_ocr_mini_ready, little_ocr_mini_version) = if name == "little-ocr-mini"
+                {
+                    let status = little_ocr_mini::detect_installed(&dir);
+                    (status.ready, status.version)
+                } else {
+                    (false, None)
+                };
                 out.push(PluginInfoDto {
                     enabled: enabled.iter().any(|e| e == &name),
                     name,
@@ -468,6 +478,8 @@ pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto
                     meikiocr_ready,
                     little_ocr_ready,
                     little_ocr_version,
+                    little_ocr_mini_ready,
+                    little_ocr_mini_version,
                 });
             }
             Err(err) => {
@@ -485,6 +497,8 @@ pub fn discover_plugins(exe_dir: &Path, enabled: &[String]) -> Vec<PluginInfoDto
                     meikiocr_ready: false,
                     little_ocr_ready: false,
                     little_ocr_version: None,
+                    little_ocr_mini_ready: false,
+                    little_ocr_mini_version: None,
                 });
             }
         }
@@ -1703,6 +1717,53 @@ pub fn install_little_ocr_version(
     match res {
         Ok(()) => {
             let msg = format!("little-ocr {tag} installed and ready.");
+            emit_step(false, &msg, Some(true));
+            Ok(LittleOcrResultDto { ok: true, message: msg, plugins })
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            emit_step(false, &msg, Some(false));
+            Ok(LittleOcrResultDto { ok: false, message: msg, plugins })
+        }
+    }
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn list_little_ocr_mini_versions() -> Result<Vec<LittleOcrReleaseDto>, String> {
+    little_ocr_mini::list_releases().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn install_little_ocr_mini_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tag: String,
+) -> Result<LittleOcrResultDto, String> {
+    let plugin_dir = state.exe_dir.join("plugins").join("little-ocr-mini");
+    let emit_step = |installing: bool, step: &str, succeeded: Option<bool>| {
+        let _ = app.emit(
+            "settings://little-ocr-mini-progress",
+            LittleOcrProgressEvent { installing, step: step.to_string(), succeeded },
+        );
+    };
+
+    emit_step(true, &format!("Starting little-ocr-mini {tag} installation..."), None);
+    let res = little_ocr_mini::install(&plugin_dir, &tag, |step| emit_step(true, step, None));
+    if res.is_ok() {
+        if let Some(ipc) = &state.ipc {
+            emit_step(true, "Reloading OCR backend...", None);
+            let _ = ipc.send(&ClientToDaemon::ReloadOcr);
+        }
+    }
+    let enabled = {
+        let inner = state.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+        inner.form.cfg.plugins.enabled.clone()
+    };
+    let plugins = discover_plugins(&state.exe_dir, &enabled);
+
+    match res {
+        Ok(()) => {
+            let msg = format!("little-ocr-mini {tag} installed and ready.");
             emit_step(false, &msg, Some(true));
             Ok(LittleOcrResultDto { ok: true, message: msg, plugins })
         }

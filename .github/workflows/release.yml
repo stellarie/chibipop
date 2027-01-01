@@ -20,6 +20,10 @@ env:
   LITTLE_OCR_TAG: v1.3
   # SHA-256 of det_q8.ldet in that bundle.
   LITTLE_OCR_DET_SHA256: d9f748af5827ccfb35115694d72d94875f6375e18ce540934526f799e320c77f
+  # The little-ocr-mini release and model that the zip ships.
+  LITTLE_OCR_MINI_TAG: v0.1.0
+  LITTLE_OCR_MINI_MODEL: v6-ctc-sub300.lmin
+  LITTLE_OCR_MINI_SHA256: 24b4032fa1da64017c780cbdfadf87dea3fb95553954e9ff9b0efa262018d6e8
 
 jobs:
   # One grep, before either build runner spins up. A tag that disagrees
@@ -131,6 +135,20 @@ jobs:
       - name: Build little-ocr plugin
         run: cargo build --release -p chibipop-little-ocr
 
+      - name: Build little-ocr-mini plugin
+        run: cargo build --release -p chibipop-little-ocr-mini
+
+      - name: Download little-ocr-mini model
+        shell: bash
+        run: |
+          mkdir -p little-ocr-mini-models
+          base="https://github.com/stellarie/little-ocr-mini/releases/download/$LITTLE_OCR_MINI_TAG"
+          curl -fsSL "$base/$LITTLE_OCR_MINI_MODEL" -o "little-ocr-mini-models/$LITTLE_OCR_MINI_MODEL"
+          curl -fsSL "$base/SHA256SUMS.txt" -o little-ocr-mini-models/SHA256SUMS.txt
+          sums=$(tr -d '\r' < little-ocr-mini-models/SHA256SUMS.txt)
+          (cd little-ocr-mini-models && echo "$sums" | awk -v f="$LITTLE_OCR_MINI_MODEL" '$2 == f || $2 == "*" f { print; found=1 } END { exit !found }' | sha256sum -c -)
+          echo "$LITTLE_OCR_MINI_SHA256  little-ocr-mini-models/$LITTLE_OCR_MINI_MODEL" | sha256sum -c -
+
       - name: Download and verify little-ocr models
         shell: bash
         env:
@@ -179,6 +197,12 @@ jobs:
           cp plugins/little-ocr/config.toml  "dist/$name/plugins/little-ocr/config.toml"
           cp plugins/little-ocr/README.md    "dist/$name/plugins/little-ocr/README.md"
           cp little-ocr-extracted/* "dist/$name/plugins/little-ocr/models/"
+          mkdir -p "dist/$name/plugins/little-ocr-mini/models"
+          cp target/release/little-ocr-mini.exe "dist/$name/plugins/little-ocr-mini/little-ocr-mini.exe"
+          cp plugins/little-ocr-mini/plugin.toml "dist/$name/plugins/little-ocr-mini/plugin.toml"
+          cp plugins/little-ocr-mini/config.toml "dist/$name/plugins/little-ocr-mini/config.toml"
+          cp "little-ocr-mini-models/$LITTLE_OCR_MINI_MODEL" "dist/$name/plugins/little-ocr-mini/models/$LITTLE_OCR_MINI_MODEL"
+          printf '%s/%s\n' "$LITTLE_OCR_MINI_TAG" "$LITTLE_OCR_MINI_MODEL" > "dist/$name/plugins/little-ocr-mini/models/.version"
           find "dist/$name" -type f | sort
 
       - name: Zip

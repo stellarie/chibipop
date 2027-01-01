@@ -1,0 +1,15 @@
+# chibipop little-ocr-mini plugin configuration.
+# By default, little-ocr-mini.exe auto-discovers models/*.lmin in this folder.
+
+# Optional explicit path to a standalone .lmin v3 model file.
+# Use single quotes around Windows paths if overriding auto-discovery.
+# lmin_path = 'models\v6-ctc-sub300.lmin'
+
+# Invert light-on-dark crops before recognition.
+auto_invert = false
+
+# Use INT8 quantized decoder path.
+use_i8_dec = true
+
+# Minimum line detection score threshold.
+min_score = 0.5

@@ -36,3 +36,9 @@ __pycache__/
 /plugins/little-ocr/models/*.q8pack
 /plugins/little-ocr/models/*.ldet
 /plugins/little-ocr/models/*.bin
+
+# little-ocr-mini plugin binary and local model artifacts
+/plugins/little-ocr-mini/little-ocr-mini.exe
+/plugins/little-ocr-mini/*.lmin
+/plugins/little-ocr-mini/models/*.lmin
+/plugins/little-ocr-mini/models/.version

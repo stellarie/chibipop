@@ -1,0 +1,12 @@
+name = "little-ocr-mini"
+version = "0.1.0"
+description = "Experimental standalone .lmin v3 OCR plugin (zero Python/ORT)."
+protocol = 1
+command = "little-ocr-mini.exe"
+args = []
+roles = ["text-provider"]
+
+[text_provider]
+provides_geometry = true
+languages = ["ja", "zh"]
+timeout_ms = 2000

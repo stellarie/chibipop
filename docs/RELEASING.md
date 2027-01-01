@@ -32,6 +32,8 @@ chibipop-vX.Y.Z-windows-x64/
   plugins/meikiocr/config.toml
   plugins/little-ocr/          little-ocr.exe, plugin.toml, config.toml, README.md
     models/                    the little-ocr models, pinned (see below)
+  plugins/little-ocr-mini/     little-ocr-mini.exe, plugin.toml, config.toml
+    models/                    the little-ocr-mini model, pinned (see below)
   plugins/weipomu-ocr/         the weipomu-ocr engine and models, ~26 MiB
     weipomu-ocr.exe
     model.bin  detector.bin  names.bin  lm.bin
@@ -81,6 +83,23 @@ To move the pin:
 1. Benchmark the new little-ocr bundle in chibipop.
 2. Change `LITTLE_OCR_TAG` and `LITTLE_OCR_DET_SHA256` in one commit.
 3. Update the model footprint in [`BENCHMARKS.md`](BENCHMARKS.md).
+
+### The little-ocr-mini pin
+
+The zip carries one `.lmin` model from one little-ocr-mini release. The Windows
+job downloads the model that `LITTLE_OCR_MINI_TAG` and `LITTLE_OCR_MINI_MODEL`
+name in `.github/workflows/release.yml`. It does not take the latest release.
+
+The job checks the model file against `SHA256SUMS.txt` from the same release.
+It then checks the file against `LITTLE_OCR_MINI_SHA256`. A mismatch fails the
+job before any asset exists.
+
+To move the pin:
+
+1. Benchmark the new `.lmin` model in chibipop.
+2. Change `LITTLE_OCR_MINI_TAG`, `LITTLE_OCR_MINI_MODEL`, and
+   `LITTLE_OCR_MINI_SHA256` in one commit.
+3. Update the benchmark table in [`BENCHMARKS.md`](BENCHMARKS.md).
 
 ### The Linux tarball
 
