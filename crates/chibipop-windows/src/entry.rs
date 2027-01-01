@@ -238,11 +238,17 @@ pub fn run() -> Result<()> {
                 y: ys.trim().parse().context("Y in --at is not an integer")?,
             };
 
+            if let Some(f) = upscale {
+                if f <= 0 {
+                    anyhow::bail!("--upscale must be a positive integer, got {f}");
+                }
+            }
+            let capture_scale = upscale.unwrap_or(UPSCALE);
             let capture = probe_capture_size();
             let mut source = chibipop_windows::text::text_source(
                 SettingsSnapshot {
                     max_passes: tiles,
-                    upscale: UPSCALE,
+                    upscale: capture_scale,
                     prefer_vertical: false,
                     capture,
                     scan_alphanumeric: true,
@@ -263,34 +269,57 @@ pub fn run() -> Result<()> {
                     chibipop::geom::PhysRect { x: cursor.x - w / 2, y: cursor.y - h / 2, w, h }
                 }
             };
+            let backend_scale = if engine_name == "windows-ocr" { 2 } else { 1 };
+            let effective_scale = capture_scale.saturating_mul(backend_scale);
             println!("cursor:  ({}, {})", cursor.x, cursor.y);
             println!("region:  x={} y={} w={} h={}", region.x, region.y, region.w, region.h);
-            if let Some(f) = upscale {
-                println!("upscale: {f} (overridden, no adaptive retry)");
-            }
+            println!(
+                "scale:   capture={}x  backend={}x  effective={}x  ({}x{} -> {}x{})",
+                capture_scale,
+                backend_scale,
+                effective_scale,
+                region.w,
+                region.h,
+                region.w.saturating_mul(effective_scale),
+                region.h.saturating_mul(effective_scale),
+            );
 
             if let Some(n) = repeat {
                 for i in 1..=n {
                     let t = std::time::Instant::now();
-                    let read = source.resolve_in_region(cursor, region, MASKLESS)?;
+                    let (source_used, line_count) = if upscale.is_some() {
+                        let (lines, cap) =
+                            source.recognise_at_capture(region, capture_scale, MASKLESS)?;
+                        (cap.source, lines.len())
+                    } else {
+                        let read = source.resolve_in_region(cursor, region, MASKLESS)?;
+                        (read.source, read.lines.len())
+                    };
                     println!(
                         "read {i}: {:>4} ms  via {}  lines={}",
                         t.elapsed().as_millis(),
-                        read.source,
-                        read.lines.len()
+                        source_used,
+                        line_count
                     );
                 }
                 return Ok(());
             }
 
             // The single OCR pass makes the dump match the pixels that OCR read.
-            let single = upscale.or(dump.as_ref().map(|_| UPSCALE));
+            let single = upscale.or(dump.as_ref().map(|_| capture_scale));
             let (lines, resolved, source_used, dxgi_error) = match single {
                 Some(factor) => {
                     let (lines, cap) = source.recognise_at_capture(region, factor, MASKLESS)?;
                     if let Some(path) = &dump {
                         dump_bmp(path, &cap.buf, cap.w, cap.h)?;
-                        println!("dump:    wrote {}x{} to {}", cap.w, cap.h, path.display());
+                        println!(
+                            "dump:    wrote {}x{} capture (recognition {}x{}) to {}",
+                            cap.w,
+                            cap.h,
+                            cap.w.saturating_mul(backend_scale),
+                            cap.h.saturating_mul(backend_scale),
+                            path.display()
+                        );
                     }
                     let resolved = chibipop::text::layout::resolve(&lines, cursor, region, true);
                     (lines, resolved, cap.source, cap.fallback)
@@ -320,7 +349,7 @@ pub fn run() -> Result<()> {
                 }
             }
 
-            let mut highlight: Option<chibipop::geom::PhysRect> = None;
+            let mut highlight: Vec<chibipop::geom::PhysRect> = Vec::new();
             match &resolved {
                 // This branch reports the OCR failure before the hit-scan failure.
                 None if lines.is_empty() => {
@@ -355,14 +384,15 @@ pub fn run() -> Result<()> {
                         &profile.present_config(),
                         &dictionary,
                     );
-                    match chibipop::present::match_highlight(&r.span, presentation.top.as_ref()) {
-                        Some(m) => {
-                            println!("\nmatch:   x={} y={} w={} h={}  ({} chars)",
-                                     m.x, m.y, m.w, m.h,
-                                     presentation.top.as_ref().map_or(0, |c| c.match_len));
-                            highlight = Some(m);
-                        }
-                        None => println!("\nmatch:   none (no hit, or no geometry on this path)"),
+                    highlight = chibipop::present::match_highlight(&r.span, presentation.top.as_ref());
+                    println!();
+                    if highlight.is_empty() {
+                        println!("match:   none (no hit, or no geometry on this path)");
+                    }
+                    for m in &highlight {
+                        println!("match:   x={} y={} w={} h={}  ({} chars)",
+                                 m.x, m.y, m.w, m.h,
+                                 presentation.top.as_ref().map_or(0, |c| c.match_len));
                     }
                 }
             }
@@ -394,8 +424,8 @@ pub fn run() -> Result<()> {
                     scan
                 });
 
-                // Draw the match rect last so that it covers the capture rects.
-                if let Some(rect) = highlight {
+                // Draw the match rects last so that they cover the capture rects.
+                for rect in highlight {
                     scan.push(chibipop::geom::ScanRect {
                         rect,
                         kind: chibipop::geom::ScanKind::Match,

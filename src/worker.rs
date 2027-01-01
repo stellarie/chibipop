@@ -11,7 +11,7 @@ use crate::lookup::enabled::EnabledDictionary;
 use crate::lookup::engine::LookupEngine;
 use crate::lookup::model::Dictionary;
 use crate::present::{self, DictInfo, OcrSurface, PresentConfig};
-use crate::text::layout::{CaptureSize, OcrLine, Orientation, Resolved};
+use crate::text::layout::{CaptureSize, Orientation, Resolved};
 use crate::text::mask::CaptureMask;
 use crate::text::sentence;
 use crate::text::{OcrEngine, RegionCapture, SettingsSnapshot, TextSource};
@@ -721,7 +721,7 @@ fn resolve_trigger(
         }
     };
     let sentence = || match state.sentence_mode {
-        SentenceMode::All => join_all_lines(&ocr_lines),
+        SentenceMode::All => crate::text::layout::join_lines(&ocr_lines),
         // `Static` reaches this point only when no region exists.
         // The `Sentence` mode reads the full sentence on add. This line is its fallback.
         SentenceMode::Line | SentenceMode::Static | SentenceMode::Sentence => {
@@ -787,7 +787,7 @@ fn resolve_static(
         engine,
         state,
         &resolved,
-        || join_all_lines(&lines),
+        || crate::text::layout::join_lines(&lines),
         Vec::new(),
         PresentLog { request_id: Some(id), outline_match: false },
     )
@@ -821,7 +821,7 @@ fn resolve_sentence_safe(source: &mut TextSource, probe: SentenceProbe) -> Looku
 /// Add the match outline when the capture path requests it.
 /// The sentence is a closure, so a miss does not build it.
 /// `scan` contains the rects that the path already collected.
-/// When `outline_match` is true, add the match rect last.
+/// When `outline_match` is true, add the match rects last.
 /// This order draws the match over the capture boxes.
 #[derive(Clone, Copy)]
 struct PresentLog {
@@ -880,9 +880,7 @@ fn present_lookup(
         .and_then(|top| OcrSurface::new(text, top.match_len));
     let matched = present::match_highlight(&resolved.span, presentation.top.as_ref());
     if log.outline_match {
-        if let Some(rect) = matched {
-            scan.push(ScanRect { rect, kind: ScanKind::Match });
-        }
+        scan.extend(matched.iter().map(|&rect| ScanRect { rect, kind: ScanKind::Match }));
     }
     if let Some(id) = log.request_id {
         let elapsed_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
@@ -898,7 +896,7 @@ fn present_lookup(
         presentation: Box::new(presentation),
         anchor: resolved.span.anchor,
         orientation: resolved.orientation,
-        matched,
+        matched: matched.first().copied(),
         scan,
     }
 }
@@ -918,15 +916,6 @@ fn extract_sentence_line(text: &str, cursor_offset: usize) -> &str {
         pos = end + 1;
     }
     text
-}
-
-/// Join OCR lines with newline characters.
-fn join_all_lines(lines: &[OcrLine]) -> String {
-    lines
-        .iter()
-        .map(|l| l.words.iter().map(|w| w.text.as_str()).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Run a Dictionary lookup without OCR.
@@ -977,6 +966,7 @@ fn resolve_drilldown(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::layout::{OcrLine, TextGeom};
 
     #[test]
     fn popup_hover_uses_dictionary_prefixes_without_screen_text() {
@@ -1426,6 +1416,46 @@ mod tests {
             ),
             LookupOutcome::Hide
         ));
+    }
+
+    /// The hold uses the box on the hovered line.
+    #[test]
+    fn a_wrapped_match_gets_one_box_per_line() {
+        let mut dict = FakeDictionary::new();
+        dict.add_dict(1, "On");
+        dict.add_term("勉強", Some("勉強"), None, "", None, 100, 1);
+        dict.add_entry(100, 1, r#"["study"]"#);
+        let all = vec![di(1, "On")];
+        let state = state_enabling(&all, &all);
+        let mut resolved = hover_resolved();
+        resolved.span.text = "今日勉強中".to_string();
+        resolved.span.cursor_byte_offset = "今日".len();
+        resolved.span.anchor = PhysRect { x: 140, y: 100, w: 20, h: 20 };
+        resolved.span.geom = [(100, 100, 0), (120, 100, 0), (140, 100, 0), (100, 130, 1), (120, 130, 1)]
+            .map(|(x, y, line)| TextGeom { char_count: 1, rect: PhysRect { x, y, w: 20, h: 20 }, line })
+            .to_vec();
+
+        let LookupOutcome::Ready { matched, scan, .. } = present_lookup(
+            &dict,
+            &engine(),
+            &state,
+            &resolved,
+            String::new,
+            Vec::new(),
+            PresentLog { request_id: None, outline_match: true },
+        ) else {
+            panic!("the wrapped word must match");
+        };
+        let first = PhysRect { x: 137, y: 97, w: 26, h: 26 };
+        let second = PhysRect { x: 97, y: 127, w: 26, h: 26 };
+        assert_eq!(Some(first), matched);
+        assert_eq!(
+            vec![
+                ScanRect { rect: first, kind: ScanKind::Match },
+                ScanRect { rect: second, kind: ScanKind::Match },
+            ],
+            scan,
+        );
     }
 
     #[test]

@@ -451,32 +451,85 @@ fn verify_and_extract_zip(
 }
 
 fn swap_models(extract_dir: &Path, models_dir: &Path, tag: &str) -> Result<()> {
-    let version_stage = extract_dir.join(".version");
-    std::fs::write(&version_stage, format!("{tag}\n")).context("writing staged .version")?;
+    swap_models_with(extract_dir, models_dir, tag, |src, dst| {
+        std::fs::rename(src, dst)
+    })
+}
 
-    std::fs::create_dir_all(models_dir).context("creating little-ocr models dir")?;
+fn swap_models_with<F>(
+    extract_dir: &Path,
+    models_dir: &Path,
+    tag: &str,
+    mut promote_next: F,
+) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let parent = models_dir
+        .parent()
+        .context("models dir has no parent directory")?;
+    std::fs::create_dir_all(parent).context("creating little-ocr models parent dir")?;
 
-    for entry in std::fs::read_dir(models_dir).context("reading little-ocr models dir")? {
-        let path = entry?.path();
-        if !path.is_file() {
-            continue;
-        }
-        let is_version = path.file_name().and_then(|n| n.to_str()) == Some(".version");
-        if is_version || has_ext(&path, REMOVE_EXTS) {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("removing old model file {}", path.display()))?;
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let next_dir = parent.join(format!(".models-next-{}-{seq}", std::process::id()));
+    let backup_dir = parent.join(format!(".models-backup-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&next_dir);
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    std::fs::create_dir_all(&next_dir).context("creating next models dir")?;
+    let _next_cleanup = StageCleanup(next_dir.clone());
+
+    // Preserve any unrelated non-model files currently in models_dir.
+    if models_dir.is_dir() {
+        for entry in std::fs::read_dir(models_dir).context("reading little-ocr models dir")? {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let is_version = path.file_name().and_then(|n| n.to_str()) == Some(".version");
+            if !is_version && !has_ext(&path, REMOVE_EXTS) {
+                let name = path.file_name().context("existing file has no name")?;
+                std::fs::copy(&path, next_dir.join(name))
+                    .with_context(|| format!("preserving {}", path.display()))?;
+            }
         }
     }
 
+    // Populate the complete sibling directory before touching the live models dir.
     for entry in std::fs::read_dir(extract_dir).context("reading staged models dir")? {
         let src = entry?.path();
         if !src.is_file() {
             continue;
         }
         let name = src.file_name().context("staged file has no name")?;
-        let dst = models_dir.join(name);
-        std::fs::rename(&src, &dst)
-            .with_context(|| format!("installing {}", dst.display()))?;
+        let dst = next_dir.join(name);
+        if std::fs::rename(&src, &dst).is_err() {
+            std::fs::copy(&src, &dst)
+                .with_context(|| format!("staging {}", dst.display()))?;
+        }
+    }
+    std::fs::write(next_dir.join(".version"), format!("{tag}\n"))
+        .context("writing staged .version")?;
+
+    let had_existing = models_dir.exists();
+    if had_existing {
+        std::fs::rename(models_dir, &backup_dir)
+            .with_context(|| format!("backing up {}", models_dir.display()))?;
+    }
+
+    if let Err(e) = promote_next(&next_dir, models_dir) {
+        let mut err = anyhow::Error::new(e)
+            .context(format!("installing models into {}", models_dir.display()));
+        if had_existing && backup_dir.exists() {
+            if let Err(rb) = std::fs::rename(&backup_dir, models_dir) {
+                err = err.context(format!("and restoring previous models failed: {rb}"));
+            }
+        }
+        return Err(err);
+    }
+
+    if had_existing && backup_dir.exists() {
+        std::fs::remove_dir_all(&backup_dir)
+            .with_context(|| format!("removing backup {}", backup_dir.display()))?;
     }
 
     Ok(())
@@ -821,6 +874,42 @@ mod tests {
         assert_eq!(
             detect_installed(&root),
             InstalledStatus { ready: true, version: Some("v1.4".to_string()) }
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swap_models_restores_previous_models_on_failure() {
+        let root = test_temp_dir("swap-rollback");
+        let models = root.join("models");
+        let extract = root.join("extract");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::create_dir_all(&extract).unwrap();
+
+        std::fs::write(models.join("old.locr"), b"old-locr").unwrap();
+        std::fs::write(models.join("old.q8pack"), b"old-q8").unwrap();
+        std::fs::write(models.join(".version"), "v1.3\n").unwrap();
+
+        std::fs::write(extract.join("new.locr"), b"new-locr").unwrap();
+        std::fs::write(extract.join("new.q8pack"), b"new-q8").unwrap();
+
+        let err = swap_models_with(&extract, &models, "v1.4", |_src, _dst| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected swap failure",
+            ))
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("injected swap failure"));
+
+        // Previous working models and version must be completely restored.
+        assert_eq!(std::fs::read(models.join("old.locr")).unwrap(), b"old-locr");
+        assert_eq!(std::fs::read(models.join("old.q8pack")).unwrap(), b"old-q8");
+        assert!(!models.join("new.locr").exists());
+        assert_eq!(
+            detect_installed(&root),
+            InstalledStatus { ready: true, version: Some("v1.3".to_string()) }
         );
 
         let _ = std::fs::remove_dir_all(&root);

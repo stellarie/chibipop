@@ -3,11 +3,13 @@
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-/// Returns true when the meikiocr venv and model cache are present.
+const READY_MARKER: &str = ".models-ready";
+
+/// Returns true when the meikiocr venv and warmed model cache are present.
 pub fn is_ready(plugin_dir: &Path) -> bool {
     let venv_py = plugin_dir.join(".venv").join("Scripts").join("python.exe");
     let pkg_dir = plugin_dir
@@ -16,9 +18,39 @@ pub fn is_ready(plugin_dir: &Path) -> bool {
         .join("site-packages")
         .join("meikiocr");
     let hf_cache = plugin_dir.join("hf-cache");
-    let cache_non_empty = hf_cache.is_dir()
-        && std::fs::read_dir(&hf_cache).is_ok_and(|mut entries| entries.next().is_some());
-    venv_py.is_file() && pkg_dir.is_dir() && cache_non_empty
+    venv_py.is_file() && pkg_dir.is_dir() && has_ready_models(&hf_cache)
+}
+
+/// Returns true when `hf_cache` has the warm-up completion marker or an actual `.onnx` artifact.
+fn has_ready_models(hf_cache: &Path) -> bool {
+    if !hf_cache.is_dir() {
+        return false;
+    }
+    if hf_cache.join(READY_MARKER).is_file() {
+        return true;
+    }
+    contains_onnx_artifact(hf_cache)
+}
+
+fn contains_onnx_artifact(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let path = entry.path();
+        if path.is_file() {
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+            {
+                return true;
+            }
+        } else if path.is_dir() && contains_onnx_artifact(&path) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns true for 64-bit Python 3.10 to 3.13.
@@ -104,6 +136,66 @@ fn run_step(
     Ok(())
 }
 
+/// Builds the venv creation command for `uv` or a discovered Python interpreter.
+fn venv_command(use_uv: bool, py_cmd: &str, py_prefix: &[&str]) -> (PathBuf, Vec<String>) {
+    if use_uv {
+        (
+            PathBuf::from("uv"),
+            vec![
+                "venv".to_string(),
+                "--python".to_string(),
+                "3.12".to_string(),
+                "--seed".to_string(),
+                ".venv".to_string(),
+            ],
+        )
+    } else {
+        let mut args: Vec<String> = py_prefix.iter().map(|s| (*s).to_string()).collect();
+        args.extend(["-m".to_string(), "venv".to_string(), ".venv".to_string()]);
+        (PathBuf::from(py_cmd), args)
+    }
+}
+
+/// Builds the package installation command for `uv` or `pip`.
+fn pip_command(
+    use_uv: bool,
+    venv_py: &Path,
+    has_requirements: bool,
+) -> (PathBuf, Vec<String>, &'static str) {
+    let pkg_args: &[&str] = if has_requirements {
+        &["-r", "requirements.txt"]
+    } else {
+        &["meikiocr", "onnxruntime", "opencv-python-headless", "numpy"]
+    };
+    let venv_py_str = venv_py.to_string_lossy().into_owned();
+    let (program, mut args, label) = if use_uv {
+        (
+            PathBuf::from("uv"),
+            vec![
+                "pip".to_string(),
+                "install".to_string(),
+                "--python".to_string(),
+                venv_py_str,
+                "--upgrade".to_string(),
+            ],
+            "uv pip install",
+        )
+    } else {
+        (
+            venv_py.to_path_buf(),
+            vec![
+                "-m".to_string(),
+                "pip".to_string(),
+                "install".to_string(),
+                "--upgrade".to_string(),
+            ],
+            "pip install",
+        )
+    };
+    args.extend(pkg_args.iter().map(|s| (*s).to_string()));
+    (program, args, label)
+}
+
 /// Installs meikiocr into `plugin_dir/.venv` and warms up `hf-cache`.
 pub fn install<F>(plugin_dir: &Path, mut on_step: F) -> Result<()>
 where
@@ -123,45 +215,21 @@ where
 
     if !venv_py.is_file() {
         on_step("Creating virtual environment...");
-        if use_uv {
-            run_step(
-                Path::new("uv"),
-                &["venv", "--python", "3.12", "--seed", ".venv"],
-                plugin_dir,
-                &[],
-                "venv creation",
-            )?;
+        let (program, args) = if use_uv {
+            venv_command(true, "", &[])
         } else {
             let (py_cmd, py_prefix) = find_python()?;
-            let mut args: Vec<&str> = py_prefix;
-            args.extend(["-m", "venv", ".venv"]);
-            run_step(Path::new(&py_cmd), &args, plugin_dir, &[], "venv creation")?;
-        }
+            venv_command(false, &py_cmd, &py_prefix)
+        };
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_step(&program, &arg_refs, plugin_dir, &[], "venv creation")?;
     }
 
     on_step("Installing meikiocr packages...");
-    let req = plugin_dir.join("requirements.txt");
-    let pkg_args: &[&str] = if req.is_file() {
-        &["-r", "requirements.txt"]
-    } else {
-        &["meikiocr", "onnxruntime", "opencv-python-headless", "numpy"]
-    };
-    let venv_py_str = venv_py.to_string_lossy();
-    let (program, mut args, label): (&Path, Vec<&str>, &str) = if use_uv {
-        (
-            Path::new("uv"),
-            vec!["pip", "install", "--python", &venv_py_str, "--upgrade"],
-            "uv pip install",
-        )
-    } else {
-        (
-            &venv_py,
-            vec!["-m", "pip", "install", "--upgrade"],
-            "pip install",
-        )
-    };
-    args.extend_from_slice(pkg_args);
-    run_step(program, &args, plugin_dir, &[], label)?;
+    let has_requirements = plugin_dir.join("requirements.txt").is_file();
+    let (program, args, label) = pip_command(use_uv, &venv_py, has_requirements);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_step(&program, &arg_refs, plugin_dir, &[], label)?;
 
     on_step("Downloading meikiocr models...");
     let hf_cache = plugin_dir.join("hf-cache");
@@ -181,6 +249,8 @@ where
         ],
         "model warm-up",
     )?;
+    std::fs::write(hf_cache.join(READY_MARKER), "ok\n")
+        .context("writing meikiocr ready marker")?;
 
     on_step("Updating meikiocr configuration...");
     write_plugin_config(plugin_dir)?;
@@ -230,4 +300,122 @@ fn write_plugin_config(plugin_dir: &Path) -> Result<()> {
     out.push('\n');
     std::fs::write(&cfg_path, out).context("writing meikiocr config.toml")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_plugin_dir(label: &str) -> PathBuf {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "chibipop-meikiocr-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".venv").join("Scripts")).unwrap();
+        std::fs::create_dir_all(
+            dir.join(".venv").join("Lib").join("site-packages").join("meikiocr"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(".venv").join("Scripts").join("python.exe"), b"").unwrap();
+        dir
+    }
+
+    #[test]
+    fn is_ready_rejects_empty_hf_cache_and_empty_hub_dir() {
+        let dir = temp_plugin_dir("ready-empty");
+        assert!(!is_ready(&dir));
+
+        let hf_cache = dir.join("hf-cache");
+        std::fs::create_dir_all(hf_cache.join("hub")).unwrap();
+        assert!(!is_ready(&dir), "empty hf-cache/hub must not count as ready");
+
+        // Writing the completion marker makes it ready.
+        std::fs::write(hf_cache.join(READY_MARKER), "ok\n").unwrap();
+        assert!(is_ready(&dir));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_ready_accepts_existing_onnx_artifact_without_marker() {
+        let dir = temp_plugin_dir("ready-onnx");
+        let snapshot = dir.join("hf-cache").join("hub").join("models--meiki").join("snapshots");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("det.onnx"), b"onnx").unwrap();
+        assert!(is_ready(&dir));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn production_venv_and_pip_commands_match_expected_flags() {
+        let (prog, args) = venv_command(true, "", &[]);
+        assert_eq!(prog, PathBuf::from("uv"));
+        assert_eq!(args, vec!["venv", "--python", "3.12", "--seed", ".venv"]);
+
+        let (prog, args) = venv_command(false, "py", &["-3.12-64"]);
+        assert_eq!(prog, PathBuf::from("py"));
+        assert_eq!(args, vec!["-3.12-64", "-m", "venv", ".venv"]);
+
+        let venv_py = Path::new(r"C:\plugins\meikiocr\.venv\Scripts\python.exe");
+        let (prog, args, label) = pip_command(true, venv_py, true);
+        assert_eq!(prog, PathBuf::from("uv"));
+        assert_eq!(label, "uv pip install");
+        assert_eq!(
+            args,
+            vec![
+                "pip",
+                "install",
+                "--python",
+                r"C:\plugins\meikiocr\.venv\Scripts\python.exe",
+                "--upgrade",
+                "-r",
+                "requirements.txt",
+            ]
+        );
+
+        let (prog, args, label) = pip_command(false, venv_py, false);
+        assert_eq!(prog, venv_py);
+        assert_eq!(label, "pip install");
+        assert_eq!(
+            args,
+            vec![
+                "-m",
+                "pip",
+                "install",
+                "--upgrade",
+                "meikiocr",
+                "onnxruntime",
+                "opencv-python-headless",
+                "numpy",
+            ]
+        );
+    }
+
+    #[test]
+    fn write_plugin_config_updates_or_appends_meikiocr_path_preserving_comments() {
+        let dir = temp_plugin_dir("toml");
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "# keep this comment\nmeikiocr_path = 'old'\nother = 1\n",
+        )
+        .unwrap();
+
+        write_plugin_config(&dir).unwrap();
+        let updated = std::fs::read_to_string(&cfg_path).unwrap();
+        let expected_site = dir.join(".venv").join("Lib").join("site-packages");
+        let expected_line = format!("meikiocr_path = {}", format_toml_path(&expected_site));
+        assert!(updated.contains("# keep this comment"));
+        assert!(updated.contains(&expected_line));
+        assert!(updated.contains("other = 1"));
+        assert!(!updated.contains("meikiocr_path = 'old'"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

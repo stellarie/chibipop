@@ -4,6 +4,7 @@ use crate::dict::pitch::{marked_morae, morae, Position};
 use crate::dict::gloss::{plain_selected, render_html, RoleFilter, Selection, Separator};
 use crate::select::CardSelection;
 use anyhow::{Context, Result};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -333,13 +334,137 @@ fn canonical_field_name(model_fields: &[String], configured: &str) -> Option<Str
         .cloned()
 }
 
+/// Names the source for the selected glossary text.
+pub const SELECTION_TEXT: &str = "popup-selection-text";
+
+/// Starts the source name of one Dictionary.
+const DICTIONARY_GLOSSARY: &str = "single-glossary-";
+
+/// Converts a Dictionary name to its marker form.
+/// The marker form has no revision date.
+fn dictionary_marker(name: &str) -> String {
+    let mut out: Vec<char> = Vec::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if (c.is_whitespace() || matches!(c, '_' | '-'))
+            && out.last().is_some_and(|&last| last != '-')
+        {
+            out.push('-');
+        }
+    }
+    let date = "-0000-00-00";
+    let is_date = |window: &[char]| {
+        window.iter().zip(date.chars()).all(|(&c, mark)| match mark {
+            '0' => c.is_ascii_digit(),
+            _ => c == mark,
+        })
+    };
+    if let Some(at) = out.windows(date.len()).position(is_date) {
+        out.drain(at..at + date.len());
+    }
+    out.into_iter().collect::<String>().trim_end_matches('-').to_string()
+}
+
+/// Splits a sentence at its bold word.
+fn cloze(sentence: &str) -> (&str, &str, &str) {
+    sentence
+        .split_once("<b>")
+        .and_then(|(prefix, rest)| {
+            rest.split_once("</b>").map(|(body, suffix)| (prefix, body, suffix))
+        })
+        .unwrap_or((sentence, "", ""))
+}
+
+/// Reads one source by name or by Yomitan marker.
+fn source_value<'a>(key: &str, fields: &'a HashMap<String, String>) -> Option<Cow<'a, str>> {
+    let read = |name: &str| fields.get(name).map(|v| Cow::Borrowed(v.as_str()));
+    let sentence_part = |part: fn((&'a str, &'a str, &'a str)) -> &'a str| {
+        fields.get("sentence").map(|v| Cow::Borrowed(part(cloze(v))))
+    };
+    read(key).or_else(|| match key {
+        "furigana-plain" => read("furigana"),
+        "glossary-plain" => read("glossary"),
+        "frequencies" => read("frequency"),
+        "pitch-accents" | "pitch-accent-graphs" => read("pitch_html"),
+        "pitch-accent-positions" => read("pitch_positions"),
+        "pitch-accent-categories" => {
+            read("pitch_categories").map(|v| Cow::Owned(v.replace(", ", ",")))
+        }
+        "cloze-prefix" => sentence_part(|(prefix, _, _)| prefix),
+        "cloze-body" => sentence_part(|(_, body, _)| body),
+        "cloze-suffix" => sentence_part(|(_, _, suffix)| suffix),
+        _ => {
+            let name = key.strip_prefix(DICTIONARY_GLOSSARY)?;
+            read(&format!("{DICTIONARY_GLOSSARY}{}", dictionary_marker(name)))
+        }
+    })
+}
+
+/// Lists the names in a source name or template.
+fn source_names(source: &str) -> Vec<&str> {
+    if !source.contains('{') {
+        return vec![source];
+    }
+    let parts = source.split('{').skip(1);
+    parts.filter_map(|part| part.split_once('}')).map(|(name, _)| name).collect()
+}
+
+/// Returns `true` when chibipop can have the value.
+fn is_known_name(name: &str) -> bool {
+    crate::config::FIELD_SOURCES.contains(&name)
+        || name.starts_with("glossary-")
+        || name.starts_with(DICTIONARY_GLOSSARY)
+        || matches!(
+            name,
+            SELECTION_TEXT
+                | "furigana-plain"
+                | "frequencies"
+                | "frequency-harmonic-rank"
+                | "frequency-average-rank"
+                | "pitch-accents"
+                | "pitch-accent-graphs"
+                | "pitch-accent-positions"
+                | "pitch-accent-categories"
+                | "cloze-prefix"
+                | "cloze-body"
+                | "cloze-suffix"
+                | "dictionary"
+                | "dictionary-alias"
+                | "part-of-speech"
+                | "conjugation"
+        )
+}
+
+/// Returns `true` when a source has a known name.
+fn source_is_known(source: &str) -> bool {
+    source_names(source).into_iter().any(is_known_name)
+}
+
+/// Keeps the rows that have a value in `fields`.
+pub fn rows_with_values(
+    fields: &HashMap<String, String>,
+    field_map: &[crate::config::FieldMapping],
+) -> Vec<crate::config::FieldMapping> {
+    field_map
+        .iter()
+        .filter(|m| resolve_field_value(&m.source, fields).is_some())
+        .cloned()
+        .collect()
+}
+
 /// Resolves a source name or `{key}` template.
+/// Known names without a value give no result.
 pub fn resolve_field_value(
     source: &str,
     fields: &HashMap<String, String>,
 ) -> Option<String> {
     if !source.contains('{') {
-        return fields.get(source).filter(|v| !v.is_empty()).cloned();
+        return source_value(source, fields).filter(|v| !v.is_empty()).map(Cow::into_owned);
+    }
+    let has_value = |name| source_value(name, fields).is_some_and(|v| !v.is_empty());
+    if source_is_known(source) && !source_names(source).into_iter().any(has_value) {
+        return None;
     }
     let reading_redundant = {
         let reading = fields.get("reading").map(String::as_str).unwrap_or("");
@@ -362,8 +487,8 @@ pub fn resolve_field_value(
             continue;
         };
         let key = &after[..close];
-        if let Some(val) = fields.get(key) {
-            out.push_str(val);
+        if let Some(val) = source_value(key, fields) {
+            out.push_str(&val);
         }
         rest = &after[close + 1..];
     }
@@ -371,14 +496,17 @@ pub fn resolve_field_value(
     (!out.is_empty()).then_some(out)
 }
 
+/// Returns `true` when a source holds the expression.
+fn source_has_expression(source: &str) -> bool {
+    matches!(source, "expression" | "furigana" | "furigana-plain")
+        || ["{expression}", "{furigana}", "{furigana-plain}"]
+            .iter()
+            .any(|marker| source.contains(marker))
+}
+
 /// Returns `true` when the map routes an expression.
 pub fn field_map_routes_expression(field_map: &[crate::config::FieldMapping]) -> bool {
-    field_map.iter().any(|m| {
-        m.source == "expression"
-            || m.source == "furigana"
-            || m.source.contains("{expression}")
-            || m.source.contains("{furigana}")
-    })
+    field_map.iter().any(|m| source_has_expression(&m.source))
 }
 
 /// Returns `true` when the map routes a screenshot.
@@ -386,6 +514,13 @@ pub fn field_map_routes_screenshot(field_map: &[crate::config::FieldMapping]) ->
     field_map
         .iter()
         .any(|m| m.source == "screenshot" || m.source.contains("{screenshot}"))
+}
+
+/// Returns `true` when the map uses the selected text.
+pub fn field_map_routes_selection_text(field_map: &[crate::config::FieldMapping]) -> bool {
+    field_map
+        .iter()
+        .any(|m| m.source == SELECTION_TEXT || m.source.contains("{popup-selection-text}"))
 }
 
 /// Resolves mapped `(anki_field, value)` pairs.
@@ -403,13 +538,15 @@ pub fn preview_mapped_fields(
         .collect()
 }
 
+/// Builds the fields of an update.
+/// An unknown source keeps the old value.
 fn canonical_mapped_fields(
     fields: &HashMap<String, String>,
     field_map: &[crate::config::FieldMapping],
     model_fields: &[String],
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
-    for mapping in field_map {
+    for mapping in field_map.iter().filter(|m| source_is_known(&m.source)) {
         let Some(name) = canonical_field_name(model_fields, &mapping.anki_field) else {
             continue;
         };
@@ -562,13 +699,15 @@ pub fn gui_add_note(
 }
 
 /// Adds or updates a note from pre-mapped fields.
+/// `overwrite_rows` turns updates on.
+/// An empty value clears only one of these rows.
 pub fn write_mapped_note(
     url: &str,
     deck: &str,
     model: &str,
     mapped: &[(String, String)],
     picture: Option<&NotePicture>,
-    overwrite_duplicates: bool,
+    overwrite_rows: Option<&[crate::config::FieldMapping]>,
     expression: &str,
 ) -> Result<WriteResult> {
     let add_mapped = || -> Result<WriteResult> {
@@ -603,9 +742,9 @@ pub fn write_mapped_note(
             .context("addNote did not return a note ID")?;
         Ok(WriteResult::Added(id))
     };
-    if !overwrite_duplicates || expression.is_empty() {
+    let Some(overwrite_rows) = overwrite_rows.filter(|_| !expression.is_empty()) else {
         return add_mapped();
-    }
+    };
     let model_fields = model_field_names(url, model)?;
     let first_field = model_fields.first().context("the note type has no fields")?;
     let first_value = mapped
@@ -640,6 +779,12 @@ pub fn write_mapped_note(
         [note_id] => {
             let mut update_fields = serde_json::Map::new();
             for (k, v) in mapped {
+                let clears = |m: &crate::config::FieldMapping| {
+                    m.anki_field == *k && source_is_known(&m.source)
+                };
+                if v.is_empty() && !overwrite_rows.iter().any(clears) {
+                    continue;
+                }
                 if let Some(name) = canonical_field_name(&model_fields, k) {
                     update_fields.insert(name, serde_json::json!(v));
                 }
@@ -693,12 +838,7 @@ pub fn write_note(
     let first_field = model_fields.first().context("the note type has no fields")?;
     let expression_maps_first = field_map
         .iter()
-        .filter(|m| {
-            m.source == "expression"
-                || m.source == "furigana"
-                || m.source.contains("{expression}")
-                || m.source.contains("{furigana}")
-        })
+        .filter(|m| source_has_expression(&m.source))
         .filter_map(|mapping| canonical_field_name(&model_fields, &mapping.anki_field))
         .any(|field| field == *first_field);
     if !expression_maps_first {
@@ -859,6 +999,8 @@ fn glossary_fields<'a>(
 ) -> HashMap<String, String> {
     let mut plain_groups = Vec::new();
     let mut html_groups = Vec::new();
+    let mut plain_unnamed = Vec::new();
+    let mut html_unnamed = Vec::new();
     let mut first_plain: Option<String> = None;
     let mut first_html: Option<String> = None;
     for (dict_name, plain, html) in groups {
@@ -872,13 +1014,16 @@ fn glossary_fields<'a>(
             first_html = html.first().cloned();
         }
         if !plain.is_empty() {
+            let lines = plain_definition_lines(plain);
+            plain_unnamed.push(lines.clone());
             plain_groups.push(plain_dictionary_group(
                 dict_name,
-                plain_definition_lines(plain),
+                lines,
                 include_dictionary_name,
             ));
         }
         if !html.is_empty() {
+            html_unnamed.push(html_dictionary_group(dict_name, html.clone(), false));
             html_groups.push(html_dictionary_group(
                 dict_name,
                 html,
@@ -898,7 +1043,56 @@ fn glossary_fields<'a>(
     } else {
         first_html
     };
-    fields_with_glossary(card, glossary, glossary_html, main_def, main_def_html)
+    let mut fields = fields_with_glossary(card, glossary, glossary_html, main_def, main_def_html);
+    let plain_unnamed = plain_unnamed.join(PLAIN_GROUP_SEPARATOR);
+    let html_unnamed = html_unnamed.join(HTML_GROUP_SEPARATOR);
+    if selection_main {
+        fields.insert(SELECTION_TEXT.to_string(), plain_unnamed.clone());
+    }
+    fields.insert("glossary-plain-no-dictionary".to_string(), plain_unnamed);
+    fields.insert("glossary-no-dictionary".to_string(), html_unnamed.clone());
+    fields.insert("glossary-brief".to_string(), html_unnamed);
+    add_dictionary_glossaries(&mut fields, card, include_dictionary_name);
+    fields
+}
+
+/// Returns the plain and HTML definitions of a block.
+fn block_definitions(block: &crate::present::GlossBlock) -> (Vec<String>, Vec<String>) {
+    let plain = block.glosses().map(str::to_string).collect();
+    let html = block
+        .entries
+        .iter()
+        .flat_map(|entry| render_html(&entry.doc, Selection::Whole, RoleFilter::CARD))
+        .collect();
+    (plain, html)
+}
+
+/// Adds glossary sources for each Dictionary.
+/// The first Dictionary also fills `glossary-first`.
+fn add_dictionary_glossaries(
+    fields: &mut HashMap<String, String>,
+    card: &crate::present::Card,
+    include_dictionary_name: bool,
+) {
+    for (index, block) in card.blocks.iter().enumerate() {
+        let name = &block.dict_name;
+        let (plain, html) = block_definitions(block);
+        let plain = plain_definition_lines(plain);
+        let values = [
+            ("", html_dictionary_group(name, html.clone(), include_dictionary_name)),
+            ("-plain", plain_dictionary_group(name, plain.clone(), include_dictionary_name)),
+            ("-plain-no-dictionary", plain),
+            ("-no-dictionary", html_dictionary_group(name, html.clone(), false)),
+            ("-brief", html_dictionary_group(name, html, false)),
+        ];
+        let marker = format!("{DICTIONARY_GLOSSARY}{}", dictionary_marker(name));
+        for (suffix, value) in values {
+            if index == 0 {
+                fields.insert(format!("glossary-first{suffix}"), value.clone());
+            }
+            fields.entry(format!("{marker}{suffix}")).or_insert(value);
+        }
+    }
 }
 
 /// Builds field values from a card.
@@ -909,12 +1103,7 @@ pub fn fields_from_card(
 ) -> HashMap<String, String> {
     // Build this field here because card mining occurs once. This avoids work during each hover.
     let groups = blocks.iter().map(|block| {
-        let plain = block.glosses().map(str::to_string).collect();
-        let html = block
-            .entries
-            .iter()
-            .flat_map(|entry| render_html(&entry.doc, Selection::Whole, RoleFilter::CARD))
-            .collect();
+        let (plain, html) = block_definitions(block);
         (block.dict_name.as_str(), plain, html)
     });
     glossary_fields(card, groups, include_dictionary_name, false)
@@ -986,6 +1175,17 @@ fn fields_with_glossary(
     }
     if let Some(freq) = card.freq {
         fields.insert("frequency".to_string(), freq.to_string());
+    }
+    // An unranked word sorts last, as in Yomitan.
+    let rank = card.freq.map_or_else(|| "9999999".to_string(), |freq| freq.to_string());
+    fields.insert("frequency-harmonic-rank".to_string(), rank.clone());
+    fields.insert("frequency-average-rank".to_string(), rank);
+    fields.insert("part-of-speech".to_string(), card.pos.join(", "));
+    fields.insert("conjugation".to_string(), card.inflections.join(" \u{ab} "));
+    if let Some(block) = card.blocks.first() {
+        let name = escape_html(&block.dict_name);
+        fields.insert("dictionary".to_string(), name.clone());
+        fields.insert("dictionary-alias".to_string(), name);
     }
     // Put marked kana in the HTML field only. Marked kana *is* markup.
     // A plain-text field cannot preserve the notation without extra words.
@@ -1166,6 +1366,46 @@ mod tests {
             f.get("glossary_html"),
         );
         assert_eq!(Some(&"42".to_string()), f.get("frequency"));
+
+        // Yomitan markers read the same card.
+        let mut cat = card(Some("猫"), Some("ねこ"), None);
+        cat.pos = vec!["n".into(), "vs".into()];
+        cat.inflections = vec!["past".into(), "te form".into()];
+        cat.blocks = vec![
+            block("ハイブリッド新辞林", json!(["獣"])),
+            block("Jitendex.org [2026-01-04]", json!(["cat", "feline"])),
+        ];
+        let mut f = fields_from_card(&cat, &cat.blocks[..1], true);
+        f.insert("sentence".into(), "吾輩は<b>猫</b>である。".into());
+        for (marker, value) in [
+            ("{furigana-plain}", "猫[ねこ]"),
+            ("{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}", "吾輩は<b>猫</b>である。"),
+            ("{cloze-prefix}|{cloze-body}|{cloze-suffix}", "吾輩は|猫|である。"),
+            ("{single-glossary-ハイブリッド新辞林}", "<b>ハイブリッド新辞林</b><br>獣"),
+            ("{single-glossary-ハイブリッド新辞林-brief}", "獣"),
+            ("{single-glossary-jitendexorg-2026-07-09-plain-no-dictionary}", "1. cat<br>\n2. feline"),
+            ("{single-glossary-Jitendex.org [2026-01-04]-plain-no-dictionary}", "1. cat<br>\n2. feline"),
+            ("{glossary-first-no-dictionary}", "獣"),
+            ("{glossary-plain}", "<b>ハイブリッド新辞林</b><br>\n獣"),
+            ("{glossary-brief}", "獣"),
+            ("{dictionary}: {part-of-speech}", "ハイブリッド新辞林: n, vs"),
+            ("{conjugation}", "past « te form"),
+            ("{frequency-harmonic-rank}", "9999999"),
+        ] {
+            assert_eq!(Some(value), resolve_field_value(marker, &f).as_deref(), "{marker}");
+            assert!(source_is_known(marker), "{marker}");
+        }
+        for source in ["{audio}", "{document-title}: {url}", "tags", ""] {
+            assert!(!source_is_known(source), "{source}");
+        }
+        assert_eq!(Some("x"), resolve_field_value("{}x", &f).as_deref());
+        for source in ["furigana-plain", "{furigana-plain}", "{expression}"] {
+            assert!(source_has_expression(source), "{source}");
+        }
+        assert!(!source_has_expression("{cloze-body}"));
+        for marker in ["{single-glossary-大辞林}", "{audio}", "{frequencies}", "single-glossary-"] {
+            assert_eq!(None, resolve_field_value(marker, &f), "{marker}");
+        }
     }
 
     // Tests for the duplicate probe.
@@ -1258,32 +1498,50 @@ mod tests {
 
     #[test]
     fn overwrite_on_updates_the_only_exact_matching_note_id() {
-        let server = scripted_anki(vec![
-            serde_json::json!({ "result": ["Front", "Back"], "error": null }),
-            serde_json::json!({ "result": { "Default": 1 }, "error": null }),
-            serde_json::json!({ "result": [42], "error": null }),
-            serde_json::json!({ "result": [one_note_info("Basic", 42, "Front", "猫")], "error": null }),
-            serde_json::json!({ "result": { "Default": [1042] }, "error": null }),
-            serde_json::json!({ "result": null, "error": null }),
-        ]);
-        let result = write_note(
-            &server.url,
-            "Default",
-            "Basic",
-            &write_input(),
-            &write_fields(),
-            None,
-            true,
-        )
-        .expect("the exact update path");
-        assert_eq!(WriteResult::Updated(42), result);
-        let seen = server.seen.lock().unwrap();
-        let update = seen.last().unwrap();
-        assert_eq!("updateNoteFields", update["action"]);
-        assert_eq!(42, update["params"]["note"]["id"]);
-        assert_eq!("猫", update["params"]["note"]["fields"]["Front"]);
-        assert_eq!("ねこ", update["params"]["note"]["fields"]["Back"]);
-        assert!(update["params"]["note"]["fields"].get("Missing").is_none());
+        let mut map = write_fields();
+        for (anki_field, source) in [("Rank", "{frequencies}"), ("Audio", "{audio}")] {
+            map.push(crate::config::FieldMapping {
+                anki_field: anki_field.into(),
+                source: source.into(),
+            });
+        }
+        // The search window has no value for the rank.
+        let filled = rows_with_values(&write_input(), &map);
+        let cleared = serde_json::json!({ "Front": "猫", "Back": "ねこ", "Rank": "" });
+        let kept = serde_json::json!({ "Front": "猫", "Back": "ねこ" });
+        for (rows, edited, expected) in [
+            (&map, false, &cleared),
+            (&map, true, &cleared),
+            (&filled, false, &kept),
+            (&filled, true, &kept),
+        ] {
+            let server = scripted_anki(vec![
+                serde_json::json!({ "result": ["Front", "Back", "Rank", "Audio"], "error": null }),
+                serde_json::json!({ "result": { "Default": 1 }, "error": null }),
+                serde_json::json!({ "result": [42], "error": null }),
+                serde_json::json!({ "result": [one_note_info("Basic", 42, "Front", "猫")], "error": null }),
+                serde_json::json!({ "result": { "Default": [1042] }, "error": null }),
+                serde_json::json!({ "result": null, "error": null }),
+            ]);
+            let input = write_input();
+            let result = if edited {
+                let mapped = preview_mapped_fields(&input, &map);
+                write_mapped_note(&server.url, "Default", "Basic", &mapped, None, Some(rows), "猫")
+            } else {
+                write_note(&server.url, "Default", "Basic", &input, rows, None, true)
+            }
+            .expect("the exact update path");
+            assert_eq!(WriteResult::Updated(42), result);
+            let seen = server.seen.lock().unwrap();
+            let update = seen.last().unwrap();
+            assert_eq!("updateNoteFields", update["action"]);
+            assert_eq!(42, update["params"]["note"]["id"]);
+            // No update clears the audio.
+            assert_eq!(expected, &update["params"]["note"]["fields"], "edited: {edited}");
+        }
+        // Markup alone is not a value.
+        let cloze = "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}";
+        assert_eq!(None, resolve_field_value(cloze, &write_input()));
     }
 
     #[test]
@@ -1374,6 +1632,14 @@ mod tests {
         assert_eq!(built.get("pitch_positions").map(String::as_str), Some("[1]"));
         assert_eq!(built.get("pitch_categories").map(String::as_str), Some("atamadaka"));
         assert!(built.contains_key("pitch_html"));
+        for (marker, source) in [
+            ("{pitch-accents}", "pitch_html"),
+            ("{pitch-accent-positions}", "pitch_positions"),
+            ("{pitch-accent-categories}", "pitch_categories"),
+        ] {
+            assert_eq!(built.get(source), resolve_field_value(marker, &built).as_ref());
+            assert!(source_is_known(marker), "{marker}");
+        }
 
         let server = scripted_anki(vec![
             serde_json::json!({

@@ -65,7 +65,10 @@ provides_geometry = true
 
     #[test]
     fn a_broken_manifest_is_listed_with_its_error() {
-        let tmp = std::env::temp_dir().join("chibipop-discover-broken");
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = std::env::temp_dir()
+            .join(format!("chibipop-discover-broken-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         write(&tmp, "alpha", GOOD);
         write(&tmp, "beta", "name = \"beta\"\n");

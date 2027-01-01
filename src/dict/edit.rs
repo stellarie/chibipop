@@ -56,26 +56,38 @@ pub fn add_dictionary(
     freqs: &[PathBuf],
     on_progress: &dyn Fn(&str),
 ) -> Result<Added> {
+    let tx = conn.transaction().context("opening the addition transaction")?;
+    let added = add_dictionary_in_tx(&tx, archive, freqs, on_progress)?;
+    tx.commit().context("committing the addition")?;
+    Ok(added)
+}
+
+/// Adds one Dictionary from an archive inside an existing transaction.
+pub fn add_dictionary_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    archive: &Path,
+    freqs: &[PathBuf],
+    on_progress: &dyn Fn(&str),
+) -> Result<Added> {
     let sources = crate::dict::build::load_freqs(freqs)?;
     let tables: Vec<FreqTable> = sources.into_iter().map(|s| s.table).collect();
 
-    let tx = conn.transaction().context("opening the addition transaction")?;
     // Reduce the new Dictionary with the strategy recorded in this database.
     // Use the caller's archive list, not the stored claims. The caller's list
     // defines the active frequency archives. [`reapply_frequencies`] reconciles
     // stored claims separately, and term-row insertion does not change frequency data.
-    let strategy = reindex::recorded(&tx)?.strategy;
+    let strategy = reindex::recorded(tx)?.strategy;
     let ranks = reduce(&tables, strategy);
-    let dict_id = next_dict_id(&tx)?;
+    let dict_id = next_dict_id(tx)?;
     let slot = crate::dict::build::Slot {
         dict_id,
         // Keep the priority relation that build-dict uses.
         priority: dict_id - 1,
-        first_entry_id: next_entry_id(&tx)?,
+        first_entry_id: next_entry_id(tx)?,
     };
     let mut batches = crate::dict::build::Batches::new();
     let made = crate::dict::build::insert_archive(
-        &tx,
+        tx,
         archive,
         &slot,
         &ranks,
@@ -89,14 +101,13 @@ pub fn add_dictionary(
     // terms and its Pitch patterns in a combined archive.
     let table = crate::dict::pitch::load_pitch(archive)
         .with_context(|| format!("reading the pitch of {}", archive.display()))?;
-    let accents = crate::dict::build::store_pitch(&tx, dict_id, &table)?;
+    let accents = crate::dict::build::store_pitch(tx, dict_id, &table)?;
     if accents > 0 {
         on_progress(&format!("pitch     [{}] {accents} accents", made.name));
     }
-    record_source(&tx, archive)?;
-    refresh_stats(&tx)?;
+    record_source(tx, archive)?;
+    refresh_stats(tx)?;
 
-    tx.commit().context("committing the addition")?;
     Ok(Added {
         dict_id,
         name: made.name,
@@ -121,16 +132,24 @@ pub fn reapply_frequencies(
     freqs: &[PathBuf],
     on_progress: &dyn Fn(&str),
 ) -> Result<u64> {
-    let sources = crate::dict::build::load_freqs(freqs)?;
     let tx = conn
         .transaction()
         .context("opening the frequency update transaction")?;
-
-    let reduction = reindex::sync_reported(&tx, &sources)?;
-    let processed = reindex::restamp_from_stored(&tx, &reduction, on_progress)?;
-
-    refresh_stats(&tx)?;
+    let processed = reapply_frequencies_in_tx(&tx, freqs, on_progress)?;
     tx.commit().context("committing frequency updates")?;
+    Ok(processed)
+}
+
+/// Reconciles stored Reported frequencies inside an existing transaction.
+pub fn reapply_frequencies_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    freqs: &[PathBuf],
+    on_progress: &dyn Fn(&str),
+) -> Result<u64> {
+    let sources = crate::dict::build::load_freqs(freqs)?;
+    let reduction = reindex::sync_reported(tx, &sources)?;
+    let processed = reindex::restamp_from_stored(tx, &reduction, on_progress)?;
+    refresh_stats(tx)?;
     Ok(processed)
 }
 
@@ -206,19 +225,29 @@ impl Removed {
 /// that reference the removed `dict`.
 pub fn remove_dictionary(conn: &mut Connection, dict_id: i64, archive: &Path) -> Result<Removed> {
     let tx = conn.transaction().context("opening the removal transaction")?;
-    crate::dict::build::ensure_indexes(&tx)?;
-    refuse_unlisted_tables(&tx)?;
+    let removed = remove_dictionary_in_tx(&tx, dict_id, archive)?;
+    tx.commit().context("committing the removal")?;
+    Ok(removed)
+}
+
+/// Removes one Dictionary inside an existing transaction.
+pub fn remove_dictionary_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    dict_id: i64,
+    archive: &Path,
+) -> Result<Removed> {
+    crate::dict::build::ensure_indexes(tx)?;
+    refuse_unlisted_tables(tx)?;
 
     let mut rows = [0usize; DICT_KEYED.len()];
     for (slot, table) in rows.iter_mut().zip(DICT_KEYED) {
-        *slot = delete_rows(&tx, table, dict_id)?;
+        *slot = delete_rows(tx, table, dict_id)?;
     }
-    let blobs = sweep_orphan_blobs(&tx)?;
-    let dicts = delete_rows(&tx, "dict", dict_id)?;
-    let sources = if dicts == 0 { 0 } else { forget_source(&tx, archive)? };
-    refresh_stats(&tx)?;
+    let blobs = sweep_orphan_blobs(tx)?;
+    let dicts = delete_rows(tx, "dict", dict_id)?;
+    let sources = if dicts == 0 { 0 } else { forget_source(tx, archive)? };
+    refresh_stats(tx)?;
 
-    tx.commit().context("committing the removal")?;
     Ok(Removed { dict_id, dicts, sources, blobs, rows })
 }
 

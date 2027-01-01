@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import AnkiChoice from '../components/AnkiChoice.svelte';
+  import { resolveFieldValue, sampleValue, unknownSources } from '../ankiFields';
   import { DEFAULT_FIELD_SOURCES } from '../layout';
   import type { FieldMapping, ResolvedConfig } from '../types';
 
@@ -40,23 +41,6 @@
     onAnkiModelChange,
   }: Props = $props();
 
-  const SAMPLE_CARD: Record<string, string> = {
-    expression: '猫',
-    reading: 'ねこ',
-    furigana: '猫[ねこ]',
-    main_definition: 'cat (esp. domestic cat)',
-    glossary: '1. cat (esp. domestic cat)<br>2. shamisen',
-    glossary_html: '<ol><li>cat (esp. domestic cat)</li><li>shamisen</li></ol>',
-    sentence: '吾輩は猫である。',
-    pitch_positions: '[1]',
-    pitch_categories: 'atamadaka',
-    pitch_html: 'ね╲こ',
-    screenshot: '<img src="shot.webp">',
-    dictionary: 'Jitendex',
-    frequency: '1234',
-    audio: '[sound:neko.mp3]',
-  };
-
   let activeRow = $state<number | null>(null);
   let expandedRows = $state<Record<number, boolean>>({});
   let inputRefs: (HTMLInputElement | null)[] = [];
@@ -65,40 +49,8 @@
     fieldSources.length > 0 ? fieldSources : DEFAULT_FIELD_SOURCES,
   );
 
-  function resolveFieldValue(source: string, fields: Record<string, string>): string | null {
-    if (!source.includes('{')) {
-      const val = fields[source];
-      return val && val.length > 0 ? val : null;
-    }
-    const reading = fields.reading ?? '';
-    const expr = fields.expression ?? '';
-    const readingRedundant = reading.length === 0 || reading === expr;
-    const template = readingRedundant ? source.replaceAll('[{reading}]', '') : source;
-    let out = '';
-    let rest = template;
-    while (true) {
-      const open = rest.indexOf('{');
-      if (open === -1) break;
-      out += rest.slice(0, open);
-      const after = rest.slice(open + 1);
-      const close = after.indexOf('}');
-      if (close === -1) {
-        out += '{';
-        rest = after;
-        continue;
-      }
-      const key = after.slice(0, close);
-      if (Object.prototype.hasOwnProperty.call(fields, key)) {
-        out += fields[key];
-      }
-      rest = after.slice(close + 1);
-    }
-    out += rest;
-    return out.length > 0 ? out : null;
-  }
-
   function tokenTooltip(token: string): string {
-    const sample = SAMPLE_CARD[token];
+    const sample = sampleValue(token);
     return sample ? `{${token}} -> ${sample}` : `Insert {${token}}`;
   }
 
@@ -286,6 +238,7 @@
       <h2 class="section-title">Card fields</h2>
       <p class="section-subtitle">
         Choose a value or type a template like <code>&#123;expression&#125;[&#123;reading&#125;]</code> for each Anki field.
+        Yomitan markers also work.
       </p>
     </div>
     <div class="section-actions">
@@ -310,7 +263,8 @@
         </tr>
       {:else}
         {#each fieldMap as row, i}
-          {@const preview = resolveFieldValue(row.source, SAMPLE_CARD)}
+          {@const preview = resolveFieldValue(row.source, sampleValue)}
+          {@const unknown = unknownSources(row.source)}
           {@const showTokens = activeRow === i || !!expandedRows[i]}
           <tr class:row-active={showTokens}>
             <td class="cell-top">
@@ -347,6 +301,9 @@
                       (unknown source)
                     {/if}
                   </span>
+                  {#if preview && unknown.length > 0}
+                    <span class="preview-unknown">Not available: {unknown.join(', ')}</span>
+                  {/if}
                 </div>
                 {#if showTokens}
                   <div class="token-bar" role="group" aria-label="Insert field token">
@@ -642,6 +599,11 @@
   }
 
   .preview-label {
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .preview-unknown {
     color: var(--text-muted);
     flex-shrink: 0;
   }

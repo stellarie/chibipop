@@ -52,8 +52,11 @@
 
   let matchLength = $derived.by(() => {
     if (selectedIndex === null) return 0;
-    const slice = chars.slice(selectedIndex).join('');
     const top = cards[0];
+    if (top && typeof top.match_len === 'number' && top.match_len > 0) {
+      return Math.min(top.match_len, chars.length - selectedIndex);
+    }
+    const slice = chars.slice(selectedIndex).join('');
     if (top?.expression && slice.startsWith(top.expression)) {
       return [...top.expression].length;
     }
@@ -93,11 +96,15 @@
   async function lookupAt(idx: number) {
     const ch = chars[idx];
     if (!ch || ch === '\n' || ch === '\r') return;
-    const slice = chars.slice(idx).join('').trimStart();
-    if (!slice) return;
+    let startIdx = idx;
+    while (startIdx < chars.length && chars[startIdx].trim().length === 0) {
+      startIdx += 1;
+    }
+    if (startIdx >= chars.length) return;
+    const slice = chars.slice(startIdx).join('');
 
     const seq = ++requestSeq;
-    selectedIndex = idx;
+    selectedIndex = startIdx;
     loading = true;
     invokeError = null;
     try {

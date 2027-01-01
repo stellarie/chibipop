@@ -88,6 +88,7 @@ const DISPATCH_TICK_MS: u32 = 20;
 const CACHE_BUST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct PendingCacheBust {
+    request_id: u64,
     rx: mpsc::Receiver<std::result::Result<Vec<DictInfo>, String>>,
     started: std::time::Instant,
     timeout_reported: bool,
@@ -779,10 +780,9 @@ fn sync_logs(ipc: &SettingsIpcServer, last_rev: &mut u64, last_text: &mut String
     if !ipc.is_connected() {
         return;
     }
-    let snap = crate::diagnostics::snapshot();
-    if snap.revision == *last_rev {
+    let Some(snap) = crate::diagnostics::snapshot_if_changed(*last_rev) else {
         return;
-    }
+    };
     let sent = if *last_rev == 0 {
         ipc.send(&DaemonToClient::LogSnapshot {
             revision: snap.revision,
@@ -1066,7 +1066,9 @@ pub fn run(
                     let was_visible = placement.borrow().active();
                     capture_guard_prev_visible.set(was_visible);
                     if was_visible {
-                        placement.borrow_mut().suspend(&settings_ipc);
+                        if let Err(e) = placement.borrow_mut().suspend_for_capture(&settings_ipc) {
+                            eprintln!("chibipop: capture guard hide popup failed: {e:#}");
+                        }
                     }
                     if let Some(hwnd) = overlay_hwnd {
                         // SAFETY: `hwnd` is `Overlay::hwnd()`'s own handle.
@@ -1252,6 +1254,7 @@ pub fn run(
                 drive!(event);
             }
             sync_logs(&settings_ipc, &mut last_log_rev, &mut last_log_text);
+            let cache_bust_req_id = cache_bust.as_ref().map(|b| b.request_id).unwrap_or(0);
             if let Some(result) = poll_cache_bust(
                 &mut cache_bust,
                 std::time::Instant::now(),
@@ -1264,24 +1267,28 @@ pub fn run(
                             search.clear_lookup_cache();
                         }
                         settings_ipc.send(&DaemonToClient::Ack {
+                            request_id: cache_bust_req_id,
                             ok: true,
                             message: cache_bust_status(Ok(None)),
                         });
                     }
                     CacheBustPoll::Complete(Err(reason)) => {
                         settings_ipc.send(&DaemonToClient::Ack {
+                            request_id: cache_bust_req_id,
                             ok: false,
                             message: cache_bust_status(Err(reason)),
                         });
                     }
                     CacheBustPoll::Disconnected => {
                         settings_ipc.send(&DaemonToClient::Ack {
+                            request_id: cache_bust_req_id,
                             ok: false,
                             message: "Lookup cache result unavailable: Worker stopped. Restart Chibipop.".to_string(),
                         });
                     }
                     CacheBustPoll::TimedOut => {
                         settings_ipc.send(&DaemonToClient::Ack {
+                            request_id: cache_bust_req_id,
                             ok: false,
                             message: "Lookup cache clear timed out. Final state is pending; restart before lookup.".to_string(),
                         });
@@ -1828,7 +1835,7 @@ pub fn run(
                             &mut shown_runtime,
                         );
                     }
-                    ClientToDaemon::ReleaseDictionary => {
+                    ClientToDaemon::ReleaseDictionary { request_id } => {
                         let (reply_tx, reply_rx) = mpsc::channel();
                         let sent = worker.trigger().send(Trigger {
                             kind: TriggerKind::ReleaseDict(reply_tx),
@@ -1838,12 +1845,14 @@ pub fn run(
                             Ok(()) => match reply_rx.recv_timeout(std::time::Duration::from_secs(10)) {
                                 Ok(()) => {
                                     settings_ipc.send(&DaemonToClient::Ack {
+                                        request_id,
                                         ok: true,
                                         message: "Dictionary handle released.".to_string(),
                                     });
                                 }
                                 Err(_) => {
                                     settings_ipc.send(&DaemonToClient::Ack {
+                                        request_id,
                                         ok: false,
                                         message: "Timed out releasing dictionary handle.".to_string(),
                                     });
@@ -1851,15 +1860,17 @@ pub fn run(
                             },
                             Err(_) => {
                                 settings_ipc.send(&DaemonToClient::Ack {
+                                    request_id,
                                     ok: false,
                                     message: "Lookup worker is unavailable.".to_string(),
                                 });
                             }
                         }
                     }
-                    ClientToDaemon::ClearLookupCache => {
+                    ClientToDaemon::ClearLookupCache { request_id } => {
                         if cache_bust.is_some() {
                             settings_ipc.send(&DaemonToClient::Ack {
+                                request_id,
                                 ok: true,
                                 message: "Clearing lookup cache...".to_string(),
                             });
@@ -1876,6 +1887,7 @@ pub fn run(
                             match sent {
                                 Ok(()) => {
                                     cache_bust = Some(PendingCacheBust {
+                                        request_id,
                                         rx: reply_rx,
                                         started: std::time::Instant::now(),
                                         timeout_reported: false,
@@ -1883,6 +1895,7 @@ pub fn run(
                                 }
                                 Err(_) => {
                                     settings_ipc.send(&DaemonToClient::Ack {
+                                        request_id,
                                         ok: false,
                                         message: "Lookup cache unchanged: Chibipop is not running."
                                             .to_string(),
@@ -2405,8 +2418,6 @@ pub fn run(
         } else if let Some(cmd) = tray.as_mut().and_then(|t| {
             t.handle_message(msg.message, msg.lParam, || {
                 // The menu consumes WM_TIMER messages.
-                Hooks::set_scroll_armed(false);
-                Hooks::set_click_armed(false);
                 drain_capture_guard();
             })
         }) {
@@ -2861,7 +2872,7 @@ fn spawn_add_mapped_note(
             &anki.model,
             &mapped,
             None,
-            anki.overwrite_duplicates,
+            anki.overwrite_duplicates.then_some(&anki.field_map[..]),
             &expr,
         )
         .map_err(|e| format!("{e:#}"));
@@ -2986,9 +2997,6 @@ fn prune_stale_hover(
 
 /// Disarms hooks for a pump.
 fn disarm_for_selection() {
-    Hooks::set_scroll_armed(false);
-    Hooks::set_click_armed(false);
-    Hooks::discard_pointer_state();
     crate::input::hooks::discard_keyboard_actions();
 }
 
@@ -3411,14 +3419,7 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
             }
             None
         }
-        Command::SetScrollArmed(_) => {
-            Hooks::set_scroll_armed(false);
-            None
-        }
-        Command::SetClickArmed(_) => {
-            Hooks::set_click_armed(false);
-            None
-        }
+        Command::SetScrollArmed(_) | Command::SetClickArmed(_) | Command::DiscardScroll => None,
         Command::SetDragging(_) => None,
         Command::SetAddArmed(armed) => {
             Hooks::set_add_armed(armed);
@@ -3426,10 +3427,6 @@ fn execute(controller: &Controller, cmd: Command, x: &mut Exec<'_>) -> Option<Ev
         }
         Command::SetBackArmed(armed) => {
             Hooks::set_back_armed(armed);
-            None
-        }
-        Command::DiscardScroll => {
-            Hooks::discard_scroll();
             None
         }
         Command::SetCursorShape { .. } => None,
@@ -4816,6 +4813,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let started = std::time::Instant::now();
         let mut cache_bust = Some(PendingCacheBust {
+            request_id: 1,
             rx,
             started,
             timeout_reported: false,

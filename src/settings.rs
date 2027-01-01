@@ -781,10 +781,13 @@ pub fn stage_into_library(form: &SettingsForm, dir: &Path) -> Result<Pending> {
     let gone = removed_files(form, &lib);
     let mut pending = Pending::new(dir, &lib);
     match mutate(&mut lib, &mut pending, dir, form, &gone) {
-        Ok(()) => Ok(pending),
+        Ok(()) => {
+            pending.set_after(lib);
+            Ok(pending)
+        }
         Err(e) => {
             if let Err(back) = pending.rollback() {
-                eprintln!("chibipop: putting the library back failed: {back:#}");
+                return Err(e.context(format!("putting the library back failed: {back:#}")));
             }
             Err(e)
         }

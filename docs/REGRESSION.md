@@ -823,7 +823,7 @@ the pointer, so it disturbs nothing; the rows that *do* move the pointer are mar
 ```
 
 Expect `orient:`, a `line:`, an `at: byte N -> Some('X')`, an `anchor:`, ranked hits, and a
-`match:` box. Horizontal prose at ~26px should be **exact**.
+`match:` box for each line of the match. Horizontal prose at ~26px should be **exact**.
 
 ### 1.2 The match highlight is where it claims
 
@@ -835,6 +835,10 @@ example, with real numbers:
 
 **Predict the rect from the word boxes before running it.** Test horizontal and vertical wrapped text,
 including thin glyphs. A highlight that merely looks plausible is the failure this catches.
+
+Hover a word that continues on the next line. Expect one box on each line. Each box covers only the
+word's glyphs on its line. One box across both lines is a regression. Then move the cursor
+back along the first line. Expect a new lookup for each word.
 
 > [!success] 1.2 regressed 2026-08-04, fixed 2026-08-17 — read before you touch geom
 > **Passing, to the pixel.** 宿舎 gives `x=176 y=123 w=56 h=30`, which is what the word boxes
@@ -1645,6 +1649,12 @@ heading, numbered only when the Dictionary contributes more than one definition.
 Per issue #100, a single definition arrives unnumbered on both sources.
 The HTML glossary must separate its Dictionary heading from a lone definition, including a selected definition.
 
+#### Yomitan markers — added 2026-12-25, live check pending
+
+The core tests resolve the markers of a Lapis field map that was made for Yomitan.
+Add one card with `{single-glossary-NAME}`, `{cloze-body}`, and `{popup-selection-text}` in the field map.
+Make sure that each field contains its own value, and that the glossary field stays complete.
+
 #### Manual add after a failed connection check — added 2026-09-20, live check pending
 
 The automated Windows handler test uses a local AnkiConnect fixture.
@@ -2086,11 +2096,13 @@ Anki Browser during the update.
    reserved names such as `Note`, `Deck`, `Card`, `Tag`, and `Is`.
 3. Require the same note ID and card IDs. Require changed mapped fields and
    the unchanged unmapped field, tags, scheduling, and deck placement.
-4. Repeat with a new screenshot. Require one new image tag in the mapped
+4. Map one field to `{audio}` and put text in that field of the note. Repeat
+   with and without **Edit before adding**. Require the unchanged text.
+5. Repeat with a new screenshot. Require one new image tag in the mapped
    screenshot field and a local PNG copy.
-5. Create a second exact duplicate. Repeat the write and require a truthful
+6. Create a second exact duplicate. Repeat the write and require a truthful
    failure. Both notes must remain unchanged.
-6. Disable the setting and repeat the duplicate write. Require normal Anki
+7. Disable the setting and repeat the duplicate write. Require normal Anki
    duplicate rejection and no mutation.
 
 **Pass** requires one verified update in a literal or filtered deck, one safe
@@ -2602,7 +2614,7 @@ Each of these has bitten at least once. They are cheap to check and expensive to
 | **Python's `json.dumps` is not compact; `serde_json` is** | Python defaults to `", "` and `": "` separators. Every row differs from a Rust port that emits compact JSON — spuriously on a whole-database diff, and for real in `entry.senses`. Hit twice. Match the separators, or the oracle diff drowns in noise. |
 | **git-bash `/tmp` is not the `/tmp` a native tool sees** | `/tmp` maps to `AppData\Local\Temp` for bash but resolves to `C:\tmp` for python.exe or chibipop.exe — and `sqlite3.connect` *creates* the missing file, so the symptom is `no such table`, not `file not found`. Produced a false verification failure. Convert with `cygpath -w` before handing a path to a Windows program. |
 | **`cargo test` prints five `test result:` lines** | Quoting the first reports roughly a third of the suite as the total. Sum them: `awk '/^test result: ok\./ {s+=$4} END {print s+0}'`. An agent got this wrong once and reported 245 for 248. |
-| **Merging OCR words merges their geometry too** | *(The code that did this is gone — the trap is not.)* A match highlight that is the right height and the wrong width, the whole line, at every match length. Any per-character claim about geometry dies the moment words are merged upstream of it, and `union_chars` can only union whole entries. Before adding a merge for text, ask what it does to geom. Suppress it (wide letter-spacing) to tell this apart from a broken union. |
+| **Merging OCR words merges their geometry too** | *(The code that did this is gone — the trap is not.)* A match highlight that is the right height and the wrong width, the whole line, at every match length. Any per-character claim about geometry dies the moment words are merged upstream of it, and `union_chars` can only union whole entries of one line. Before adding a merge for text, ask what it does to geom. Suppress it (wide letter-spacing) to tell this apart from a broken union. |
 | **Every geometry fixture used touching glyphs** | A whole class of bug that ten tests and a release walk straight past. Real OCR emits *gaps*; a fixture at `x=100,130,160` with `w=30` has none, and gap-conditional code is invisible to it. When a code path branches on spacing, at least one fixture must be spaced. |
 | **`glossary` and `glossary_html` are different Anki sources** | Cards that look plain next to a popup that looks rich. Nothing errors — the field map just asked for the other one. Check `target/release/chibipop.toml` before believing the feature is missing. |
 | **A child that prints progress will fill a 4 KB pipe and stop** | A build at ~3% CPU with a WAL that stopped growing, forever. `RedirectStandardOutput = $true` + `ReadToEnd()` after the wait loop is the trap; redirect to a **file** instead. Corpus-dependent, so it passes on the small corpus and hangs on the big one. |

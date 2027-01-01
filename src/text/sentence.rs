@@ -146,7 +146,7 @@ pub fn sentence_at(
         }
     }
     let anchor_offset = anchor_offset?;
-    let result = layout::normalise(cut_sentence(&text, anchor_offset));
+    let result = cut_sentence(&text, anchor_offset).to_string();
     (!result.trim().is_empty()).then_some(result)
 }
 

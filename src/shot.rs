@@ -163,7 +163,7 @@ pub fn save_and_add_mapped(
         &anki.model,
         mapped,
         picture.as_ref(),
-        anki.overwrite_duplicates,
+        anki.overwrite_duplicates.then_some(&anki.field_map[..]),
         &plan.expr,
     )
 }

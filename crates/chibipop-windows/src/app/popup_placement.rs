@@ -205,6 +205,11 @@ impl PopupPlacement {
         }
     }
 
+    pub(super) fn suspend_for_capture(&mut self, ipc: &SettingsIpcServer) -> anyhow::Result<()> {
+        self.mark_hidden();
+        ipc.hide_popup_for_capture()
+    }
+
     pub(super) fn resume(&mut self, ipc: &SettingsIpcServer) {
         for depth in 0..self.slots.len() {
             if self.slots[depth].show.is_some() && self.slots[depth].delivery == Delivery::Hidden {

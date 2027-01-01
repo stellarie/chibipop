@@ -257,10 +257,18 @@ impl LookupEngine {
         while cursor_byte > 0 && !span.text.is_char_boundary(cursor_byte) {
             cursor_byte -= 1;
         }
-        let suffix = &span.text[cursor_byte..];
+        // Normalize only for lookup while keeping `span.text` intact for sentences/exports.
+        // `normalise` is 1-to-1 in characters, so character offsets match across both strings.
+        let cursor_char = span.text[..cursor_byte].chars().count();
+        let norm_full = crate::text::layout::normalise(&span.text);
+        let norm_cursor_byte = norm_full
+            .char_indices()
+            .nth(cursor_char)
+            .map_or(norm_full.len(), |(b, _)| b);
+        let suffix = &norm_full[norm_cursor_byte..];
         let trimmed_start = suffix.trim_start();
         let leading_trimmed = suffix.chars().count() - trimmed_start.chars().count();
-        let base_char_offset = span.text[..cursor_byte].chars().count() + leading_trimmed;
+        let base_char_offset = cursor_char + leading_trimmed;
         let hits = self.run_with_small_kana(dict, suffix, &|i, small| {
             ocr_allows(&span.candidates, base_char_offset + i, small)
         })?;
@@ -479,24 +487,42 @@ fn ocr_candidate_variants(
     let mut has_engine_pos = vec![false; chars.len()];
 
     for cand in candidates {
-        if cand.start < base_char_offset {
+        let cand_end = cand.start + cand.char_count;
+        if cand_end <= base_char_offset {
             continue;
         }
-        let rel = cand.start - base_char_offset;
+        let skip = base_char_offset.saturating_sub(cand.start);
+        let rel = cand.start.saturating_sub(base_char_offset);
         if rel >= chars.len() {
             continue;
         }
-        let end = (rel + cand.char_count).min(chars.len());
+        let end = (cand_end - base_char_offset).min(chars.len());
         has_engine_pos[rel..end].fill(true);
         for (idx, alt) in cand.alternatives.iter().take(2).enumerate() {
-            let alt_len = alt.chars().count();
+            let alt_chars: Vec<char> = alt.chars().collect();
+            let sliced = if skip > 0 {
+                if alt_chars.len() != cand.char_count {
+                    continue;
+                }
+                let take_end = alt_chars.len().min(skip + (chars.len() - rel));
+                &alt_chars[skip..take_end]
+            } else if alt_chars.len() > chars.len() - rel {
+                if alt_chars.len() != cand.char_count {
+                    continue;
+                }
+                &alt_chars[..chars.len() - rel]
+            } else {
+                &alt_chars[..]
+            };
+            let alt_len = sliced.len();
             if alt_len == 0 || rel + alt_len > chars.len() {
                 continue;
             }
-            if chars[rel..rel + alt_len].iter().copied().eq(alt.chars()) {
+            if chars[rel..rel + alt_len].iter().copied().eq(sliced.iter().copied()) {
                 continue;
             }
-            edits_by_pos[rel].push((alt_len, alt.clone(), idx + 1));
+            let rep: String = sliced.iter().collect();
+            edits_by_pos[rel].push((alt_len, rep, idx + 1));
         }
     }
 
@@ -1040,6 +1066,47 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hits[0].written.as_deref(), Some("自分"), "got {hits:?}");
+        assert_eq!(hits[0].match_len, 2);
+    }
+
+    #[test]
+    fn run_ocr_normalises_for_lookup_while_span_keeps_original() {
+        let mut d = FakeDictionary::new();
+        d.add_term("カード", Some("カード"), Some("かーど"), "", Some(100), 1, 1);
+        d.add_entry(1, 1, &glossary("card", ""));
+        let s = crate::text::TextSpan {
+            text: "カ-ド".to_string(),
+            cursor_byte_offset: 0,
+            anchor: crate::geom::PhysRect { x: 0, y: 0, w: 0, h: 0 },
+            geom: Vec::new(),
+            candidates: Vec::new(),
+        };
+        let hits = engine().run_ocr(&d, &s).unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("カード"), "got {hits:?}");
+        assert_eq!(hits[0].match_len, 3);
+        assert_eq!(s.text, "カ-ド");
+    }
+
+    #[test]
+    fn ocr_candidate_variants_slices_overlapping_candidate_at_mid_word_cursor() {
+        let mut d = FakeDictionary::new();
+        d.add_term("生徒", Some("生徒"), Some("せいと"), "", Some(100), 1, 1);
+        d.add_entry(1, 1, &glossary("pupil", ""));
+        // Word "学土" spans chars 0..2 with alternative "学生".
+        // Cursor starts at char 1 ('土', byte offset 3), followed by '徒'.
+        let s = crate::text::TextSpan {
+            text: "学土徒".to_string(),
+            cursor_byte_offset: "学".len(),
+            anchor: crate::geom::PhysRect { x: 0, y: 0, w: 0, h: 0 },
+            geom: Vec::new(),
+            candidates: vec![crate::text::OcrCandidates {
+                start: 0,
+                char_count: 2,
+                alternatives: vec!["学生".to_string()],
+            }],
+        };
+        let hits = engine().run_ocr(&d, &s).unwrap();
+        assert_eq!(hits[0].written.as_deref(), Some("生徒"), "got {hits:?}");
         assert_eq!(hits[0].match_len, 2);
     }
 }

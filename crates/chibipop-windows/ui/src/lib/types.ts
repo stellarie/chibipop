@@ -374,6 +374,7 @@ export interface SearchCardDto {
   tags: string[];
   definitions: SearchDefinitionDto[];
   inflections: string[];
+  match_len: number;
 }
 
 export interface SearchResultDto {

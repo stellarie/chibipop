@@ -4,14 +4,13 @@ use crate::plugin::manifest::Manifest;
 use crate::plugin::proto::{Hello, Ready};
 use crate::plugin::version::agree;
 use anyhow::{bail, Context, Result};
-use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -29,30 +28,6 @@ pub struct Host {
     lines: Receiver<Result<String, std::io::Error>>,
     ready: Ready,
     next_id: u64,
-    stderr_log: Arc<Mutex<VecDeque<String>>>,
-}
-
-/// The maximum number of lines in the ring buffer.
-const LOG_CAP: usize = 50;
-
-/// Holds recent stderr lines from the active plugin.
-static ENGINE_LOG: OnceLock<Arc<Mutex<VecDeque<String>>>> = OnceLock::new();
-
-/// Returns recent stderr lines from the active plugin.
-pub fn engine_log_lines() -> Vec<String> {
-    match ENGINE_LOG.get() {
-        Some(log) => log.lock().unwrap().iter().cloned().collect(),
-        None => Vec::new(),
-    }
-}
-
-/// Removes the oldest line when the buffer is full.
-fn push_log_line(buf: &Mutex<VecDeque<String>>, line: String) {
-    let mut b = buf.lock().unwrap();
-    if b.len() >= LOG_CAP {
-        b.pop_front();
-    }
-    b.push_back(line);
 }
 
 #[derive(Default)]
@@ -269,9 +244,6 @@ pub fn spawn(m: &Manifest, dir: &Path) -> Result<Host> {
         }
     });
 
-    let stderr_log = Arc::clone(
-        ENGINE_LOG.get_or_init(|| Arc::new(Mutex::new(VecDeque::with_capacity(LOG_CAP)))));
-    let log_mine = Arc::clone(&stderr_log);
     // The thread name appears in panic messages.
     std::thread::Builder::new()
         .name(format!("{}-stderr", m.name))
@@ -281,7 +253,6 @@ pub fn spawn(m: &Manifest, dir: &Path) -> Result<Host> {
                 let Ok(line) = line else { break };
                 eprintln!("{line}");
                 let _ = std::io::Write::flush(&mut std::io::stderr());
-                push_log_line(&log_mine, line);
             }
         })
         .context("spawning the stderr reader")?;
@@ -299,7 +270,7 @@ pub fn spawn(m: &Manifest, dir: &Path) -> Result<Host> {
     });
 
     let mut h = Host {
-        child, job: Some(job), outbox, lines, ready: blank_ready(), next_id: 1, stderr_log,
+        child, job: Some(job), outbox, lines, ready: blank_ready(), next_id: 1,
     };
     let hello = Hello {
         chibipop: env!("CARGO_PKG_VERSION").to_string(),
@@ -333,11 +304,6 @@ impl Host {
 
     pub fn ready(&self) -> &Ready {
         &self.ready
-    }
-
-    /// Returns recent stderr lines from this plugin.
-    pub fn recent_log(&self) -> Vec<String> {
-        self.stderr_log.lock().unwrap().iter().cloned().collect()
     }
 
     pub fn call(
