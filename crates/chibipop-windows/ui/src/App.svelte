@@ -9,10 +9,12 @@
     dictionaryStageRemove,
     getInitialState,
     hardResetDictionaries,
+    installLittleOcrMiniVersion,
     installLittleOcrVersion,
     installMeikiocr,
     loadPopupAssets,
     onExternalConfigUpdated,
+    onLittleOcrMiniProgress,
     onLittleOcrProgress,
     onLogUpdate,
     onMeikiocrProgress,
@@ -90,6 +92,7 @@
   let screenshotResetTargets = $state(false);
   let meikiocrProgress = $state<MeikiocrProgressEvent | null>(null);
   let littleOcrProgress = $state<LittleOcrProgressEvent | null>(null);
+  let littleOcrMiniProgress = $state<LittleOcrProgressEvent | null>(null);
   let loadError = $state<string | null>(null);
   let pendingSentence = $state<string | null>(null);
   let ankiDecks = $state<string[]>([]);
@@ -247,6 +250,10 @@
       }),
       onLittleOcrProgress((ev) => {
         littleOcrProgress = ev;
+        if (ev.step) setStatus(ev.step, ev.succeeded === false);
+      }),
+      onLittleOcrMiniProgress((ev) => {
+        littleOcrMiniProgress = ev;
         if (ev.step) setStatus(ev.step, ev.succeeded === false);
       }),
       onSelectTab((tab) => {
@@ -602,6 +609,24 @@
       setStatus(res.message, !res.ok);
     } catch (err) {
       littleOcrProgress = { installing: false, step: String(err), succeeded: false };
+      setStatus(String(err), true);
+    }
+  }
+
+  async function handleInstallLittleOcrMini(tag: string) {
+    if (!state) return;
+    littleOcrMiniProgress = {
+      installing: true,
+      step: `Starting little-ocr-mini ${tag} installation...`,
+      succeeded: null,
+    };
+    try {
+      const res = await installLittleOcrMiniVersion(tag);
+      state.plugins = res.plugins;
+      littleOcrMiniProgress = { installing: false, step: res.message, succeeded: res.ok };
+      setStatus(res.message, !res.ok);
+    } catch (err) {
+      littleOcrMiniProgress = { installing: false, step: String(err), succeeded: false };
       setStatus(String(err), true);
     }
   }
@@ -1013,9 +1038,11 @@
                 enabledPlugins={state.cfg.plugins.enabled}
                 {meikiocrProgress}
                 {littleOcrProgress}
+                {littleOcrMiniProgress}
                 onTogglePlugin={handleTogglePlugin}
                 onInstallMeikiocr={handleInstallMeikiocr}
                 onInstallLittleOcr={handleInstallLittleOcr}
+                onInstallLittleOcrMini={handleInstallLittleOcrMini}
               />
             {:else if activeTab === 'debug'}
               <DebugTab

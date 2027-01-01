@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { listLittleOcrVersions } from '../api';
+  import { listLittleOcrMiniVersions, listLittleOcrVersions } from '../api';
   import type {
     LittleOcrProgressEvent,
     LittleOcrReleaseDto,
@@ -12,9 +12,11 @@
     enabledPlugins: string[];
     meikiocrProgress: MeikiocrProgressEvent | null;
     littleOcrProgress: LittleOcrProgressEvent | null;
+    littleOcrMiniProgress: LittleOcrProgressEvent | null;
     onTogglePlugin: (name: string, enabled: boolean) => void;
     onInstallMeikiocr: () => void;
     onInstallLittleOcr: (tag: string) => void;
+    onInstallLittleOcrMini: (tag: string) => void;
   }
 
   let {
@@ -22,20 +24,36 @@
     enabledPlugins,
     meikiocrProgress,
     littleOcrProgress,
+    littleOcrMiniProgress,
     onTogglePlugin,
     onInstallMeikiocr,
     onInstallLittleOcr,
+    onInstallLittleOcrMini,
   }: Props = $props();
 
   let installing = $derived(meikiocrProgress?.installing ?? false);
   let littleOcrInstalling = $derived(littleOcrProgress?.installing ?? false);
+  let littleOcrMiniInstalling = $derived(littleOcrMiniProgress?.installing ?? false);
   let littleOcrPlugin = $derived(plugins.find((p) => p.name === 'little-ocr') ?? null);
+  let littleOcrMiniPlugin = $derived(plugins.find((p) => p.name === 'little-ocr-mini') ?? null);
 
   let littleOcrReleases = $state<LittleOcrReleaseDto[]>([]);
   let littleOcrLoading = $state(false);
   let littleOcrError = $state<string | null>(null);
   let selectedLittleOcrTag = $state('');
   let fetchedLittleOcr = $state(false);
+
+  let littleOcrMiniReleases = $state<LittleOcrReleaseDto[]>([]);
+  let littleOcrMiniLoading = $state(false);
+  let littleOcrMiniError = $state<string | null>(null);
+  let selectedLittleOcrMiniTag = $state('');
+  let fetchedLittleOcrMini = $state(false);
+
+  function formatReleaseOption(rel: LittleOcrReleaseDto): string {
+    const name = rel.name.trim();
+    const base = name ? (name.includes(rel.tag) ? name : `${name} (${rel.tag})`) : rel.tag;
+    return `${base}${rel.recommended ? ' (recommended)' : ''}`;
+  }
 
   async function refreshLittleOcrVersions() {
     if (littleOcrLoading) return;
@@ -58,10 +76,41 @@
     }
   }
 
+  async function refreshLittleOcrMiniVersions() {
+    if (littleOcrMiniLoading) return;
+    littleOcrMiniLoading = true;
+    littleOcrMiniError = null;
+    try {
+      const releases = await listLittleOcrMiniVersions();
+      littleOcrMiniReleases = releases;
+      const installed = littleOcrMiniPlugin?.little_ocr_mini_version ?? null;
+      const hasSelected = releases.some((r) => r.tag === selectedLittleOcrMiniTag);
+      if (!hasSelected) {
+        const matchedInstalled = installed
+          ? releases.find((r) => r.tag === installed || r.name === installed)
+          : null;
+        const recommended = releases.find((r) => r.recommended);
+        selectedLittleOcrMiniTag =
+          matchedInstalled?.tag ?? recommended?.tag ?? releases[0]?.tag ?? '';
+      }
+    } catch (err) {
+      littleOcrMiniError = `Could not load releases: ${String(err)}`;
+    } finally {
+      littleOcrMiniLoading = false;
+    }
+  }
+
   $effect(() => {
     if (littleOcrPlugin && !fetchedLittleOcr) {
       fetchedLittleOcr = true;
       refreshLittleOcrVersions();
+    }
+  });
+
+  $effect(() => {
+    if (littleOcrMiniPlugin && !fetchedLittleOcrMini) {
+      fetchedLittleOcrMini = true;
+      refreshLittleOcrMiniVersions();
     }
   });
 </script>
@@ -82,16 +131,26 @@
         {@const isEnabled = enabledPlugins.includes(plugin.name)}
         {@const isMeikiocr = plugin.name === 'meikiocr'}
         {@const isLittleOcr = plugin.name === 'little-ocr'}
+        {@const isLittleOcrMini = plugin.name === 'little-ocr-mini'}
         {@const littleOcrSameTag =
           plugin.little_ocr_ready &&
           selectedLittleOcrTag !== '' &&
           selectedLittleOcrTag === plugin.little_ocr_version}
+        {@const selectedLittleOcrMiniRelease =
+          littleOcrMiniReleases.find((r) => r.tag === selectedLittleOcrMiniTag) ?? null}
+        {@const littleOcrMiniSameTag =
+          Boolean(plugin.little_ocr_mini_ready) &&
+          selectedLittleOcrMiniTag !== '' &&
+          (selectedLittleOcrMiniTag === plugin.little_ocr_mini_version ||
+            selectedLittleOcrMiniRelease?.name === plugin.little_ocr_mini_version)}
         <div class="ext-row">
           <label class="ext-toggle" title={isEnabled ? 'Disable extension' : 'Enable extension'}>
             <input
               type="checkbox"
               checked={isEnabled}
-              disabled={(isMeikiocr && installing) || (isLittleOcr && littleOcrInstalling)}
+              disabled={(isMeikiocr && installing) ||
+                (isLittleOcr && littleOcrInstalling) ||
+                (isLittleOcrMini && littleOcrMiniInstalling)}
               aria-label={`Enable ${plugin.name}`}
               onchange={(e) => onTogglePlugin(plugin.name, (e.currentTarget as HTMLInputElement).checked)}
             />
@@ -123,6 +182,15 @@
                   <span class="ext-pill ext-status-unready">Not set up</span>
                 {/if}
               {/if}
+              {#if isLittleOcrMini}
+                {#if plugin.little_ocr_mini_ready}
+                  <span class="ext-pill ext-status-ready">
+                    {plugin.little_ocr_mini_version ?? 'Ready'}
+                  </span>
+                {:else}
+                  <span class="ext-pill ext-status-unready">Models missing</span>
+                {/if}
+              {/if}
             </div>
 
             <div class="ext-desc">
@@ -144,7 +212,7 @@
                   {:else}
                     {#each littleOcrReleases as rel (rel.tag)}
                       <option value={rel.tag}>
-                        {rel.tag}{rel.recommended ? ' (recommended)' : ''}
+                        {formatReleaseOption(rel)}
                       </option>
                     {/each}
                   {/if}
@@ -188,6 +256,81 @@
                 >
                   <div class="ext-progress-step">{littleOcrProgress.step}</div>
                   {#if littleOcrProgress.installing}
+                    <div class="progress-bar-track">
+                      <div class="progress-bar-fill"></div>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+
+            {#if isLittleOcrMini}
+              <div class="ext-version-bar">
+                <select
+                  class="ext-version-select"
+                  aria-label="little-ocr-mini model version"
+                  bind:value={selectedLittleOcrMiniTag}
+                  disabled={littleOcrMiniLoading ||
+                    littleOcrMiniInstalling ||
+                    littleOcrMiniReleases.length === 0}
+                >
+                  {#if littleOcrMiniLoading && littleOcrMiniReleases.length === 0}
+                    <option value="">Loading versions...</option>
+                  {:else if littleOcrMiniReleases.length === 0}
+                    <option value="">No releases loaded</option>
+                  {:else}
+                    {#each littleOcrMiniReleases as rel (rel.tag)}
+                      <option value={rel.tag}>
+                        {rel.name}{rel.recommended ? ' (recommended)' : ''}
+                      </option>
+                    {/each}
+                  {/if}
+                </select>
+
+                <button
+                  type="button"
+                  class="ext-refresh-btn"
+                  title="Refresh available little-ocr-mini model versions"
+                  disabled={littleOcrMiniLoading || littleOcrMiniInstalling}
+                  onclick={refreshLittleOcrMiniVersions}
+                >
+                  {littleOcrMiniLoading ? 'Loading...' : 'Refresh'}
+                </button>
+
+                <button
+                  type="button"
+                  class={!littleOcrMiniInstalling &&
+                  selectedLittleOcrMiniTag &&
+                  !littleOcrMiniSameTag
+                    ? 'primary'
+                    : ''}
+                  disabled={littleOcrMiniInstalling ||
+                    !selectedLittleOcrMiniTag ||
+                    littleOcrMiniSameTag}
+                  onclick={() => onInstallLittleOcrMini(selectedLittleOcrMiniTag)}
+                >
+                  {#if littleOcrMiniInstalling}
+                    Installing...
+                  {:else if !plugin.little_ocr_mini_ready}
+                    Install
+                  {:else}
+                    Switch version
+                  {/if}
+                </button>
+              </div>
+
+              {#if littleOcrMiniError}
+                <div class="ext-inline-note">{littleOcrMiniError}</div>
+              {/if}
+
+              {#if littleOcrMiniProgress}
+                <div
+                  class="ext-progress"
+                  class:is-error={littleOcrMiniProgress.succeeded === false}
+                  class:is-success={littleOcrMiniProgress.succeeded === true}
+                >
+                  <div class="ext-progress-step">{littleOcrMiniProgress.step}</div>
+                  {#if littleOcrMiniProgress.installing}
                     <div class="progress-bar-track">
                       <div class="progress-bar-fill"></div>
                     </div>

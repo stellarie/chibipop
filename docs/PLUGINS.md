@@ -27,8 +27,7 @@ If the plugin cannot start, chibipop uses Windows OCR and writes the reason to i
 The bundled [`plugins/meikiocr/`](../plugins/meikiocr/) plugin needs Python and extra setup. [Add meikiocr](#add-meikiocr) explains it.
 The bundled [`plugins/weipomu-ocr/`](../plugins/weipomu-ocr/) plugin is ready to use. [Use weipomu-ocr](#use-weipomu-ocr) explains it.
 The bundled [`plugins/little-ocr/`](../plugins/little-ocr/) plugin runs the pure-Rust `little-ocr` v2 engine with no Python and no ONNX Runtime. [Add little-ocr](#add-little-ocr) explains it.
-The experimental [`plugins/little-ocr-mini/`](../plugins/little-ocr-mini/) plugin runs the pure-Rust `.lmin` v3 engine from a standalone crate. [Add little-ocr-mini (experimental)](#add-little-ocr-mini-experimental) explains it.
-The experimental [`plugins/little-ocr-nano-exe/`](../plugins/little-ocr-nano-exe/) plugin invokes a standalone zero-dependency mini-nano PE executable directly with `--stdio`. [Add little-ocr-nano-exe (experimental)](#add-little-ocr-nano-exe-experimental) explains it.
+The bundled [`plugins/little-ocr-mini/`](../plugins/little-ocr-mini/) plugin runs the pure-Rust `.lmin` v3 engine with no Python and no ONNX Runtime. [Add little-ocr-mini (experimental)](#add-little-ocr-mini-experimental) explains it.
 
 ## Add little-ocr
 
@@ -49,42 +48,32 @@ The installer downloads the selected `little-ocr-models*.zip` archive, verifies 
 
 ## Add little-ocr-mini (experimental)
 
-[`plugins/little-ocr-mini/`](../plugins/little-ocr-mini/) runs `little-ocr-mini.exe` from `crates/chibipop-little-ocr-mini/`. The crate is excluded from the Cargo workspace because it references sibling local crates. The plugin emits per-token boxes from `ReadLine::token_boxes` and falls back to even line subdivision when lengths differ. Use a CTC `.lmin` model such as `v6-ctc-sub150.lmin` or `v6-ctc-sub300.lmin` for hover lookup (see [BENCHMARKS.md](BENCHMARKS.md#comparative-hover-ocr-benchmark-windows)).
+[`plugins/little-ocr-mini/`](../plugins/little-ocr-mini/) runs `little-ocr-mini.exe` from workspace member `crates/chibipop-little-ocr-mini/`. The plugin loads `.lmin` v3 models offline from `plugins/little-ocr-mini/models/` and emits per-token boxes from `ReadLine::token_boxes`. Use a CTC `.lmin` model such as `v6-ctc-sub300.lmin` for hover lookup (see [BENCHMARKS.md](BENCHMARKS.md#comparative-hover-ocr-benchmark-windows)).
 
-1. Build the release binary:
-
-   ```powershell
-   cargo build --release --manifest-path crates/chibipop-little-ocr-mini/Cargo.toml
-   ```
-
-2. Copy `crates/chibipop-little-ocr-mini/target/release/little-ocr-mini.exe` beside `plugins/little-ocr-mini/plugin.toml`.
-3. Configure `plugins/little-ocr-mini/config.toml` or set the matching environment variables:
+1. Place `little-ocr-mini.exe` beside `plugins/little-ocr-mini/plugin.toml`. Release archives include this binary and the model from one pinned little-ocr-mini release. The pin is `LITTLE_OCR_MINI_TAG` in `.github/workflows/release.yml` (see [RELEASING.md](RELEASING.md#the-little-ocr-mini-pin)). To build from source, run `cargo build --release -p chibipop-little-ocr-mini` and copy `target/release/little-ocr-mini.exe` into `plugins/little-ocr-mini/`.
+2. Place a `.lmin` model file in `plugins/little-ocr-mini/models/` for automatic discovery, or set `lmin_path` in `plugins/little-ocr-mini/config.toml`:
 
 | Key | Environment override | Meaning | Default |
 |---|---|---|---|
-| `lmin_path` | `CHIBIPOP_LMIN_PATH` | Path to a standalone `.lmin` v3 model file. | First `.lmin` file in the plugin folder or `models/` |
+| `lmin_path` | `CHIBIPOP_LMIN_PATH` | Path to a standalone `.lmin` v3 model file. | First `.lmin` file in `models/` or the plugin folder |
 | `auto_invert` | `CHIBIPOP_LMIN_AUTO_INVERT` | Invert light-on-dark crops before recognition. | `false` |
 | `use_i8_dec` | `CHIBIPOP_LMIN_USE_I8_DEC` | Use the INT8 quantized decoder path. | `true` |
 | `min_score` | `CHIBIPOP_LMIN_MIN_SCORE` | Minimum line detection score threshold. | `0.5` |
 
-4. Enable `little-ocr-mini` on the **Extensions** tab and select it under **Text reader**.
-5. Test the plugin:
+3. Enable `little-ocr-mini` on the **Extensions** tab and select it under **Text reader**.
+4. Test the plugin:
 
    ```powershell
    .\chibipop.exe plugin test little-ocr-mini --image sample.png
    ```
 
-## Add little-ocr-nano-exe (experimental)
+### Switch model versions
 
-[`plugins/little-ocr-nano-exe/`](../plugins/little-ocr-nano-exe/) uses a direct zero-adapter manifest (`plugin.toml`). The manifest invokes a standalone zero-dependency mini-nano PE executable directly with `--stdio` (`protocol = 1`). No separate adapter binary or `config.toml` is needed.
+1. Open Settings and go to **Extensions**.
+2. Choose a model release from the version dropdown inside the **little-ocr-mini** row, or click **Refresh** to reload releases from GitHub.
+3. Click **Install** or **Switch version**.
 
-1. Open `plugins/little-ocr-nano-exe/plugin.toml` and set `command` to your `mini-nano-sub150.exe` or `mini-nano-sub300.exe` path with `args = ["--stdio"]`.
-2. Enable `little-ocr-nano-exe` on the **Extensions** tab and select it under **Text reader**.
-3. Test the plugin:
-
-   ```powershell
-   .\chibipop.exe plugin test little-ocr-nano-exe --image sample.png
-   ```
+The installer downloads the selected `.lmin` file, verifies its `SHA256SUMS.txt` hash when present, installs the file into `plugins/little-ocr-mini/models/`, records the installed `<tag>/<asset>` identifier in `plugins/little-ocr-mini/models/.version`, and reloads the OCR backend.
 
 ## Use weipomu-ocr
 

@@ -37,7 +37,7 @@ pub struct InstalledStatus {
     pub version: Option<String>,
 }
 
-struct StageCleanup(PathBuf);
+pub(crate) struct StageCleanup(pub(crate) PathBuf);
 
 impl Drop for StageCleanup {
     fn drop(&mut self) {
@@ -95,13 +95,13 @@ fn sha256_reader<R: Read>(mut reader: R) -> Result<String> {
     Ok(hex_digest(&hasher.finalize()))
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("opening {}", path.display()))?;
     sha256_reader(file)
 }
 
-fn has_ext(path: &Path, exts: &[&str]) -> bool {
+pub(crate) fn has_ext(path: &Path, exts: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| exts.iter().any(|want| ext.eq_ignore_ascii_case(want)))
@@ -184,7 +184,7 @@ pub fn list_releases() -> Result<Vec<LittleOcrReleaseDto>> {
     parse_releases(&json)
 }
 
-fn get_github_json(url: &str) -> Result<serde_json::Value> {
+pub(crate) fn get_github_json(url: &str) -> Result<serde_json::Value> {
     let mut resp = match ureq::get(url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
@@ -482,7 +482,7 @@ fn swap_models(extract_dir: &Path, models_dir: &Path, tag: &str) -> Result<()> {
     Ok(())
 }
 
-fn download_to_file(url: &str, dst: &Path) -> Result<()> {
+pub(crate) fn download_to_file(url: &str, dst: &Path) -> Result<()> {
     let resp = ureq::get(url)
         .header("User-Agent", USER_AGENT)
         .config()
@@ -498,7 +498,7 @@ fn download_to_file(url: &str, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn download_text(url: &str) -> Result<String> {
+pub(crate) fn download_text(url: &str) -> Result<String> {
     let mut resp = ureq::get(url)
         .header("User-Agent", USER_AGENT)
         .config()

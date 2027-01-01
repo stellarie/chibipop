@@ -37,8 +37,8 @@ __pycache__/
 /plugins/little-ocr/models/*.ldet
 /plugins/little-ocr/models/*.bin
 
-# little-ocr-mini experimental plugin binary and local target
-/crates/chibipop-little-ocr-mini/target
-/crates/chibipop-little-ocr-mini/Cargo.lock
+# little-ocr-mini plugin binary and local model artifacts
 /plugins/little-ocr-mini/little-ocr-mini.exe
 /plugins/little-ocr-mini/*.lmin
+/plugins/little-ocr-mini/models/*.lmin
+/plugins/little-ocr-mini/models/.version

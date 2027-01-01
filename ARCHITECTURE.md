@@ -28,7 +28,7 @@ crates/chibipop-linux/src/    Linux bin: a calloop daemon.
   tray/ lock.rs paths.rs  SNI tray, per-display flock, XDG paths.
 crates/chibipop-little-ocr/src/  Self-contained little-ocr v2 plugin (`little-ocr`).
   locr.rs segment.rs    Pure-Rust `.locr`/`.q8pack` recogniser and segmenter.
-crates/chibipop-little-ocr-mini/src/  Experimental `.lmin` v3 plugin binary (`little-ocr-mini`), excluded from workspace.
+crates/chibipop-little-ocr-mini/src/  Self-contained pure-Rust `.lmin` v3 plugin binary (`little-ocr-mini`).
 crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
   input/ action/ plugin/  Hooks, the actions they drive, the plugin host.
   ui/render/            Direct2D paint, DirectWrite TextMeasure adapter.
@@ -37,7 +37,7 @@ crates/chibipop-windows/src/  Windows bin: a GetMessageW loop.
 crates/chibipop-windows/ui/  Svelte 5 + Vite frontend (Settings, Popup, Search, Anki Editor, Update).
 tests/                  Core integration tests, fixtures, render sweep.
 docs/                   GUIDE, PLUGINS, REFERENCE, REGRESSION, RELEASING, LINUX, research.
-themes/ plugins/ data/  CSS themes; bundled meikiocr, little-ocr, weipomu-ocr, and experimental little-ocr-mini and little-ocr-nano-exe; deconjugator.json.
+themes/ plugins/ data/  CSS themes; bundled meikiocr, little-ocr, little-ocr-mini, and weipomu-ocr; deconjugator.json.
   data/ipadic/          Committed IPADIC model, digest pins, and license files.
 packaging/aur/ extras/  PKGBUILDs; desktop file, systemd unit, snippet.
 tools/ scripts/         Benchmarks and censuses; package-linux.sh.
@@ -45,7 +45,7 @@ tools/ scripts/         Benchmarks and censuses; package-linux.sh.
 
 ## Workspace and seams
 
-The workspace has four crates. Core owns the behavior, two platform bins own each OS, and `chibipop-little-ocr` builds the standalone `little-ocr` plugin binary.
+The workspace has five crates. Core owns the behavior, two platform bins own each OS, `chibipop-little-ocr` builds the standalone `little-ocr` plugin binary, and `chibipop-little-ocr-mini` builds the standalone `little-ocr-mini` plugin binary.
 Both platform bins use `[[bin]] name = "chibipop"`. Therefore, one link command must
 never build both binaries.
 
@@ -372,8 +372,7 @@ Worker: capture -> mask -> OCR -> lookup -> present --result--> Controller
 - The updater renames a plugin file that a running plugin holds to `*.chibipop-old`. The
   next start removes the renamed file.
 - `plugins/little-ocr/` ships the pure-Rust `little-ocr` v2 plugin from `crates/chibipop-little-ocr/`. It loads `.locr` and `.q8pack` files without Python or ONNX Runtime.
-- `plugins/little-ocr-mini/` runs the experimental pure-Rust `.lmin` v3 plugin from `crates/chibipop-little-ocr-mini/`. The crate stays excluded from the Cargo workspace because it uses local sibling path dependencies.
-- `plugins/little-ocr-nano-exe/` invokes a standalone zero-dependency `mini-nano` PE executable directly with `--stdio` (`protocol = 1`, no adapter binary).
+- `plugins/little-ocr-mini/` ships the pure-Rust `.lmin` v3 plugin from workspace member `crates/chibipop-little-ocr-mini/`. Release archives pin its model to `LITTLE_OCR_MINI_TAG` and place offline-first models in `plugins/little-ocr-mini/models/`.
 - `scripts/measure_ocr_resources.ps1` reports parent, descendants, and process-tree totals
   for working set, private bytes, CPU, threads, and handles. The 100 MiB and 200 MiB goals
   remain measured targets, not guarantees.

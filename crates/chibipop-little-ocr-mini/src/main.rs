@@ -123,6 +123,17 @@ fn parse_env_bool(name: &str, raw: &str) -> Result<bool> {
 }
 
 fn find_lmin_in_dir(dir: &Path) -> Option<PathBuf> {
+    for preferred in [
+        "v6-ctc-sub300.lmin",
+        "v6-ctc-sub300-compact.lmin",
+        "v7-mini-pq220.lmin",
+        "v8-mini-pq118.lmin",
+    ] {
+        let cand = dir.join(preferred);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
     let entries = std::fs::read_dir(dir).ok()?;
     let mut found = Vec::new();
     for entry in entries.flatten() {
@@ -167,11 +178,11 @@ fn load_runtime_config() -> Result<RuntimeConfig> {
 
     let lmin_path = match raw_lmin {
         Some(p) => resolve_from(&base_dir, p),
-        None => find_lmin_in_dir(&base_dir)
-            .or_else(|| find_lmin_in_dir(&base_dir.join("models")))
+        None => find_lmin_in_dir(&base_dir.join("models"))
+            .or_else(|| find_lmin_in_dir(&base_dir))
             .with_context(|| {
                 format!(
-                    "no .lmin model configured or found in {} or {}/models",
+                    "no .lmin model configured or found in {}/models or {}",
                     base_dir.display(),
                     base_dir.display(),
                 )
@@ -229,6 +240,16 @@ fn init_model() -> Result<PluginState> {
     Ok(PluginState { model, cfg })
 }
 
+fn token_candidates(line: &ReadLine, idx: usize, primary: char) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(alt) = line.token_alt.get(idx).copied().flatten() {
+        if alt != primary && !alt.is_control() && !alt.is_whitespace() && out.len() < 2 {
+            out.push(alt.to_string());
+        }
+    }
+    out
+}
+
 // Emits token boxes, or subdivides the line box.
 fn line_to_wire(line: &ReadLine) -> Option<WireLine> {
     if line.text.is_empty() {
@@ -244,7 +265,8 @@ fn line_to_wire(line: &ReadLine) -> Option<WireLine> {
         let words = chars
             .into_iter()
             .zip(line.token_boxes.iter())
-            .map(|(ch, &[x0, y0, x1, y1])| WireWord {
+            .enumerate()
+            .map(|(i, (ch, &[x0, y0, x1, y1]))| WireWord {
                 text: ch.to_string(),
                 rect: WireRect {
                     x: x0,
@@ -252,7 +274,7 @@ fn line_to_wire(line: &ReadLine) -> Option<WireLine> {
                     w: (x1 - x0).max(1),
                     h: (y1 - y0).max(1),
                 },
-                candidates: Vec::new(),
+                candidates: token_candidates(line, i, ch),
             })
             .collect();
         return Some(WireLine {
@@ -291,7 +313,7 @@ fn line_to_wire(line: &ReadLine) -> Option<WireLine> {
         words.push(WireWord {
             text: ch.to_string(),
             rect,
-            candidates: Vec::new(),
+            candidates: token_candidates(line, i, ch),
         });
     }
 
@@ -450,7 +472,43 @@ mod tests {
             eos_stopped: true,
             token_boxes: Vec::new(),
             token_centers_px: Vec::new(),
+            token_alt: Vec::new(),
         }
+    }
+
+    #[test]
+    fn token_alt_maps_to_wire_candidates() {
+        let mut line = mk_line([0, 0, 120, 30], false, "あいうえお");
+        line.token_boxes = vec![
+            [0, 0, 20, 30],
+            [20, 0, 40, 30],
+            [40, 0, 60, 30],
+            [60, 0, 80, 30],
+            [80, 0, 100, 30],
+        ];
+        line.token_alt = vec![
+            Some('お'),
+            None,
+            Some('う'),
+            Some(' '),
+            Some('\n'),
+        ];
+
+        let wire = line_to_wire(&line).unwrap();
+        assert_eq!(wire.words[0].candidates, vec!["お".to_string()]);
+        assert!(wire.words[1].candidates.is_empty());
+        assert!(wire.words[2].candidates.is_empty());
+        assert!(wire.words[3].candidates.is_empty());
+        assert!(wire.words[4].candidates.is_empty());
+
+        let json = serde_json::to_value(&wire).unwrap();
+        assert_eq!(json["words"][0]["candidates"], serde_json::json!(["お"]));
+        assert!(json["words"][1].get("candidates").is_none());
+
+        line.token_boxes.clear();
+        let fallback = line_to_wire(&line).unwrap();
+        assert_eq!(fallback.words[0].candidates, vec!["お".to_string()]);
+        assert!(fallback.words[2].candidates.is_empty());
     }
 
     #[test]

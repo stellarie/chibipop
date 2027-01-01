@@ -212,6 +212,8 @@ export interface PluginItemDto {
   meikiocr_ready: boolean;
   little_ocr_ready: boolean;
   little_ocr_version: string | null;
+  little_ocr_mini_ready?: boolean;
+  little_ocr_mini_version?: string | null;
 }
 
 export interface RuntimeStatusDto {
